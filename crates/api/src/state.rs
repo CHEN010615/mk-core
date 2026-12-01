@@ -30,29 +30,78 @@ pub fn runtime() -> &'static tokio::runtime::Runtime {
 }
 
 pub fn now_ms() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system clock must not precede Unix epoch")
+        .as_millis() as i64
 }
 
 // ───────────────────────── 夹具 ─────────────────────────
 
 const PASSAGES: &[(&str, i32)] = &[
-    ("向量检索通过把文本映射为高维向量，再用内积或余弦相似度找出语义相近的片段。", 3),
-    ("全文检索基于倒排索引，适合精确匹配关键词，对专有名词和编号尤其有效。", 5),
-    ("混合检索把关键词结果和语义结果用 RRF 融合，兼顾精确匹配与语义相近。", 7),
-    ("分块不跨页，每个片段只落在一页上，便于在 PDF 中定位并高亮。", 2),
-    ("Embedding 模型把句子编码为固定维度的向量，维度越高表达能力越强，存储也越大。", 9),
-    ("大语言模型回答问题时，引用标记 [n] 对应检索到的第 n 个片段，用户可以点开核对出处。", 4),
-    ("本地索引保存在设备上，只有问题和被选中的片段会发送给云端模型。", 6),
-    ("导入 PDF 时先计算 SHA-256 去重，再提取文字、分块并写入词法索引。", 1),
-    ("模型切换在后台重新生成向量，期间检索继续使用旧模型，完成后原子切换。", 8),
-    ("滑动窗口保留最近几轮对话，超出上下文预算时丢弃最早的几轮。", 10),
+    (
+        "向量检索通过把文本映射为高维向量，再用内积或余弦相似度找出语义相近的片段。",
+        3,
+    ),
+    (
+        "全文检索基于倒排索引，适合精确匹配关键词，对专有名词和编号尤其有效。",
+        5,
+    ),
+    (
+        "混合检索把关键词结果和语义结果用 RRF 融合，兼顾精确匹配与语义相近。",
+        7,
+    ),
+    (
+        "分块不跨页，每个片段只落在一页上，便于在 PDF 中定位并高亮。",
+        2,
+    ),
+    (
+        "Embedding 模型把句子编码为固定维度的向量，维度越高表达能力越强，存储也越大。",
+        9,
+    ),
+    (
+        "大语言模型回答问题时，引用标记 [n] 对应检索到的第 n 个片段，用户可以点开核对出处。",
+        4,
+    ),
+    (
+        "本地索引保存在设备上，只有问题和被选中的片段会发送给云端模型。",
+        6,
+    ),
+    (
+        "导入 PDF 时先计算 SHA-256 去重，再提取文字、分块并写入词法索引。",
+        1,
+    ),
+    (
+        "模型切换在后台重新生成向量，期间检索继续使用旧模型，完成后原子切换。",
+        8,
+    ),
+    (
+        "滑动窗口保留最近几轮对话，超出上下文预算时丢弃最早的几轮。",
+        10,
+    ),
 ];
 
 const DOC_NAMES: &[&str] = &[
-    "深度学习综述", "Rust 程序设计", "信息检索导论", "操作系统概念", "数据库系统原理",
-    "自然语言处理", "分布式系统设计", "计算机网络", "编译原理", "机器学习实战",
-    "算法导论", "Swift 并发编程", "Kotlin 协程指南", "向量数据库笔记", "SQLite 内部机制",
-    "隐私计算入门", "读书笔记 2026", "会议纪要合集", "产品需求文档", "技术周报",
+    "深度学习综述",
+    "Rust 程序设计",
+    "信息检索导论",
+    "操作系统概念",
+    "数据库系统原理",
+    "自然语言处理",
+    "分布式系统设计",
+    "计算机网络",
+    "编译原理",
+    "机器学习实战",
+    "算法导论",
+    "Swift 并发编程",
+    "Kotlin 协程指南",
+    "向量数据库笔记",
+    "SQLite 内部机制",
+    "隐私计算入门",
+    "读书笔记 2026",
+    "会议纪要合集",
+    "产品需求文档",
+    "技术周报",
 ];
 
 pub fn passage_text(pool_offset: usize, k: usize) -> (&'static str, i32) {
@@ -211,7 +260,9 @@ fn builtin_providers() -> Vec<ProviderRec> {
     };
     let p = |id: &str, vendor: &str, name: &str, fmt, url: &str, models| ProviderRec {
         id: id.into(),
-        kind: ProviderKind::Builtin { vendor: vendor.into() },
+        kind: ProviderKind::Builtin {
+            vendor: vendor.into(),
+        },
         name: name.into(),
         api_format: fmt,
         base_url: url.into(),
@@ -220,12 +271,36 @@ fn builtin_providers() -> Vec<ProviderRec> {
         created_at: 0,
     };
     vec![
-        p("provider-openai", "openai", "OpenAI", ApiFormat::OpenAi, "https://api.openai.com/v1",
-          vec![m("gpt-4o", "gpt-4o", 128_000, 16_384), m("gpt-4o-mini", "gpt-4o-mini", 128_000, 16_384)]),
-        p("provider-anthropic", "anthropic", "Anthropic", ApiFormat::Anthropic, "https://api.anthropic.com",
-          vec![m("claude-sonnet", "claude-sonnet-5-5", 200_000, 64_000), m("claude-haiku", "claude-haiku-5-5", 200_000, 64_000)]),
-        p("provider-deepseek", "deepseek", "DeepSeek", ApiFormat::OpenAi, "https://api.deepseek.com/v1",
-          vec![m("deepseek-chat", "deepseek-chat", 64_000, 8_192)]),
+        p(
+            "provider-openai",
+            "openai",
+            "OpenAI",
+            ApiFormat::OpenAi,
+            "https://api.openai.com/v1",
+            vec![
+                m("gpt-4o", "gpt-4o", 128_000, 16_384),
+                m("gpt-4o-mini", "gpt-4o-mini", 128_000, 16_384),
+            ],
+        ),
+        p(
+            "provider-anthropic",
+            "anthropic",
+            "Anthropic",
+            ApiFormat::Anthropic,
+            "https://api.anthropic.com",
+            vec![
+                m("claude-sonnet", "claude-sonnet-5-5", 200_000, 64_000),
+                m("claude-haiku", "claude-haiku-5-5", 200_000, 64_000),
+            ],
+        ),
+        p(
+            "provider-deepseek",
+            "deepseek",
+            "DeepSeek",
+            ApiFormat::OpenAi,
+            "https://api.deepseek.com/v1",
+            vec![m("deepseek-chat", "deepseek-chat", 64_000, 8_192)],
+        ),
     ]
 }
 
@@ -233,8 +308,12 @@ impl State {
     pub fn new(scenario: &str, speed: f32) -> State {
         let mut st = State {
             counter: 1000,
-            speed: if speed > 0.0 { speed } else { 1.0 },
-            groups: vec![GroupRec { id: DEFAULT_GROUP_ID.into(), name: "未分组".into(), is_default: true }],
+            speed,
+            groups: vec![GroupRec {
+                id: DEFAULT_GROUP_ID.into(),
+                name: "未分组".into(),
+                is_default: true,
+            }],
             docs: vec![],
             libs: vec![],
             chats: vec![],
@@ -269,22 +348,47 @@ impl State {
         let now = now_ms();
         self.privacy_ack = true;
         self.set_model_downloaded(MODEL_QWEN);
-        for p in self.providers.iter_mut().filter(|p| p.id != "provider-deepseek") {
+        for p in self
+            .providers
+            .iter_mut()
+            .filter(|p| p.id != "provider-deepseek")
+        {
             p.has_key = true;
         }
-        self.default_model = Some(ModelRef { provider_id: "provider-openai".into(), model_id: "gpt-4o".into() });
+        self.default_model = Some(ModelRef {
+            provider_id: "provider-openai".into(),
+            model_id: "gpt-4o".into(),
+        });
         for (i, n) in ["论文", "笔记"].iter().enumerate() {
-            self.groups.push(GroupRec { id: format!("group-{}", i + 1), name: (*n).into(), is_default: false });
+            self.groups.push(GroupRec {
+                id: format!("group-{}", i + 1),
+                name: (*n).into(),
+                is_default: false,
+            });
         }
         let n_docs = if large { 2000 } else { 20 };
         for i in 0..n_docs {
             let name = if large {
-                format!("{} {}", DOC_NAMES[i % DOC_NAMES.len()], i / DOC_NAMES.len() + 1)
+                format!(
+                    "{} {}",
+                    DOC_NAMES[i % DOC_NAMES.len()],
+                    i / DOC_NAMES.len() + 1
+                )
             } else {
                 DOC_NAMES[i].to_string()
             };
-            let emb = if i < 12 || large { EmbeddingState::Embedded } else if i < 16 { EmbeddingState::Queued } else { EmbeddingState::NotEmbedded };
-            let group = match i % 3 { 0 => DEFAULT_GROUP_ID.to_string(), 1 => "group-1".into(), _ => "group-2".into() };
+            let emb = if i < 12 || large {
+                EmbeddingState::Embedded
+            } else if i < 16 {
+                EmbeddingState::Queued
+            } else {
+                EmbeddingState::NotEmbedded
+            };
+            let group = match i % 3 {
+                0 => DEFAULT_GROUP_ID.to_string(),
+                1 => "group-1".into(),
+                _ => "group-2".into(),
+            };
             self.docs.push(DocRec {
                 id: format!("doc-{i}"),
                 name,
@@ -300,11 +404,29 @@ impl State {
             });
         }
         let ids = |r: std::ops::Range<usize>| r.map(|i| format!("doc-{i}")).collect::<Vec<_>>();
-        self.libs.push(LibRec { id: "lib-1".into(), name: "论文库".into(), members: ids(0..8), created_at: now - 86_400_000 * 3, updated_at: now - 86_400_000 });
-        self.libs.push(LibRec { id: "lib-2".into(), name: "笔记库".into(), members: ids(8..16), created_at: now - 3_600_000, updated_at: now - 60_000 });
+        self.libs.push(LibRec {
+            id: "lib-1".into(),
+            name: "论文库".into(),
+            members: ids(0..8),
+            created_at: now - 86_400_000 * 3,
+            updated_at: now - 86_400_000,
+        });
+        self.libs.push(LibRec {
+            id: "lib-2".into(),
+            name: "笔记库".into(),
+            members: ids(8..16),
+            created_at: now - 3_600_000,
+            updated_at: now - 60_000,
+        });
         if large {
             for i in 3..=20 {
-                self.libs.push(LibRec { id: format!("lib-{i}"), name: format!("向量库 {i}"), members: ids((i * 7)..(i * 7 + 20)), created_at: now - i as i64 * 1000, updated_at: now - i as i64 * 1000 });
+                self.libs.push(LibRec {
+                    id: format!("lib-{i}"),
+                    name: format!("向量库 {i}"),
+                    members: ids((i * 7)..(i * 7 + 20)),
+                    created_at: now - i as i64 * 1000,
+                    updated_at: now - i as i64 * 1000,
+                });
             }
         } else {
             // 笔记库里排队的 4 个文档对应一个被恢复、暂停中的向量化任务
@@ -314,8 +436,15 @@ impl State {
                 info: JobInfo {
                     id,
                     kind: JobKind::Embed,
-                    state: JobState::Paused { reason: PauseReason::Background },
-                    progress: JobProgress { done: 0, total, unit: ProgressUnit::Chunks, eta_seconds: None },
+                    state: JobState::Paused {
+                        reason: PauseReason::Background,
+                    },
+                    progress: JobProgress {
+                        done: 0,
+                        total,
+                        unit: ProgressUnit::Chunks,
+                        eta_seconds: None,
+                    },
                     created_at: now - 120_000,
                     finished_at: None,
                 },
@@ -328,7 +457,10 @@ impl State {
             });
         }
         // 历史记录
-        let model = self.default_model.clone().unwrap();
+        let model = self
+            .default_model
+            .clone()
+            .expect("default fixture configures a chat model");
         let n_hist = if large { 500 } else { 5 };
         for i in 0..n_hist {
             let t = now - (i as i64) * 1_800_000;
@@ -360,9 +492,11 @@ impl State {
     }
 
     pub fn set_model_downloaded(&mut self, id: &str) {
-        if let Some(m) = self.models.iter_mut().find(|m| m.id == id) {
-            m.download = DownloadState::Downloaded;
-        }
+        self.models
+            .iter_mut()
+            .find(|m| m.id == id)
+            .expect("fixture model must exist in catalog")
+            .download = DownloadState::Downloaded;
     }
 
     // ───── 查询辅助 ─────
@@ -386,26 +520,58 @@ impl State {
             file_size: d.file_size,
             imported_at: d.imported_at,
             embedding: d.emb.clone(),
-            library_count: self.libs.iter().filter(|l| l.members.contains(&d.id)).count() as i32,
+            library_count: self
+                .libs
+                .iter()
+                .filter(|l| l.members.contains(&d.id))
+                .count() as i32,
         }
     }
 
     pub fn library_summary(&self, l: &LibRec) -> LibrarySummary {
-        let states: Vec<&EmbeddingState> = l.members.iter().filter_map(|m| self.doc_idx(m)).map(|i| &self.docs[i].emb).collect();
+        let states: Vec<&EmbeddingState> = l
+            .members
+            .iter()
+            .map(|m| {
+                self.doc_idx(m)
+                    .expect("library members must reference existing documents")
+            })
+            .map(|i| &self.docs[i].emb)
+            .collect();
         let total = states.len() as i32;
-        let embedded = states.iter().filter(|s| matches!(s, EmbeddingState::Embedded)).count() as i32;
-        let busy = states.iter().any(|s| matches!(s, EmbeddingState::Queued | EmbeddingState::Embedding { .. }));
-        let failed = states.iter().filter(|s| matches!(s, EmbeddingState::Failed { .. })).count() as i32;
+        let embedded = states
+            .iter()
+            .filter(|s| matches!(s, EmbeddingState::Embedded))
+            .count() as i32;
+        let busy = states
+            .iter()
+            .any(|s| matches!(s, EmbeddingState::Queued | EmbeddingState::Embedding { .. }));
+        let failed = states
+            .iter()
+            .filter(|s| matches!(s, EmbeddingState::Failed { .. }))
+            .count() as i32;
         let status = if total == 0 {
             LibraryStatus::Empty
         } else if busy {
-            LibraryStatus::Embedding { done_docs: embedded, total_docs: total }
+            LibraryStatus::Embedding {
+                done_docs: embedded,
+                total_docs: total,
+            }
         } else if failed > 0 {
-            LibraryStatus::PartiallyFailed { failed_docs: failed }
+            LibraryStatus::PartiallyFailed {
+                failed_docs: failed,
+            }
         } else {
             LibraryStatus::Ready
         };
-        LibrarySummary { id: l.id.clone(), name: l.name.clone(), member_count: total, status, created_at: l.created_at, updated_at: l.updated_at }
+        LibrarySummary {
+            id: l.id.clone(),
+            name: l.name.clone(),
+            member_count: total,
+            status,
+            created_at: l.created_at,
+            updated_at: l.updated_at,
+        }
     }
 
     pub fn chat_summary(&self, c: &ChatRec) -> ChatSummary {
@@ -458,18 +624,30 @@ impl State {
     }
 
     pub fn current_downloaded(&self) -> bool {
-        self.models.iter().any(|m| m.id == self.current_model && matches!(m.download, DownloadState::Downloaded))
+        let model = self
+            .models
+            .iter()
+            .find(|m| m.id == self.current_model)
+            .expect("current model must exist in catalog");
+        matches!(model.download, DownloadState::Downloaded)
     }
 
     // ───── 检索 ─────
 
     /// 在向量库成员里做关键词 + 语义检索（夹具）
-    pub fn search_hits(&self, lib: &LibRec, query: &str, limit: usize) -> (Vec<Hit>, SearchCoverage) {
+    pub fn search_hits(
+        &self,
+        lib: &LibRec,
+        query: &str,
+        limit: usize,
+    ) -> (Vec<Hit>, SearchCoverage) {
         let semantic_ok = self.current_downloaded();
         let mut hits: Vec<Hit> = vec![];
         let mut semantic_docs = 0;
         for did in &lib.members {
-            let Some(i) = self.doc_idx(did) else { continue };
+            let i = self
+                .doc_idx(did)
+                .expect("library members must reference existing documents");
             let d = &self.docs[i];
             let semantic = semantic_ok && matches!(d.emb, EmbeddingState::Embedded);
             if semantic {
@@ -480,26 +658,60 @@ impl State {
                 let (text, _) = passage_text(d.pool_offset, k);
                 let lexical = !highlight_ranges(text, query).is_empty();
                 match (lexical, semantic) {
-                    (true, true) => hits.push(make_hit(d, k, query, MatchKind::Both, 1.0 - 0.02 * k as f32)),
-                    (true, false) => hits.push(make_hit(d, k, query, MatchKind::Lexical, 0.9 - 0.02 * k as f32)),
+                    (true, true) => hits.push(make_hit(
+                        d,
+                        k,
+                        query,
+                        MatchKind::Both,
+                        1.0 - 0.02 * k as f32,
+                    )),
+                    (true, false) => hits.push(make_hit(
+                        d,
+                        k,
+                        query,
+                        MatchKind::Lexical,
+                        0.9 - 0.02 * k as f32,
+                    )),
                     (false, true) if !semantic_taken => {
                         semantic_taken = true;
-                        hits.push(make_hit(d, k, query, MatchKind::Semantic, 0.5 - 0.01 * k as f32));
+                        hits.push(make_hit(
+                            d,
+                            k,
+                            query,
+                            MatchKind::Semantic,
+                            0.5 - 0.01 * k as f32,
+                        ));
                     }
                     _ => {}
                 }
             }
         }
-        hits.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
+        hits.sort_by(|a, b| {
+            b.score
+                .partial_cmp(&a.score)
+                .expect("fake search scores must be finite")
+        });
         hits.truncate(limit);
-        let total = lib.members.iter().filter(|m| self.doc_idx(m).is_some()).count() as i32;
-        (hits, SearchCoverage { total_docs: total, semantic_docs })
+        let total = lib.members.len() as i32;
+        (
+            hits,
+            SearchCoverage {
+                total_docs: total,
+                semantic_docs,
+            },
+        )
     }
 
     // ───── 任务 ─────
 
     fn job_state_for_new(&self) -> JobState {
-        if self.background { JobState::Paused { reason: PauseReason::Background } } else { JobState::Queued }
+        if self.background {
+            JobState::Paused {
+                reason: PauseReason::Background,
+            }
+        } else {
+            JobState::Queued
+        }
     }
 
     pub fn add_job(&mut self, kind: JobKind, total: i64, unit: ProgressUnit) -> String {
@@ -510,7 +722,12 @@ impl State {
                 id: id.clone(),
                 kind,
                 state,
-                progress: JobProgress { done: 0, total, unit, eta_seconds: None },
+                progress: JobProgress {
+                    done: 0,
+                    total,
+                    unit,
+                    eta_seconds: None,
+                },
                 created_at: now_ms(),
                 finished_at: None,
             },
@@ -534,7 +751,13 @@ impl State {
             j.info.finished_at = Some(now_ms());
         }
         j.info.state = state.clone();
-        j.subs.retain(|s| s.send(JobEvent::StateChanged { state: state.clone() }).is_ok());
+        // 释放观察流只移除接收方，不取消任务（§1.4）。
+        j.subs.retain(|s| {
+            s.send(JobEvent::StateChanged {
+                state: state.clone(),
+            })
+            .is_ok()
+        });
         if state.is_finished() {
             j.subs.clear(); // 发完最终状态后结束流
         }
@@ -542,29 +765,51 @@ impl State {
     }
 
     pub fn set_progress(&mut self, idx: usize, done: i64, total: i64) {
-        let min_gap = Duration::from_millis(250).div_f32(self.speed.max(0.01));
+        let min_gap = Duration::from_millis(250).div_f32(self.speed);
         let j = &mut self.jobs[idx];
         j.info.progress.done = done;
         j.info.progress.total = total;
         let left = (total - done).max(0) as f32;
-        j.info.progress.eta_seconds = if done > 0 { Some((left * 0.2 / self.speed.max(0.01)).ceil() as i32) } else { None };
-        let due = j.last_progress_event.map(|t| t.elapsed() >= min_gap).unwrap_or(true) || done >= total;
+        j.info.progress.eta_seconds = if done > 0 {
+            Some((left * 0.2 / self.speed).ceil() as i32)
+        } else {
+            None
+        };
+        // 尚未发过进度时立即发送；之后按时间间隔合并。
+        let due = j
+            .last_progress_event
+            .map(|t| t.elapsed() >= min_gap)
+            .unwrap_or(true)
+            || done >= total;
         if due {
             j.last_progress_event = Some(Instant::now());
             let p = j.info.progress.clone();
-            j.subs.retain(|s| s.send(JobEvent::ProgressChanged { progress: p.clone() }).is_ok());
+            // 接收方可随时释放观察流，任务继续推进（§1.4）。
+            j.subs.retain(|s| {
+                s.send(JobEvent::ProgressChanged {
+                    progress: p.clone(),
+                })
+                .is_ok()
+            });
         }
     }
 
     pub fn send_job_event(&mut self, idx: usize, ev: JobEvent) {
+        // 接收方可随时释放观察流，任务继续推进（§1.4）。
         self.jobs[idx].subs.retain(|s| s.send(ev.clone()).is_ok());
     }
 
     pub fn watch_job(&mut self, idx: usize) -> tokio::sync::mpsc::UnboundedReceiver<JobEvent> {
         let (tx, rx) = unbounded_channel();
         let j = &mut self.jobs[idx];
-        let _ = tx.send(JobEvent::StateChanged { state: j.info.state.clone() });
-        let _ = tx.send(JobEvent::ProgressChanged { progress: j.info.progress.clone() });
+        tx.send(JobEvent::StateChanged {
+            state: j.info.state.clone(),
+        })
+        .expect("new job receiver is still alive");
+        tx.send(JobEvent::ProgressChanged {
+            progress: j.info.progress.clone(),
+        })
+        .expect("new job receiver is still alive");
         if !j.info.state.is_finished() {
             j.subs.push(tx);
         }
@@ -573,20 +818,32 @@ impl State {
 
     /// 需要时创建当前模型之外的下载任务；已下载返回 None
     pub fn ensure_download(&mut self, model_id: &str) -> Option<String> {
-        let (size, downloaded) = {
-            let m = self.models.iter().find(|m| m.id == model_id)?;
-            (m.size, matches!(m.download, DownloadState::Downloaded))
-        };
-        if downloaded {
+        let mi = self
+            .models
+            .iter()
+            .position(|m| m.id == model_id)
+            .expect("download model must exist in catalog");
+        let size = self.models[mi].size;
+        if matches!(self.models[mi].download, DownloadState::Downloaded) {
             return None;
         }
-        if let Some(j) = self.jobs.iter().find(|j| !j.info.state.is_finished() && matches!(&j.info.kind, JobKind::DownloadModel { model_id: m } if m == model_id)) {
+        if let Some(j) = self.jobs.iter().find(|j| {
+            !j.info.state.is_finished()
+                && matches!(&j.info.kind, JobKind::DownloadModel { model_id: m } if m == model_id)
+        }) {
             return Some(j.info.id.clone());
         }
-        let id = self.add_job(JobKind::DownloadModel { model_id: model_id.into() }, size, ProgressUnit::Bytes);
-        if let Some(m) = self.models.iter_mut().find(|m| m.id == model_id) {
-            m.download = DownloadState::Downloading { done_bytes: 0, total_bytes: size };
-        }
+        let id = self.add_job(
+            JobKind::DownloadModel {
+                model_id: model_id.into(),
+            },
+            size,
+            ProgressUnit::Bytes,
+        );
+        self.models[mi].download = DownloadState::Downloading {
+            done_bytes: 0,
+            total_bytes: size,
+        };
         self.dirty.insert(DataChange::EmbeddingModels);
         Some(id)
     }
@@ -595,7 +852,15 @@ impl State {
     pub fn request_embed(&mut self, doc_ids: &[String]) -> (Option<String>, Option<String>) {
         let need: Vec<String> = doc_ids
             .iter()
-            .filter(|id| self.doc_idx(id).map(|i| matches!(self.docs[i].emb, EmbeddingState::NotEmbedded | EmbeddingState::Failed { .. })).unwrap_or(false))
+            .filter(|id| {
+                let i = self
+                    .doc_idx(id)
+                    .expect("embedding input documents must exist");
+                matches!(
+                    self.docs[i].emb,
+                    EmbeddingState::NotEmbedded | EmbeddingState::Failed { .. }
+                )
+            })
             .cloned()
             .collect();
         if need.is_empty() {
@@ -604,29 +869,38 @@ impl State {
         let cur = self.current_model.clone();
         let download = self.ensure_download(&cur);
         for id in &need {
-            let i = self.doc_idx(id).unwrap();
+            let i = self
+                .doc_idx(id)
+                .expect("queued embedding documents must exist");
             self.docs[i].emb = EmbeddingState::Queued;
         }
         let add = need.len() as i64 * CHUNKS_PER_DOC as i64;
         // 已有还没开始的向量化任务时并入（§10.3）
         let existing = self.jobs.iter().position(|j| {
-            matches!(j.info.kind, JobKind::Embed) && !j.info.state.is_finished() && j.info.state != JobState::Running && j.cur_chunk == 0
+            matches!(j.info.kind, JobKind::Embed)
+                && !j.info.state.is_finished()
+                && j.info.state != JobState::Running
+                && j.cur_chunk == 0
         });
         let job_id = match existing {
             Some(ji) => {
                 self.jobs[ji].embed_queue.extend(need);
-                let (d, t) = (self.jobs[ji].info.progress.done, self.jobs[ji].info.progress.total + add);
+                let (d, t) = (
+                    self.jobs[ji].info.progress.done,
+                    self.jobs[ji].info.progress.total + add,
+                );
                 self.set_progress(ji, d, t);
                 self.jobs[ji].info.id.clone()
             }
             None => {
                 let id = self.add_job(JobKind::Embed, add, ProgressUnit::Chunks);
-                let ji = self.job_idx(&id).unwrap();
+                let ji = self.job_idx(&id).expect("new embedding job must exist");
                 self.jobs[ji].embed_queue.extend(need);
                 id
             }
         };
-        self.dirty.extend([DataChange::Documents, DataChange::Libraries]);
+        self.dirty
+            .extend([DataChange::Documents, DataChange::Libraries]);
         (download, Some(job_id))
     }
 
@@ -635,8 +909,18 @@ impl State {
         let is_model_job = |k: &JobKind| !matches!(k, JobKind::Import { .. });
         if self.background {
             for i in 0..self.jobs.len() {
-                if is_model_job(&self.jobs[i].info.kind) && matches!(self.jobs[i].info.state, JobState::Queued | JobState::Running) {
-                    self.set_job_state(i, JobState::Paused { reason: PauseReason::Background });
+                if is_model_job(&self.jobs[i].info.kind)
+                    && matches!(
+                        self.jobs[i].info.state,
+                        JobState::Queued | JobState::Running
+                    )
+                {
+                    self.set_job_state(
+                        i,
+                        JobState::Paused {
+                            reason: PauseReason::Background,
+                        },
+                    );
                 }
             }
             self.worker_running = false;
@@ -654,7 +938,16 @@ impl State {
             .iter()
             .enumerate()
             .filter(|(_, j)| is_model_job(&j.info.kind))
-            .filter(|(_, j)| matches!(j.info.state, JobState::Queued | JobState::Running | JobState::Paused { reason: PauseReason::Preempted }))
+            .filter(|(_, j)| {
+                matches!(
+                    j.info.state,
+                    JobState::Queued
+                        | JobState::Running
+                        | JobState::Paused {
+                            reason: PauseReason::Preempted
+                        }
+                )
+            })
             .min_by_key(|(i, j)| (rank(&j.info.kind), *i))
             .map(|(i, _)| i);
         let Some(ji) = pick else {
@@ -664,8 +957,15 @@ impl State {
         // 让位：被选中的不是切换任务时，正在跑的切换任务暂停
         if !matches!(self.jobs[ji].info.kind, JobKind::SwitchModel { .. }) {
             for i in 0..self.jobs.len() {
-                if matches!(self.jobs[i].info.kind, JobKind::SwitchModel { .. }) && self.jobs[i].info.state == JobState::Running {
-                    self.set_job_state(i, JobState::Paused { reason: PauseReason::Preempted });
+                if matches!(self.jobs[i].info.kind, JobKind::SwitchModel { .. })
+                    && self.jobs[i].info.state == JobState::Running
+                {
+                    self.set_job_state(
+                        i,
+                        JobState::Paused {
+                            reason: PauseReason::Preempted,
+                        },
+                    );
                 }
             }
         }
@@ -675,18 +975,28 @@ impl State {
             JobKind::DownloadModel { model_id } => self.step_download(ji, &model_id),
             JobKind::Embed => self.step_embed(ji),
             JobKind::SwitchModel { to } => self.step_switch(ji, &to),
-            JobKind::Import { .. } => {}
+            JobKind::Import { .. } => unreachable!("model worker never selects import jobs"),
         }
-        Some(Duration::from_millis(200).div_f32(self.speed.max(0.01)))
+        Some(Duration::from_millis(200).div_f32(self.speed))
     }
 
     fn step_download(&mut self, ji: usize, model_id: &str) {
         let total = self.jobs[ji].info.progress.total;
         let done = (self.jobs[ji].info.progress.done + (total / 20).max(1)).min(total);
         self.set_progress(ji, done, total);
-        if let Some(m) = self.models.iter_mut().find(|m| m.id == model_id) {
-            m.download = if done >= total { DownloadState::Downloaded } else { DownloadState::Downloading { done_bytes: done, total_bytes: total } };
-        }
+        let model = self
+            .models
+            .iter_mut()
+            .find(|m| m.id == model_id)
+            .expect("download job model must exist in catalog");
+        model.download = if done >= total {
+            DownloadState::Downloaded
+        } else {
+            DownloadState::Downloading {
+                done_bytes: done,
+                total_bytes: total,
+            }
+        };
         self.dirty.insert(DataChange::EmbeddingModels);
         if done >= total {
             self.jobs[ji].result = Some(JobResult::DownloadModel);
@@ -695,46 +1005,65 @@ impl State {
     }
 
     fn step_embed(&mut self, ji: usize) {
+        // 移除成员或删除文档可以清空排队任务，空队列正常结束。
         let Some(doc_id) = self.jobs[ji].embed_queue.front().cloned() else {
-            self.jobs[ji].result = Some(JobResult::Embed { failed_docs: vec![] });
+            self.jobs[ji].result = Some(JobResult::Embed {
+                failed_docs: vec![],
+            });
             self.set_job_state(ji, JobState::Completed);
             return;
         };
-        let Some(di) = self.doc_idx(&doc_id) else {
-            self.jobs[ji].embed_queue.pop_front();
-            let (d, t) = (self.jobs[ji].info.progress.done, self.jobs[ji].info.progress.total - CHUNKS_PER_DOC as i64);
-            self.set_progress(ji, d, t.max(d));
-            return;
-        };
+        let di = self
+            .doc_idx(&doc_id)
+            .expect("embedding queue must reference existing documents");
         self.jobs[ji].cur_chunk += 1;
         let cur = self.jobs[ji].cur_chunk;
-        let (d, t) = (self.jobs[ji].info.progress.done + 1, self.jobs[ji].info.progress.total);
+        let (d, t) = (
+            self.jobs[ji].info.progress.done + 1,
+            self.jobs[ji].info.progress.total,
+        );
         self.set_progress(ji, d, t);
         if cur >= CHUNKS_PER_DOC {
             self.docs[di].emb = EmbeddingState::Embedded;
             self.jobs[ji].embed_queue.pop_front();
             self.jobs[ji].cur_chunk = 0;
         } else {
-            self.docs[di].emb = EmbeddingState::Embedding { done_chunks: cur, total_chunks: CHUNKS_PER_DOC };
+            self.docs[di].emb = EmbeddingState::Embedding {
+                done_chunks: cur,
+                total_chunks: CHUNKS_PER_DOC,
+            };
         }
-        self.dirty.extend([DataChange::Documents, DataChange::Libraries]);
+        self.dirty
+            .extend([DataChange::Documents, DataChange::Libraries]);
         if self.jobs[ji].embed_queue.is_empty() {
-            self.jobs[ji].result = Some(JobResult::Embed { failed_docs: vec![] });
+            self.jobs[ji].result = Some(JobResult::Embed {
+                failed_docs: vec![],
+            });
             self.set_job_state(ji, JobState::Completed);
         }
     }
 
     fn step_switch(&mut self, ji: usize, to: &str) {
-        let embedded = self.docs.iter().filter(|d| matches!(d.emb, EmbeddingState::Embedded)).count() as i64;
+        let embedded = self
+            .docs
+            .iter()
+            .filter(|d| matches!(d.emb, EmbeddingState::Embedded))
+            .count() as i64;
         let total = embedded * CHUNKS_PER_DOC as i64;
-        match self.docs.iter().position(|d| matches!(d.emb, EmbeddingState::Embedded) && !d.switched) {
+        match self
+            .docs
+            .iter()
+            .position(|d| matches!(d.emb, EmbeddingState::Embedded) && !d.switched)
+        {
             Some(di) => {
                 self.jobs[ji].cur_chunk += 1;
                 if self.jobs[ji].cur_chunk >= CHUNKS_PER_DOC {
                     self.docs[di].switched = true;
                     self.jobs[ji].cur_chunk = 0;
                 }
-                let done = self.docs.iter().filter(|d| d.switched).count() as i64 * CHUNKS_PER_DOC as i64 + self.jobs[ji].cur_chunk as i64;
+                let done = self.docs.iter().filter(|d| d.switched).count() as i64
+                    * CHUNKS_PER_DOC as i64
+                    + self.jobs[ji].cur_chunk as i64;
                 self.set_progress(ji, done, total);
             }
             None => {
@@ -747,7 +1076,11 @@ impl State {
                 self.set_progress(ji, total, total);
                 self.jobs[ji].result = Some(JobResult::SwitchModel);
                 self.set_job_state(ji, JobState::Completed);
-                self.dirty.extend([DataChange::EmbeddingModels, DataChange::Documents, DataChange::Libraries]);
+                self.dirty.extend([
+                    DataChange::EmbeddingModels,
+                    DataChange::Documents,
+                    DataChange::Libraries,
+                ]);
             }
         }
     }
@@ -757,7 +1090,11 @@ impl State {
 
 /// 关键词在文本里的位置，按 UTF-16 码元计数，左闭右开；忽略 ASCII 大小写
 pub fn highlight_ranges(text: &str, query: &str) -> Vec<CharRange> {
-    let q: Vec<char> = query.trim().chars().map(|c| c.to_ascii_lowercase()).collect();
+    let q: Vec<char> = query
+        .trim()
+        .chars()
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
     if q.is_empty() {
         return vec![];
     }
@@ -773,7 +1110,10 @@ pub fn highlight_ranges(text: &str, query: &str) -> Vec<CharRange> {
     let mut i = 0;
     while i + q.len() <= chars.len() {
         if chars[i..i + q.len()] == q[..] {
-            out.push(CharRange { start: utf16_pos[i], end: utf16_pos[i + q.len()] });
+            out.push(CharRange {
+                start: utf16_pos[i],
+                end: utf16_pos[i + q.len()],
+            });
             i += q.len();
         } else {
             i += 1;
@@ -786,14 +1126,50 @@ pub fn make_hit(doc: &DocRec, k: usize, query: &str, kind: MatchKind, score: f32
     let (text, page) = passage_text(doc.pool_offset, k);
     let (w, h) = (612.0_f32, 792.0_f32);
     let y = 640.0 - 48.0 * k as f32;
-    let rects = vec![PdfRect { x: 72.0, y, width: 468.0, height: 14.0 }, PdfRect { x: 72.0, y: y - 16.0, width: 220.0, height: 14.0 }];
-    let display_rects = rects.iter().map(|r| PdfRect { x: r.x / w, y: (h - r.y - r.height) / h, width: r.width / w, height: r.height / h }).collect();
+    let rects = vec![
+        PdfRect {
+            x: 72.0,
+            y,
+            width: 468.0,
+            height: 14.0,
+        },
+        PdfRect {
+            x: 72.0,
+            y: y - 16.0,
+            width: 220.0,
+            height: 14.0,
+        },
+    ];
+    let display_rects = rects
+        .iter()
+        .map(|r| PdfRect {
+            x: r.x / w,
+            y: (h - r.y - r.height) / h,
+            width: r.width / w,
+            height: r.height / h,
+        })
+        .collect();
     Hit {
         doc_id: doc.id.clone(),
         doc_name: doc.name.clone(),
         snippet: text.to_string(),
-        highlights: if matches!(kind, MatchKind::Semantic) { vec![] } else { highlight_ranges(text, query) },
-        location: Location { page: page - 1, rects, crop_box: PdfRect { x: 0.0, y: 0.0, width: w, height: h }, rotation: 0, display_rects },
+        highlights: if matches!(kind, MatchKind::Semantic) {
+            vec![]
+        } else {
+            highlight_ranges(text, query)
+        },
+        location: Location {
+            page: page - 1,
+            rects,
+            crop_box: PdfRect {
+                x: 0.0,
+                y: 0.0,
+                width: w,
+                height: h,
+            },
+            rotation: 0,
+            display_rects,
+        },
         score,
         matched_by: kind,
     }
@@ -818,8 +1194,16 @@ pub fn citation_spans(answer: &str) -> Vec<CitationSpan> {
                 j += 1;
             }
             if j > i + 1 && j < chars.len() && chars[j] == ']' {
-                let n: i32 = chars[i + 1..j].iter().collect::<String>().parse().unwrap_or(0);
-                out.push(CitationSpan { range: CharRange { start: pos[i], end: pos[j + 1] }, index: n });
+                // 超出索引类型的模型引用无法匹配片段，保留为普通文字（§7.2）。
+                if let Ok(n) = chars[i + 1..j].iter().collect::<String>().parse::<i32>() {
+                    out.push(CitationSpan {
+                        range: CharRange {
+                            start: pos[i],
+                            end: pos[j + 1],
+                        },
+                        index: n,
+                    });
+                }
                 i = j + 1;
                 continue;
             }
@@ -837,7 +1221,10 @@ fn fixture_turn(doc: &DocRec, question: &str, model: &ModelRef, t: i64) -> Turn 
         question: question.into(),
         citation_spans: citation_spans(&answer),
         answer,
-        citations: vec![Citation { index: 1, source: Some(hit) }],
+        citations: vec![Citation {
+            index: 1,
+            source: Some(hit),
+        }],
         model: model.clone(),
         status: TurnStatus::Complete,
         created_at: t,
@@ -875,18 +1262,24 @@ impl Shared {
     ) -> Arc<Shared> {
         Arc::new(Shared {
             st: Mutex::new(State::new(scenario, speed)),
-            bus: Mutex::new(ChangeBus { subs: vec![], pending: BTreeSet::new(), flush_scheduled: false }),
+            bus: Mutex::new(ChangeBus {
+                subs: vec![],
+                pending: BTreeSet::new(),
+                flush_scheduled: false,
+            }),
             data_dir,
             secrets,
             scheduler,
             resolver,
-            speed: if speed > 0.0 { speed } else { 1.0 },
+            speed,
             locked_dir,
         })
     }
 
     pub fn lock(&self) -> MutexGuard<'_, State> {
-        self.st.lock().unwrap_or_else(|e| e.into_inner())
+        self.st
+            .lock()
+            .expect("fake core state mutex must not be poisoned")
     }
 
     /// 在锁内修改状态，释放锁后发出数据变化通知
@@ -905,7 +1298,10 @@ impl Shared {
     /// 同一类变化在 100 毫秒内合并为一次通知（§1.5）
     pub fn notify(self: &Arc<Self>, c: DataChange) {
         let schedule = {
-            let mut bus = self.bus.lock().unwrap_or_else(|e| e.into_inner());
+            let mut bus = self
+                .bus
+                .lock()
+                .expect("change bus mutex must not be poisoned");
             bus.pending.insert(c);
             !std::mem::replace(&mut bus.flush_scheduled, true)
         };
@@ -913,17 +1309,26 @@ impl Shared {
             let me = self.clone();
             runtime().spawn(async move {
                 tokio::time::sleep(Duration::from_millis(100)).await;
-                let mut bus = me.bus.lock().unwrap_or_else(|e| e.into_inner());
+                let mut bus = me
+                    .bus
+                    .lock()
+                    .expect("change bus mutex must not be poisoned");
                 bus.flush_scheduled = false;
                 let pending = std::mem::take(&mut bus.pending);
-                bus.subs.retain(|s| pending.iter().all(|c| s.send(*c).is_ok()));
+                // 释放变化流只结束这个订阅，不影响其他接收方（§1.4）。
+                bus.subs
+                    .retain(|s| pending.iter().all(|c| s.send(*c).is_ok()));
             });
         }
     }
 
     pub fn subscribe_changes(&self) -> tokio::sync::mpsc::UnboundedReceiver<DataChange> {
         let (tx, rx) = unbounded_channel();
-        self.bus.lock().unwrap_or_else(|e| e.into_inner()).subs.push(tx);
+        self.bus
+            .lock()
+            .expect("change bus mutex must not be poisoned")
+            .subs
+            .push(tx);
         rx
     }
 
@@ -944,7 +1349,7 @@ impl Shared {
     }
 
     pub fn tick(&self) -> Duration {
-        Duration::from_millis(40).div_f32(self.speed.max(0.01))
+        Duration::from_millis(40).div_f32(self.speed)
     }
 }
 
@@ -957,4 +1362,19 @@ impl Drop for Shared {
 pub fn unique<T: std::hash::Hash + Eq + Clone>(v: Vec<T>) -> Vec<T> {
     let mut seen = HashSet::new();
     v.into_iter().filter(|x| seen.insert(x.clone())).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn citation_spans_ignores_overflowing_indices() {
+        let spans = citation_spans("🧠[1][2147483648][2147483647][2]");
+        let actual: Vec<_> = spans
+            .iter()
+            .map(|s| (s.index, s.range.start, s.range.end))
+            .collect();
+        assert_eq!(actual, vec![(1, 2, 5), (2147483647, 17, 29), (2, 29, 32)]);
+    }
 }

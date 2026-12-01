@@ -38,7 +38,7 @@ impl From<AdapterError> for CoreError {
             AdapterError::Unavailable => ErrorCode::SecretUnavailable,
             AdapterError::Unexpected { .. } => ErrorCode::Internal,
         };
-        fail(code, e.to_string())
+        fail(code, "平台适配器调用失败")
     }
 }
 
@@ -97,4 +97,24 @@ pub trait SecretStore: Send + Sync {
 pub trait BackgroundScheduler: Send + Sync {
     fn request_run(&self, work: BackgroundWork) -> Result<(), AdapterError>;
     fn cancel(&self, work: BackgroundWork) -> Result<(), AdapterError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adapter_error_detail_does_not_expose_external_messages() {
+        for error in [
+            AdapterError::Io {
+                message: "sensitive-api-key".into(),
+            },
+            AdapterError::Unexpected {
+                message: "sensitive-api-key".into(),
+            },
+        ] {
+            let CoreError::Failure { info } = CoreError::from(error);
+            assert!(!info.detail.contains("sensitive-api-key"));
+        }
+    }
 }

@@ -11,6 +11,7 @@ mod error;
 mod services;
 mod state;
 mod types;
+mod validation;
 
 pub use adapters::*;
 pub use error::*;
@@ -23,7 +24,10 @@ fn open_dirs() -> &'static Mutex<HashSet<String>> {
 }
 
 pub(crate) fn release_data_dir(dir: &str) {
-    open_dirs().lock().unwrap_or_else(|e| e.into_inner()).remove(dir);
+    open_dirs()
+        .lock()
+        .expect("data_dir 锁中毒，不能继续访问打开目录集合")
+        .remove(dir);
 }
 
 /// core 的语义版本号
@@ -41,12 +45,24 @@ pub async fn open_core(
     background_scheduler: Arc<dyn BackgroundScheduler>,
     source_resolver: Arc<dyn SourceResolver>,
 ) -> CoreResult<Arc<Core>> {
+    let (scenario, speed) = match config.fake {
+        Some(fake) => (fake.scenario, fake.speed),
+        None => ("default".into(), 1.0), // §14：没有 FakeOptions 时使用默认场景与速度。
+    };
+    let validation::Speed(speed) = validation::Speed::try_from(speed)?;
     let dir = config.data_dir.clone();
     if dir.is_empty() {
         return Err(fail(ErrorCode::InvalidArgument, "data_dir 为空"));
     }
-    if !open_dirs().lock().unwrap_or_else(|e| e.into_inner()).insert(dir.clone()) {
-        return Err(fail(ErrorCode::StorageLocked, "data_dir 已被另一个 Core 打开"));
+    if !open_dirs()
+        .lock()
+        .expect("data_dir 锁中毒，不能继续访问打开目录集合")
+        .insert(dir.clone())
+    {
+        return Err(fail(
+            ErrorCode::StorageLocked,
+            "data_dir 已被另一个 Core 打开",
+        ));
     }
     let data_dir = PathBuf::from(&dir);
     let prepared = (|| -> std::io::Result<()> {
@@ -59,29 +75,41 @@ pub async fn open_core(
         release_data_dir(&dir);
         return Err(fail(ErrorCode::StorageFull, e.to_string()));
     }
-    let fake = config.fake.clone();
-    let scenario = fake.as_ref().map(|f| f.scenario.clone()).unwrap_or_else(|| "default".into());
-    let speed = fake.as_ref().map(|f| f.speed).unwrap_or(1.0);
-    let sh = state::Shared::new(data_dir, &scenario, speed, secret_store.clone(), background_scheduler, source_resolver, dir);
+    let sh = state::Shared::new(
+        data_dir,
+        &scenario,
+        speed,
+        secret_store.clone(),
+        background_scheduler,
+        source_resolver,
+        dir,
+    );
 
     // 清理孤立的密钥，并恢复“已设置 Key”的标记（§13.2 第 5 条）
     let sh2 = sh.clone();
     let store = secret_store;
-    let _ = tokio::task::spawn_blocking(move || {
-        if let Ok(keys) = store.list_keys() {
-            sh2.with(|st| {
-                for k in keys.iter().filter(|k| k.starts_with("mk.provider.")) {
-                    let id = &k["mk.provider.".len()..];
-                    match st.providers.iter_mut().find(|p| p.id == id) {
-                        Some(p) => p.has_key = true,
-                        None => {
-                            let _ = store.delete(k.clone());
-                        }
+    state::runtime()
+        .spawn_blocking(move || -> CoreResult<()> {
+            let keys = store.list_keys().map_err(CoreError::from)?;
+            for key in keys
+                .into_iter()
+                .filter(|key| key.starts_with("mk.provider."))
+            {
+                let id = &key["mk.provider.".len()..];
+                let known = sh2.with(|st| match st.providers.iter_mut().find(|p| p.id == id) {
+                    Some(provider) => {
+                        provider.has_key = true;
+                        true
                     }
+                    None => false,
+                });
+                if !known {
+                    store.delete(key).map_err(CoreError::from)?;
                 }
-            });
-        }
-    })
-    .await;
+            }
+            Ok(())
+        })
+        .await
+        .expect("安全存储初始化线程不应 panic")?;
     Ok(Arc::new(Core::new(sh)))
 }

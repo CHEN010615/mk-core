@@ -1,0 +1,10 @@
+[package]
+name = "mk-ports"
+version.workspace = true
+edition.workspace = true
+
+[features]
+testing = []
+
+[dependencies]
+thiserror = "2"

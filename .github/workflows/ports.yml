@@ -1,0 +1,28 @@
+name: ports
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  ports:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: 安装 rust-toolchain.toml 锁定的工具链
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: ports lint
+        run: cargo clippy --locked -p mk-ports --all-targets --all-features -- -D warnings
+      - name: ports 一致性测试
+        run: cargo test --locked -p mk-ports --all-features
+      - name: ports 文档
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --locked -p mk-ports --all-features --no-deps

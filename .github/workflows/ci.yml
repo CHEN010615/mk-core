@@ -32,3 +32,6 @@ jobs:
       - name: 依赖图检查的自测
         if: ${{ !cancelled() }}
         run: scripts/test-check-deps.sh
+      - name: 检查提交的 UniFFI 绑定
+        if: ${{ !cancelled() }}
+        run: scripts/check-bindings.sh

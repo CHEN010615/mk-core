@@ -82,7 +82,11 @@ pub struct ErrorInfo {
 impl ErrorInfo {
     pub fn new(code: ErrorCode, detail: impl Into<String>) -> Self {
         let retryable = code.retryable();
-        Self { code, retryable, detail: detail.into() }
+        Self {
+            code,
+            retryable,
+            detail: detail.into(),
+        }
     }
 }
 
@@ -96,5 +100,7 @@ pub enum CoreError {
 pub type CoreResult<T> = Result<T, CoreError>;
 
 pub fn fail(code: ErrorCode, detail: impl Into<String>) -> CoreError {
-    CoreError::Failure { info: ErrorInfo::new(code, detail) }
+    CoreError::Failure {
+        info: ErrorInfo::new(code, detail),
+    }
 }

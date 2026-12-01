@@ -272,12 +272,26 @@ pub struct ChatDetail {
 
 #[derive(Debug, Clone, uniffi::Enum)]
 pub enum AnswerEvent {
-    Started { turn_id: String, question: String },
-    Retrieved { hit_count: i32, coverage: SearchCoverage },
-    HistoryTrimmed { dropped_turns: i32 },
-    Delta { text: String },
-    CitationAdded { citation: Citation },
-    Finished { turn: Turn },
+    Started {
+        turn_id: String,
+        question: String,
+    },
+    Retrieved {
+        hit_count: i32,
+        coverage: SearchCoverage,
+    },
+    HistoryTrimmed {
+        dropped_turns: i32,
+    },
+    Delta {
+        text: String,
+    },
+    CitationAdded {
+        citation: Citation,
+    },
+    Finished {
+        turn: Turn,
+    },
 }
 
 // ───── §8 历史 ─────
@@ -365,7 +379,10 @@ pub enum JobState {
 
 impl JobState {
     pub fn is_finished(&self) -> bool {
-        matches!(self, JobState::Completed | JobState::Failed { .. } | JobState::Cancelled)
+        matches!(
+            self,
+            JobState::Completed | JobState::Failed { .. } | JobState::Cancelled
+        )
     }
 }
 
@@ -396,9 +413,16 @@ pub struct JobInfo {
 
 #[derive(Debug, Clone, uniffi::Enum)]
 pub enum ImportOutcome {
-    Imported { doc_id: String },
-    Skipped { existing_doc_id: String, existing_name: String },
-    Failed { error: ErrorInfo },
+    Imported {
+        doc_id: String,
+    },
+    Skipped {
+        existing_doc_id: String,
+        existing_name: String,
+    },
+    Failed {
+        error: ErrorInfo,
+    },
     Interrupted,
     NotProcessed,
 }

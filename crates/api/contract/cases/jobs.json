@@ -108,7 +108,7 @@
       {"call": "documents.import_files", "args": [["sample"], {"$var": "group"}], "expect": {"$nonempty": true}, "save": {"import": ""}},
       {"call": "jobs.watch_job", "args": [{"$var": "import"}], "expect": {"$nonempty": true}, "save": {"observer": ""}},
       {"call": "stream.cancel", "args": [{"$var": "observer"}], "expect": null},
-      {"call": "stream.drain", "args": [{"$var": "observer"}], "events": {"mode": "exact", "sequence": [{"StateChanged": {"state": {"Paused": {"reason": "Background"}}}}, {"ProgressChanged": {"progress": {"done": 0, "total": 1, "unit": "Files"}}}, null]}, "known_failure": {"section": "api-v0 §1.4 第3条、§10.2", "reason": "Fake 的 JobStream.cancel 直接结束，丢弃已排队的初始状态与进度。", "actual": [null]}}
+      {"call": "stream.drain", "args": [{"$var": "observer"}], "events": {"mode": "exact", "sequence": [{"StateChanged": {"state": {"Paused": {"reason": "Background"}}}}, {"ProgressChanged": {"progress": {"done": 0, "total": 1, "unit": "Files"}}}, null]}}
     ]
   }
 ]

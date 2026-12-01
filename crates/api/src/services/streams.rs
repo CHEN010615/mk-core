@@ -21,22 +21,23 @@ impl ChangeStream {
 #[derive(uniffi::Object)]
 pub struct JobStream {
     _sh: Arc<Shared>,
+    subscription: Option<JobSubscription>,
     rx: AsyncMutex<UnboundedReceiver<JobEvent>>,
-    cancelled: AtomicBool,
 }
 
 #[uniffi::export(async_runtime = "tokio")]
 impl JobStream {
     /// 先发一次当前状态和进度；任务结束后发最终状态，然后返回 None
     pub async fn next(&self) -> Option<JobEvent> {
-        if self.cancelled.load(Ordering::SeqCst) {
-            return None;
-        }
         self.rx.lock().await.recv().await
     }
+
     /// 只停止观察，不取消任务
     pub fn cancel(&self) {
-        self.cancelled.store(true, Ordering::SeqCst);
+        if let Some(subscription) = &self.subscription {
+            // 断开发送端会唤醒等待者，通道在排空已入队事件后自然结束。
+            subscription.detach();
+        }
     }
 }
 

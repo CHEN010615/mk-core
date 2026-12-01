@@ -21,8 +21,8 @@ private fun adapterError(code: String): AdapterException = when (code) {
     "PermissionDenied" -> AdapterException.PermissionDenied()
     "NotDownloaded" -> AdapterException.NotDownloaded()
     "Unavailable" -> AdapterException.Unavailable()
-    "Io" -> AdapterException.Io("contract-private-adapter-message")
-    "Unexpected" -> AdapterException.Unexpected("contract-private-adapter-message")
+    "Io" -> AdapterException.Io(detail = "contract-private-adapter-message")
+    "Unexpected" -> AdapterException.Unexpected(detail = "contract-private-adapter-message")
     else -> error("Unknown adapter error $code")
 }
 
@@ -81,7 +81,7 @@ private class FileFixture(spec: JsonObject, fixtures: Path) {
 
         override fun persistentToken() = token
 
-        override fun close() = Unit
+        override fun finish() = Unit
     }
 
     fun size() = bytes.size.toLong()
@@ -110,7 +110,7 @@ private class FolderFixture(
 
     override fun persistentToken() = token
 
-    override fun close() = Unit
+    override fun finish() = Unit
 }
 
 internal class Adapters(spec: JsonObject, fixtures: Path) {

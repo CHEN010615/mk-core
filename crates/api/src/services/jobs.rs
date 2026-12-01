@@ -209,15 +209,15 @@ impl JobService {
 impl JobService {
     pub fn watch_job(&self, id: String) -> Arc<JobStream> {
         let mut st = self.sh.lock();
-        let rx = match st.job_idx(&id) {
-            Some(i) => st.watch_job(i),
-            // 此同步接口不能返回错误；保留未知 ID 对应已结束流的既有行为。
-            None => unbounded_channel().1,
+        let (rx, subscription) = match st.job_idx(&id) {
+            Some(index) => st.watch_job(index),
+            // 此同步接口不能返回错误；未知 ID 返回已结束流。
+            None => (unbounded_channel().1, None),
         };
         Arc::new(JobStream {
             _sh: self.sh.clone(),
+            subscription,
             rx: AsyncMutex::new(rx),
-            cancelled: AtomicBool::new(false),
         })
     }
 

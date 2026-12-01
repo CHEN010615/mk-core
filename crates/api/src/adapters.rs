@@ -16,16 +16,16 @@ pub enum AdapterError {
     /// 暂时不可用（例如安全存储未解锁）
     #[error("unavailable")]
     Unavailable,
-    #[error("io: {message}")]
-    Io { message: String },
-    #[error("unexpected: {message}")]
-    Unexpected { message: String },
+    #[error("io: {detail}")]
+    Io { detail: String },
+    #[error("unexpected: {detail}")]
+    Unexpected { detail: String },
 }
 
 // App 抛出未声明的错误时转成 Unexpected，不会导致崩溃
 impl From<uniffi::UnexpectedUniFFICallbackError> for AdapterError {
     fn from(e: uniffi::UnexpectedUniFFICallbackError) -> Self {
-        AdapterError::Unexpected { message: e.reason }
+        AdapterError::Unexpected { detail: e.reason }
     }
 }
 
@@ -64,7 +64,7 @@ pub trait FileSource: Send + Sync {
     fn read(&self, max_len: i32) -> Result<Vec<u8>, AdapterError>;
     /// 供 App 被终止后重新打开；做不到时为空
     fn persistent_token(&self) -> Option<String>;
-    fn close(&self);
+    fn finish(&self);
 }
 
 #[uniffi::export(with_foreign)]
@@ -73,7 +73,7 @@ pub trait FolderSource: Send + Sync {
     fn list_entries(&self) -> Result<Vec<FolderEntry>, AdapterError>;
     fn open_file(&self, relative_path: String) -> Result<Arc<dyn FileSource>, AdapterError>;
     fn persistent_token(&self) -> Option<String>;
-    fn close(&self);
+    fn finish(&self);
 }
 
 #[uniffi::export(with_foreign)]
@@ -104,13 +104,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn adapter_error_detail_does_not_expose_external_messages() {
+    fn adapter_error_detail_does_not_expose_external_details() {
         for error in [
             AdapterError::Io {
-                message: "sensitive-api-key".into(),
+                detail: "sensitive-api-key".into(),
             },
             AdapterError::Unexpected {
-                message: "sensitive-api-key".into(),
+                detail: "sensitive-api-key".into(),
             },
         ] {
             let CoreError::Failure { info } = CoreError::from(error);

@@ -234,7 +234,7 @@ impl ProviderService {
     /// 不需要先保存；连接本身的失败放在结果里，只有参数不合法时才抛出
     pub async fn test_connection(&self, test: ConnectionTest) -> CoreResult<ConnectionTestResult> {
         let _base_url = BaseUrl::try_from(test.base_url)?;
-        let _model_name = Name::try_from(test.model_name)?;
+        let Name(model_name) = Name::try_from(test.model_name)?;
         let has_key = test.api_key.as_ref().is_some_and(|k| !k.trim().is_empty())
             || test.provider_id.as_ref().is_some_and(|id| {
                 self.sh
@@ -244,10 +244,17 @@ impl ProviderService {
                     .any(|p| &p.id == id && p.has_key)
             });
         tokio::time::sleep(Duration::from_millis(300).div_f32(self.sh.speed)).await;
-        if !has_key {
+        let error = if !has_key {
+            Some(ErrorInfo::new(ErrorCode::ApiKeyMissing, "没有 API Key"))
+        } else if self.sh.errors_scenario {
+            crate::fake_errors::connection(&model_name)
+        } else {
+            None
+        };
+        if let Some(error) = error {
             return Ok(ConnectionTestResult {
                 ok: false,
-                error: Some(ErrorInfo::new(ErrorCode::ApiKeyMissing, "没有 API Key")),
+                error: Some(error),
                 latency_ms: None,
             });
         }

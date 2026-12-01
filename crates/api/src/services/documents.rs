@@ -57,6 +57,12 @@ fn import_one(
         if !head.starts_with(b"%PDF-") {
             return Err(ErrorInfo::new(ErrorCode::NotPdf, "缺少 %PDF- 文件头"));
         }
+        if sh.errors_scenario {
+            let file_name = rel.rsplit('/').next().expect("split 总有第一段");
+            if let Some(error) = crate::fake_errors::pdf(file_name) {
+                return Err(error);
+            }
+        }
         let sha = format!("{:x}", hasher.finalize());
         let name = strip_pdf(&if rel.is_empty() {
             file.name()

@@ -8,6 +8,7 @@ uniffi::setup_scaffolding!();
 
 mod adapters;
 mod error;
+mod fake_errors;
 mod services;
 mod state;
 mod types;

@@ -1247,6 +1247,7 @@ pub struct Shared {
     pub scheduler: Arc<dyn BackgroundScheduler>,
     pub resolver: Arc<dyn SourceResolver>,
     pub speed: f32,
+    pub errors_scenario: bool,
     pub locked_dir: String,
 }
 
@@ -1272,6 +1273,7 @@ impl Shared {
             scheduler,
             resolver,
             speed,
+            errors_scenario: scenario == "errors",
             locked_dir,
         })
     }

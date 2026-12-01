@@ -142,7 +142,7 @@ impl JobService {
 
     /// App 进入后台时调用：所有任务停止提交新的工作
     pub async fn enter_background(&self) -> CoreResult<()> {
-        self.sh.with(|st| {
+        let model_finished = self.sh.with(|st| {
             st.background = true;
             for i in 0..st.jobs.len() {
                 if matches!(st.jobs[i].info.state, JobState::Queued | JobState::Running) {
@@ -154,8 +154,17 @@ impl JobService {
                     );
                 }
             }
-            Ok(())
+            Ok(st.model_finished.clone())
         })?;
+        if let Some(mut finished) = model_finished {
+            if !*finished.borrow() {
+                self.sh.model_wake.notify_one();
+                finished
+                    .wait_for(|done| *done)
+                    .await
+                    .expect("向量化 worker 完成时发出信号");
+            }
+        }
         loop {
             let idle = self.sh.import_idle.notified();
             tokio::pin!(idle);

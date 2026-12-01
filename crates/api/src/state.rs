@@ -172,6 +172,8 @@ pub struct State {
     #[serde(skip)]
     pub worker_running: bool,
     #[serde(skip)]
+    pub(crate) model_finished: Option<tokio::sync::watch::Receiver<bool>>,
+    #[serde(skip)]
     pub active: HashMap<String, ActiveTurn>,
     #[serde(skip)]
     pub dirty: BTreeSet<DataChange>,
@@ -250,6 +252,7 @@ impl State {
             // open_core 之后恢复的任务处于 Paused { Background }，直到 App 调用 enter_foreground（§2）
             background: true,
             worker_running: false,
+            model_finished: None,
             active: HashMap::new(),
             dirty: BTreeSet::new(),
             import_worker_running: false,
@@ -1238,6 +1241,7 @@ pub struct Shared {
     bus: Arc<Mutex<ChangeBus>>,
     pub(crate) persist: bool,
     pub(crate) import_idle: tokio::sync::Notify,
+    pub(crate) model_wake: Arc<tokio::sync::Notify>,
     pub data_dir: PathBuf,
     pub secrets: Arc<dyn SecretStore>,
     pub scheduler: Arc<dyn BackgroundScheduler>,
@@ -1277,6 +1281,7 @@ impl Shared {
             })),
             persist: fake.persist,
             import_idle: tokio::sync::Notify::new(),
+            model_wake: Arc::new(tokio::sync::Notify::new()),
             data_dir,
             secrets,
             scheduler,
@@ -1361,28 +1366,41 @@ impl Shared {
     }
 
     pub fn ensure_worker(self: &Arc<Self>) {
-        let start = !std::mem::replace(&mut self.lock().worker_running, true);
-        if start {
-            let weak = Arc::downgrade(self);
-            runtime().spawn(async move {
-                while let Some(sh) = weak.upgrade() {
-                    let mut stepped = None;
-                    let step = sh.with(|st| {
-                        stepped = st.model_step(sh.errors_scenario);
-                        Ok(())
-                    });
-                    if let Err(CoreError::Failure { info }) = step {
-                        sh.fail_model_checkpoint(stepped.map(|(index, _)| index), info);
-                        return;
-                    }
-                    let Some((_, delay)) = stepped else {
-                        return;
-                    };
-                    drop(sh);
-                    tokio::time::sleep(delay).await;
+        let finished = {
+            let mut st = self.lock();
+            if st.background || st.worker_running {
+                return;
+            }
+            let (finished, wait) = tokio::sync::watch::channel(false);
+            st.model_finished = Some(wait);
+            st.worker_running = true;
+            finished
+        };
+        let weak = Arc::downgrade(self);
+        let wake = self.model_wake.clone();
+        runtime().spawn(async move {
+            while let Some(sh) = weak.upgrade() {
+                let mut stepped = None;
+                let step = sh.with(|st| {
+                    stepped = st.model_step(sh.errors_scenario);
+                    Ok(())
+                });
+                if let Err(CoreError::Failure { info }) = step {
+                    sh.fail_model_checkpoint(stepped.map(|(index, _)| index), info);
+                    break;
                 }
-            });
-        }
+                let Some((_, delay)) = stepped else {
+                    break;
+                };
+                drop(sh);
+                // 到达下一步时间或收到后台通知时，重新检查状态。
+                match tokio::time::timeout(delay, wake.notified()).await {
+                    Ok(()) | Err(_) => {}
+                }
+            }
+            // 先释放本轮 Shared，再通知后台切换结束，避免立即重开时撞上目录锁。
+            finished.send_replace(true);
+        });
     }
 
     fn fail_model_checkpoint(self: &Arc<Self>, index: Option<usize>, error: ErrorInfo) {

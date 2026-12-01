@@ -75,7 +75,7 @@ impl FileSource for Pdf {
         None
     }
 
-    fn close(&self) {}
+    fn finish(&self) {}
 }
 
 async fn start_import(core: &Core, file: Pdf) -> String {

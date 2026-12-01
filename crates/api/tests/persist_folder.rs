@@ -44,7 +44,7 @@ impl FileSource for File {
         None
     }
 
-    fn close(&self) {}
+    fn finish(&self) {}
 }
 
 struct Folder {
@@ -91,7 +91,7 @@ impl FolderSource for Folder {
         Some(FOLDER_TOKEN.into())
     }
 
-    fn close(&self) {}
+    fn finish(&self) {}
 }
 
 struct Resolver {

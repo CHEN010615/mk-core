@@ -11,7 +11,7 @@ use support::{open, Resolver, Sched, Secrets};
 struct MemFile {
     name: String,
     data: Mutex<Vec<u8>>,
-    closed: Mutex<u32>,
+    finish_count: Mutex<u32>,
 }
 impl FileSource for MemFile {
     fn name(&self) -> String {
@@ -28,8 +28,8 @@ impl FileSource for MemFile {
     fn persistent_token(&self) -> Option<String> {
         None
     }
-    fn close(&self) {
-        *self.closed.lock().unwrap() += 1;
+    fn finish(&self) {
+        *self.finish_count.lock().unwrap() += 1;
     }
 }
 
@@ -236,7 +236,7 @@ async fn import_dedupe_and_library_embedding() {
         Arc::new(MemFile {
             name: name.into(),
             data: Mutex::new(format!("%PDF-1.4 {body}").into_bytes()),
-            closed: Mutex::new(0),
+            finish_count: Mutex::new(0),
         })
     };
     let (a, a2, bad) = (
@@ -245,7 +245,7 @@ async fn import_dedupe_and_library_embedding() {
         Arc::new(MemFile {
             name: "x.txt".into(),
             data: Mutex::new(b"hello".to_vec()),
-            closed: Mutex::new(0),
+            finish_count: Mutex::new(0),
         }),
     );
     let job = core
@@ -270,7 +270,11 @@ async fn import_dedupe_and_library_embedding() {
         matches!(&items[2].outcome, ImportOutcome::Failed { error } if error.code == ErrorCode::NotPdf)
     );
     for f in [&a, &a2, &bad] {
-        assert_eq!(*f.closed.lock().unwrap(), 1, "每个 FileSource 恰好关闭一次");
+        assert_eq!(
+            *f.finish_count.lock().unwrap(),
+            1,
+            "每个 FileSource 恰好调用一次 finish()"
+        );
     }
 
     let docs = core
@@ -544,7 +548,7 @@ async fn deletion_failure_keeps_document_and_membership_for_retry() {
     let file = Arc::new(MemFile {
         name: "test.pdf".into(),
         data: Mutex::new(b"%PDF-1.4 delete".to_vec()),
-        closed: Mutex::new(0),
+        finish_count: Mutex::new(0),
     });
     let job = core
         .documents()
@@ -911,7 +915,7 @@ impl FileSource for BlockedFile {
     fn persistent_token(&self) -> Option<String> {
         None
     }
-    fn close(&self) {}
+    fn finish(&self) {}
 }
 
 #[tokio::test(flavor = "multi_thread")]

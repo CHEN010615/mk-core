@@ -16,9 +16,6 @@ trap 'rm -rf "$bindings"' EXIT
 cargo run --locked -p uniffi-bindgen -- generate \
     --library "$native_dir/libmkcore.$extension" --language kotlin --no-format --out-dir "$bindings"
 
-# UniFFI 0.33 emits colliding Kotlin declarations for two callbacks and two errors.
-python3 crates/api/contract/kotlin/repair-generated.py "$bindings/uniffi/mkcore/mkcore.kt"
-
 MK_CONTRACT_BINDINGS_DIR="$bindings" MK_CONTRACT_NATIVE_DIR="$native_dir" \
     gradle --project-dir crates/api/contract/kotlin \
     --project-cache-dir "$repo/target/contract-gradle-cache" \

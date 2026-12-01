@@ -1,0 +1,22 @@
+[package]
+name = "mk-api"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "mkcore"
+crate-type = ["staticlib", "cdylib", "lib"]
+
+[features]
+default = ["fake"]
+# Fake 版 core：不含 pdfium 和 llama.cpp（api-v0.md §14）
+fake = []
+
+[dependencies]
+uniffi = { version = "0.33", features = ["tokio"] }
+tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "sync", "time"] }
+thiserror = "2"
+sha2 = "0.10"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }

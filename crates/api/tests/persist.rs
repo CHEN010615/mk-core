@@ -191,7 +191,8 @@ async fn embedding_resumes_at_saved_chunk_after_reopen() {
     assert_eq!(restored.progress.total, saved.total);
     let stream = jobs.watch_job(job.id.clone());
     jobs.enter_foreground().await.unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+    // 每个分块都同步保存快照，CI 上的磁盘耗时不是恢复契约的性能指标。
+    let completion = tokio::time::timeout(std::time::Duration::from_secs(15), async {
         while let Some(event) = stream.next().await {
             if matches!(
                 event,
@@ -204,8 +205,11 @@ async fn embedding_resumes_at_saved_chunk_after_reopen() {
         }
         panic!("embedding stream closed before completion");
     })
-    .await
-    .unwrap();
+    .await;
+    if completion.is_err() {
+        let pending = jobs.get_job(job.id.clone()).await.unwrap();
+        panic!("embedding did not finish after reopening: {pending:?}");
+    }
     let finished = jobs.get_job(job.id).await.unwrap();
     assert_eq!(finished.progress.done, saved.total);
 }

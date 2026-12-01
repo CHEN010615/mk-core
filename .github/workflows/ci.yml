@@ -2,7 +2,6 @@ name: ci
 
 on:
   push:
-    branches: [main]
   pull_request:
 
 env:
@@ -18,7 +17,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: 格式检查
         if: ${{ !cancelled() }}
-        run: cargo fmt --all --check
+        run: |
+          cargo fmt --all --check
+          rustfmt --edition 2021 --check crates/api/src/services/*.rs
       - name: lint
         if: ${{ !cancelled() }}
         run: cargo clippy --workspace --all-targets -- -D warnings

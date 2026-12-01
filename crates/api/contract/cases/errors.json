@@ -1,0 +1,1527 @@
+[
+  {
+    "id": "error-group-operations",
+    "scenario": "empty",
+    "speed": 50,
+    "fake_only": false,
+    "steps": [
+      {"call": "core.open", "expect": null},
+      {"call": "groups.delete_group", "args": ["missing"], "expect": {"error": {"code": "NotFound", "retryable": false}}},
+      {"call": "groups.create_group", "args": [" "], "expect": {"error": {"code": "InvalidArgument", "retryable": false}}},
+      {"call": "groups.create_group", "args": ["Contract group"], "expect": {"name": "Contract group", "is_default": false}},
+      {"call": "groups.create_group", "args": ["Contract group"], "expect": {"error": {"code": "NameConflict", "retryable": false}}},
+      {"call": "groups.list_groups", "expect": [{"is_default": true}, {"is_default": false}], "save": {"default_group": "/0/id"}},
+      {"call": "groups.delete_group", "args": [{"$var": "default_group"}], "expect": {"error": {"code": "NotAllowed", "retryable": false}}}
+    ]
+  },
+  {
+    "id": "error-storage-locked",
+    "scenario": "empty",
+    "speed": 50,
+    "fake_only": false,
+    "steps": [
+      {"call": "core.open", "expect": null},
+      {"call": "core.open", "expect": {"error": {"code": "StorageLocked", "retryable": false}}}
+    ]
+  },
+  {
+    "id": "error-storage-corrupted",
+    "scenario": "errors",
+    "speed": 50,
+    "fake_only": true,
+    "adapters": {"data_dir_name": "fake-storage-corrupted"},
+    "steps": [
+      {"call": "core.open", "expect": {"error": {"code": "StorageCorrupted", "retryable": false}}}
+    ]
+  },
+  {
+    "id": "error-secret-unavailable",
+    "scenario": "empty",
+    "speed": 50,
+    "fake_only": false,
+    "adapters": {"secret_error": "Unavailable"},
+    "steps": [
+      {"call": "core.open", "expect": {"error": {"code": "SecretUnavailable", "retryable": true}}}
+    ]
+  },
+  {
+    "id": "error-fake-import",
+    "scenario": "errors",
+    "speed": 50,
+    "fake_only": true,
+    "adapters": {
+      "files": {
+        "fake-internal.pdf": {"name": "fake-internal.pdf", "content": "%PDF-1.4 fake-internal.pdf"},
+        "fake-storage-full.pdf": {"name": "fake-storage-full.pdf", "content": "%PDF-1.4 fake-storage-full.pdf"},
+        "fake-encrypted.pdf": {"name": "fake-encrypted.pdf", "content": "%PDF-1.4 fake-encrypted.pdf"},
+        "fake-corrupted.pdf": {"name": "fake-corrupted.pdf", "content": "%PDF-1.4 fake-corrupted.pdf"},
+        "fake-no-text.pdf": {"name": "fake-no-text.pdf", "content": "%PDF-1.4 fake-no-text.pdf"}
+      }
+    },
+    "steps": [
+      {"call": "core.open", "expect": null},
+      {"call": "jobs.enter_background", "expect": null},
+      {"call": "groups.list_groups", "expect": {"$nonempty": true}, "save": {"group": "/0/id"}},
+      {
+        "call": "documents.import_files",
+        "args": [
+          ["fake-internal.pdf", "fake-storage-full.pdf", "fake-encrypted.pdf", "fake-corrupted.pdf", "fake-no-text.pdf"],
+          {"$var": "group"}
+        ],
+        "expect": {"$nonempty": true},
+        "save": {"import": ""}
+      },
+      {"call": "jobs.watch_job", "args": [{"$var": "import"}], "expect": {"$nonempty": true}, "save": {"import_events": ""}},
+      {"call": "jobs.enter_foreground", "expect": null},
+      {
+        "call": "stream.drain",
+        "args": [{"$var": "import_events"}],
+        "events": {"mode": "ordered", "sequence": [{"StateChanged": {"state": "Completed"}}, null]}
+      },
+      {
+        "call": "jobs.job_result",
+        "args": [{"$var": "import"}],
+        "expect": {
+          "Import": {
+            "items": [
+              {"relative_path": "fake-internal.pdf", "outcome": {"Failed": {"error": {"code": "Internal", "retryable": false}}}},
+              {"relative_path": "fake-storage-full.pdf", "outcome": {"Failed": {"error": {"code": "StorageFull", "retryable": true}}}},
+              {"relative_path": "fake-encrypted.pdf", "outcome": {"Failed": {"error": {"code": "PdfEncrypted", "retryable": false}}}},
+              {"relative_path": "fake-corrupted.pdf", "outcome": {"Failed": {"error": {"code": "PdfCorrupted", "retryable": false}}}},
+              {"relative_path": "fake-no-text.pdf", "outcome": {"Failed": {"error": {"code": "PdfNoText", "retryable": false}}}}
+            ]
+          }
+        }
+      }
+    ]
+  },
+  {
+    "id": "error-adapter-import",
+    "scenario": "empty",
+    "speed": 50,
+    "fake_only": false,
+    "adapters": {
+      "files": {
+        "unreadable.pdf": {"name": "unreadable.pdf", "content": "%PDF-1.4 unreadable.pdf", "read_error": "NotFound"},
+        "permission.pdf": {"name": "permission.pdf", "content": "%PDF-1.4 permission.pdf", "read_error": "PermissionDenied", "fail_after": 8},
+        "cloud.pdf": {"name": "cloud.pdf", "content": "%PDF-1.4 cloud.pdf", "read_error": "NotDownloaded"},
+        "misnamed.pdf": {"name": "misnamed.pdf", "content": "a5 non-PDF payload"}
+      }
+    },
+    "steps": [
+      {"call": "core.open", "expect": null},
+      {"call": "jobs.enter_background", "expect": null},
+      {"call": "groups.list_groups", "expect": {"$nonempty": true}, "save": {"group": "/0/id"}},
+      {
+        "call": "documents.import_files",
+        "args": [["unreadable.pdf", "permission.pdf", "cloud.pdf", "misnamed.pdf"], {"$var": "group"}],
+        "expect": {"$nonempty": true},
+        "save": {"import": ""}
+      },
+      {"call": "jobs.watch_job", "args": [{"$var": "import"}], "expect": {"$nonempty": true}, "save": {"import_events": ""}},
+      {"call": "jobs.enter_foreground", "expect": null},
+      {
+        "call": "stream.drain",
+        "args": [{"$var": "import_events"}],
+        "events": {"mode": "ordered", "sequence": [{"StateChanged": {"state": "Completed"}}, null]}
+      },
+      {
+        "call": "jobs.job_result",
+        "args": [{"$var": "import"}],
+        "expect": {
+          "Import": {
+            "items": [
+              {"relative_path": "unreadable.pdf", "outcome": {"Failed": {"error": {"code": "FileUnreadable", "retryable": true}}}},
+              {"relative_path": "permission.pdf", "outcome": {"Failed": {"error": {"code": "FilePermissionDenied", "retryable": false}}}},
+              {"relative_path": "cloud.pdf", "outcome": {"Failed": {"error": {"code": "FileNotDownloaded", "retryable": true}}}},
+              {
+                "relative_path": "misnamed.pdf",
+                "outcome": {"Failed": {"error": {"code": "NotPdf", "retryable": false, "detail": {"$excludes": ["a5 non-PDF payload"]}}}}
+              }
+            ]
+          }
+        }
+      }
+    ]
+  },
+  {
+    "id": "error-folder-callback",
+    "scenario": "empty",
+    "speed": 50,
+    "fake_only": false,
+    "adapters": {
+      "files": {"io": {"name": "io.pdf", "pdf": "pdf/sample.pdf", "read_error": "Io", "fail_after": 8}},
+      "folders": {"folder": {"name": "Selected folder", "entries": {"nested/io.pdf": "io"}}}
+    },
+    "steps": [
+      {"call": "core.open", "expect": null},
+      {"call": "jobs.enter_background", "expect": null},
+      {"call": "groups.list_groups", "expect": {"$nonempty": true}, "save": {"group": "/0/id"}},
+      {
+        "call": "documents.import_folder",
+        "args": ["folder", {"$var": "group"}],
+        "expect": {"$nonempty": true},
+        "save": {"import": ""}
+      },
+      {"call": "jobs.watch_job", "args": [{"$var": "import"}], "expect": {"$nonempty": true}, "save": {"import_events": ""}},
+      {"call": "jobs.enter_foreground", "expect": null},
+      {
+        "call": "stream.drain",
+        "args": [{"$var": "import_events"}],
+        "events": {"mode": "ordered", "sequence": [{"StateChanged": {"state": "Completed"}}, null]}
+      },
+      {
+        "call": "jobs.job_result",
+        "args": [{"$var": "import"}],
+        "expect": {
+          "Import": {
+            "items": [
+              {
+                "relative_path": "nested/io.pdf",
+                "outcome": {
+                  "Failed": {
+                    "error": {
+                      "code": "FileUnreadable",
+                      "retryable": true,
+                      "detail": {"$excludes": ["contract-private-adapter-message"]}
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    ]
+  },
+  {
+    "id": "error-cancel-active-import",
+    "scenario": "empty",
+    "speed": 50,
+    "fake_only": false,
+    "adapters": {
+      "files": {
+        "gate": {"name": "cancelled.pdf", "pdf": "pdf/sample.pdf", "block_read": true},
+        "pending": {"name": "pending.pdf", "pdf": "pdf/sample.pdf"}
+      }
+    },
+    "steps": [
+      {"call": "core.open", "expect": null},
+      {"call": "jobs.enter_foreground", "expect": null},
+      {"call": "groups.list_groups", "expect": {"$nonempty": true}, "save": {"group": "/0/id"}},
+      {
+        "call": "documents.import_files",
+        "args": [["gate", "pending"], {"$var": "group"}],
+        "expect": {"$nonempty": true},
+        "save": {"import": ""}
+      },
+      {"call": "file.await_read", "args": ["gate"], "expect": null},
+      {"call": "jobs.watch_job", "args": [{"$var": "import"}], "expect": {"$nonempty": true}, "save": {"import_events": ""}},
+      {"call": "jobs.job_result", "args": [{"$var": "import"}], "expect": {"error": {"code": "JobNotFinished", "retryable": true}}},
+      {"call": "jobs.cancel_job", "args": [{"$var": "import"}], "expect": null},
+      {"call": "jobs.job_result", "args": [{"$var": "import"}], "expect": {"error": {"code": "JobNotFinished", "retryable": true}}},
+      {"call": "file.release", "args": ["gate"], "expect": null},
+      {
+        "call": "stream.drain",
+        "args": [{"$var": "import_events"}],
+        "events": {
+          "mode": "ordered",
+          "sequence": [
+            {"StateChanged": {"state": "Running"}},
+            {
+              "ImportItemDone": {
+                "item": {"relative_path": "cancelled.pdf", "outcome": {"Failed": {"error": {"code": "Cancelled", "retryable": false}}}}
+              }
+            },
+            {"StateChanged": {"state": "Cancelled"}},
+            null
+          ]
+        }
+      },
+      {"call": "stream.next", "args": [{"$var": "import_events"}], "expect": null},
+      {
+        "call": "jobs.job_result",
+        "args": [{"$var": "import"}],
+        "expect": {
+          "Import": {
+            "items": [
+              {"relative_path": "cancelled.pdf", "outcome": {"Failed": {"error": {"code": "Cancelled", "retryable": false}}}},
+              {"relative_path": "pending.pdf", "outcome": "NotProcessed"}
+            ]
+          }
+        }
+      },
+      {"call": "groups.list_groups", "expect": [{"is_default": true, "document_count": 0}]}
+    ]
+  },
+  {
+    "id": "error-model-switch-conflict",
+    "scenario": "empty",
+    "speed": 50,
+    "fake_only": false,
+    "steps": [
+      {"call": "core.open", "expect": null},
+      {"call": "jobs.enter_background", "expect": null},
+      {
+        "call": "embedding_models.switch_model",
+        "args": [{"$fixture": "embedding_models.json#/1/id"}],
+        "expect": {"$nonempty": true},
+        "save": {"switch": ""}
+      },
+      {
+        "call": "embedding_models.switch_model",
+        "args": [{"$fixture": "embedding_models.json#/1/id"}],
+        "expect": {"error": {"code": "JobConflict", "retryable": false}}
+      },
+      {"call": "jobs.cancel_job", "args": [{"$var": "switch"}], "expect": null}
+    ]
+  },
+  {
+    "id": "error-chat-preconditions",
+    "scenario": "empty",
+    "speed": 50,
+    "fake_only": false,
+    "adapters": {"files": {"pdf": {"name": "contract-error-sample.pdf", "pdf": "pdf/sample.pdf"}}},
+    "steps": [
+      {"call": "core.open", "expect": null},
+      {"call": "jobs.enter_background", "expect": null},
+      {"call": "groups.list_groups", "expect": {"$nonempty": true}, "save": {"group": "/0/id"}},
+      {"call": "documents.import_files", "args": [["pdf"], {"$var": "group"}], "expect": {"$nonempty": true}, "save": {"import": ""}},
+      {"call": "jobs.watch_job", "args": [{"$var": "import"}], "expect": {"$nonempty": true}, "save": {"import_events": ""}},
+      {"call": "jobs.enter_foreground", "expect": null},
+      {
+        "call": "stream.drain",
+        "args": [{"$var": "import_events"}],
+        "events": {"mode": "ordered", "sequence": [{"StateChanged": {"state": "Completed"}}, null]}
+      },
+      {
+        "call": "jobs.job_result",
+        "args": [{"$var": "import"}],
+        "expect": {
+          "Import": {"items": [{"relative_path": "contract-error-sample.pdf", "outcome": {"Imported": {"doc_id": {"$nonempty": true}}}}]}
+        },
+        "save": {"doc": "/Import/items/0/outcome/Imported/doc_id"}
+      },
+      {
+        "call": "libraries.create_library",
+        "args": ["Contract error library", [{"Document": {"id": {"$var": "doc"}}}]],
+        "expect": {"library": {"id": {"$nonempty": true}, "name": "Contract error library", "member_count": 1}},
+        "save": {"library": "/library/id"}
+      },
+      {
+        "call": "chats.create_chat",
+        "args": [{"$var": "library"}, null],
+        "expect": {"error": {"code": "ModelNotConfigured", "retryable": false}}
+      },
+      {
+        "call": "chats.create_chat",
+        "args": [
+          {"$var": "library"},
+          {"provider_id": {"$fixture": "providers.json#/0/id"}, "model_id": {"$fixture": "providers.json#/0/models/0/id"}}
+        ],
+        "expect": {"id": {"$nonempty": true}},
+        "save": {"chat": "/id"}
+      },
+      {
+        "call": "chats.ask",
+        "args": [{"$var": "chat"}, "a5 user question sentinel"],
+        "expect": {"error": {"code": "PrivacyNoticeRequired", "retryable": false, "detail": {"$excludes": ["a5 user question sentinel"]}}}
+      },
+      {"call": "providers.acknowledge_privacy_notice", "expect": null},
+      {
+        "call": "chats.ask",
+        "args": [{"$var": "chat"}, "a5 user question sentinel"],
+        "expect": {"error": {"code": "ApiKeyMissing", "retryable": false, "detail": {"$excludes": ["a5 user question sentinel"]}}}
+      },
+      {"call": "libraries.remove_members", "args": [{"$var": "library"}, [{"$var": "doc"}]], "expect": {"member_count": 0}},
+      {
+        "call": "search.search",
+        "args": [{"$var": "library"}, "a5 user question sentinel", 5],
+        "expect": {"error": {"code": "LibraryEmpty", "retryable": false, "detail": {"$excludes": ["a5 user question sentinel"]}}}
+      },
+      {"call": "libraries.delete_library", "args": [{"$var": "library"}], "expect": null},
+      {
+        "call": "chats.ask",
+        "args": [{"$var": "chat"}, "a5 user question sentinel"],
+        "expect": {"error": {"code": "ChatReadOnly", "retryable": false, "detail": {"$excludes": ["a5 user question sentinel"]}}}
+      }
+    ]
+  },
+  {
+    "id": "error-chat-busy",
+    "scenario": "empty",
+    "speed": 1,
+    "fake_only": false,
+    "adapters": {"files": {"pdf": {"name": "contract-error-sample.pdf", "pdf": "pdf/sample.pdf"}}},
+    "steps": [
+      {"call": "core.open", "expect": null},
+      {"call": "jobs.enter_background", "expect": null},
+      {"call": "groups.list_groups", "expect": {"$nonempty": true}, "save": {"group": "/0/id"}},
+      {"call": "documents.import_files", "args": [["pdf"], {"$var": "group"}], "expect": {"$nonempty": true}, "save": {"import": ""}},
+      {"call": "jobs.watch_job", "args": [{"$var": "import"}], "expect": {"$nonempty": true}, "save": {"import_events": ""}},
+      {"call": "jobs.enter_foreground", "expect": null},
+      {
+        "call": "stream.drain",
+        "args": [{"$var": "import_events"}],
+        "events": {"mode": "ordered", "sequence": [{"StateChanged": {"state": "Completed"}}, null]}
+      },
+      {
+        "call": "jobs.job_result",
+        "args": [{"$var": "import"}],
+        "expect": {
+          "Import": {"items": [{"relative_path": "contract-error-sample.pdf", "outcome": {"Imported": {"doc_id": {"$nonempty": true}}}}]}
+        },
+        "save": {"doc": "/Import/items/0/outcome/Imported/doc_id"}
+      },
+      {
+        "call": "libraries.create_library",
+        "args": ["Contract error library", [{"Document": {"id": {"$var": "doc"}}}]],
+        "expect": {"library": {"id": {"$nonempty": true}, "name": "Contract error library", "member_count": 1}},
+        "save": {"library": "/library/id"}
+      },
+      {
+        "call": "chats.create_chat",
+        "args": [
+          {"$var": "library"},
+          {"provider_id": {"$fixture": "providers.json#/0/id"}, "model_id": {"$fixture": "providers.json#/0/models/0/id"}}
+        ],
+        "expect": {"id": {"$nonempty": true}},
+        "save": {"chat": "/id"}
+      },
+      {"call": "providers.acknowledge_privacy_notice", "expect": null},
+      {"call": "providers.set_api_key", "args": [{"$fixture": "providers.json#/0/id"}, "a5-contract-test-key-sentinel"], "expect": null},
+      {"call": "chats.ask", "args": [{"$var": "chat"}, "a5 user question sentinel"], "expect": {"$nonempty": true}, "save": {"answer": ""}},
+      {
+        "call": "chats.ask",
+        "args": [{"$var": "chat"}, "Follow-up question sentinel"],
+        "expect": {
+          "error": {
+            "code": "ChatBusy",
+            "retryable": true,
+            "detail": {"$excludes": ["a5-contract-test-key-sentinel", "a5 user question sentinel", "Follow-up question sentinel"]}
+          }
+        }
+      },
+      {"call": "stream.cancel", "args": [{"$var": "answer"}], "expect": null},
+      {
+        "call": "stream.drain",
+        "args": [{"$var": "answer"}],
+        "events": {
+          "mode": "ordered",
+          "sequence": [{"Started": {"question": "a5 user question sentinel"}}, {"Finished": {"turn": {"status": "Stopped"}}}, null]
+        }
+      }
+    ]
+  },
+  {
+    "id": "error-model-not-downloaded",
+    "scenario": "errors",
+    "speed": 50,
+    "fake_only": true,
+    "adapters": {"files": {"pdf": {"name": "fake-model-not-downloaded.pdf", "content": "%PDF-1.4 fake-model-not-downloaded.pdf"}}},
+    "steps": [
+      {"call": "core.open", "expect": null},
+      {"call": "jobs.enter_background", "expect": null},
+      {"call": "groups.list_groups", "expect": {"$nonempty": true}, "save": {"group": "/0/id"}},
+      {"call": "documents.import_files", "args": [["pdf"], {"$var": "group"}], "expect": {"$nonempty": true}, "save": {"import": ""}},
+      {"call": "jobs.watch_job", "args": [{"$var": "import"}], "expect": {"$nonempty": true}, "save": {"import_events": ""}},
+      {"call": "jobs.enter_foreground", "expect": null},
+      {
+        "call": "stream.drain",
+        "args": [{"$var": "import_events"}],
+        "events": {"mode": "ordered", "sequence": [{"StateChanged": {"state": "Completed"}}, null]}
+      },
+      {
+        "call": "jobs.job_result",
+        "args": [{"$var": "import"}],
+        "expect": {
+          "Import": {"items": [{"relative_path": "fake-model-not-downloaded.pdf", "outcome": {"Imported": {"doc_id": {"$nonempty": true}}}}]}
+        },
+        "save": {"doc": "/Import/items/0/outcome/Imported/doc_id"}
+      },
+      {"call": "jobs.enter_background", "expect": null},
+      {
+        "call": "libraries.create_library",
+        "args": ["Contract error library", [{"Document": {"id": {"$var": "doc"}}}]],
+        "expect": {"library": {"id": {"$nonempty": true}, "name": "Contract error library", "member_count": 1}},
+        "save": {"library": "/library/id", "embed": "/embed_job"}
+      },
+      {"call": "jobs.watch_job", "args": [{"$var": "embed"}], "expect": {"$nonempty": true}, "save": {"embed_events": ""}},
+      {"call": "jobs.enter_foreground", "expect": null},
+      {
+        "call": "stream.drain",
+        "args": [{"$var": "embed_events"}],
+        "events": {
+          "mode": "ordered",
+          "sequence": [{"StateChanged": {"state": {"Failed": {"error": {"code": "ModelNotDownloaded", "retryable": true}}}}}, null]
+        }
+      },
+      {"call": "jobs.job_result", "args": [{"$var": "embed"}], "expect": {"Embed": {"failed_docs": [{"$var": "doc"}]}}},
+      {
+        "call": "documents.get_document",
+        "args": [{"$var": "doc"}],
+        "expect": {"embedding": {"Failed": {"error": {"code": "ModelNotDownloaded", "retryable": true}}}}
+      },
+      {"call": "jobs.enter_background", "expect": null},
+      {
+        "call": "libraries.retry_failed",
+        "args": [{"$var": "library"}],
+        "expect": {"embed_job": {"$nonempty": true}},
+        "save": {"retry": "/embed_job"}
+      },
+      {"call": "jobs.watch_job", "args": [{"$var": "retry"}], "expect": {"$nonempty": true}, "save": {"retry_events": ""}},
+      {"call": "jobs.enter_foreground", "expect": null},
+      {
+        "call": "stream.drain",
+        "args": [{"$var": "retry_events"}],
+        "events": {"mode": "ordered", "sequence": [{"StateChanged": {"state": "Completed"}}, null]}
+      },
+      {"call": "documents.get_document", "args": [{"$var": "doc"}], "expect": {"embedding": "Embedded"}}
+    ]
+  },
+  {
+    "id": "error-model-download-failed",
+    "scenario": "errors",
+    "speed": 50,
+    "fake_only": true,
+    "adapters": {"files": {"pdf": {"name": "fake-model-download-failed.pdf", "content": "%PDF-1.4 fake-model-download-failed.pdf"}}},
+    "steps": [
+      {"call": "core.open", "expect": null},
+      {"call": "jobs.enter_background", "expect": null},
+      {"call": "groups.list_groups", "expect": {"$nonempty": true}, "save": {"group": "/0/id"}},
+      {"call": "documents.import_files", "args": [["pdf"], {"$var": "group"}], "expect": {"$nonempty": true}, "save": {"import": ""}},
+      {"call": "jobs.watch_job", "args": [{"$var": "import"}], "expect": {"$nonempty": true}, "save": {"import_events": ""}},
+      {"call": "jobs.enter_foreground", "expect": null},
+      {
+        "call": "stream.drain",
+        "args": [{"$var": "import_events"}],
+        "events": {"mode": "ordered", "sequence": [{"StateChanged": {"state": "Completed"}}, null]}
+      },
+      {
+        "call": "jobs.job_result",
+        "args": [{"$var": "import"}],
+        "expect": {
+          "Import": {"items": [{"relative_path": "fake-model-download-failed.pdf", "outcome": {"Imported": {"doc_id": {"$nonempty": true}}}}]}
+        },
+        "save": {"doc": "/Import/items/0/outcome/Imported/doc_id"}
+      },
+      {"call": "jobs.enter_background", "expect": null},
+      {
+        "call": "libraries.create_library",
+        "args": ["Contract error library", [{"Document": {"id": {"$var": "doc"}}}]],
+        "expect": {"library": {"id": {"$nonempty": true}, "name": "Contract error library", "member_count": 1}},
+        "save": {"library": "/library/id", "embed": "/embed_job", "download": "/download_job"}
+      },
+      {"call": "jobs.watch_job", "args": [{"$var": "download"}], "expect": {"$nonempty": true}, "save": {"download_events": ""}},
+      {"call": "jobs.watch_job", "args": [{"$var": "embed"}], "expect": {"$nonempty": true}, "save": {"embed_events": ""}},
+      {"call": "jobs.enter_foreground", "expect": null},
+      {
+        "call": "stream.drain",
+        "args": [{"$var": "download_events"}],
+        "events": {
+          "mode": "ordered",
+          "sequence": [{"StateChanged": {"state": {"Failed": {"error": {"code": "ModelDownloadFailed", "retryable": true}}}}}, null]
+        }
+      },
+      {
+        "call": "stream.drain",
+        "args": [{"$var": "embed_events"}],
+        "events": {
+          "mode": "ordered",
+          "sequence": [{"StateChanged": {"state": {"Failed": {"error": {"code": "ModelDownloadFailed", "retryable": true}}}}}, null]
+        }
+      },
+      {"call": "jobs.job_result", "args": [{"$var": "embed"}], "expect": {"Embed": {"failed_docs": [{"$var": "doc"}]}}},
+      {
+        "call": "documents.get_document",
+        "args": [{"$var": "doc"}],
+        "expect": {"embedding": {"Failed": {"error": {"code": "ModelDownloadFailed", "retryable": true}}}}
+      },
+      {"call": "jobs.enter_background", "expect": null},
+      {
+        "call": "libraries.retry_failed",
+        "args": [{"$var": "library"}],
+        "expect": {"embed_job": {"$nonempty": true}},
+        "save": {"retry": "/embed_job"}
+      },
+      {"call": "jobs.watch_job", "args": [{"$var": "retry"}], "expect": {"$nonempty": true}, "save": {"retry_events": ""}},
+      {"call": "jobs.enter_foreground", "expect": null},
+      {
+        "call": "stream.drain",
+        "args": [{"$var": "retry_events"}],
+        "events": {"mode": "ordered", "sequence": [{"StateChanged": {"state": "Completed"}}, null]}
+      },
+      {"call": "documents.get_document", "args": [{"$var": "doc"}], "expect": {"embedding": "Embedded"}}
+    ]
+  },
+  {
+    "id": "error-model-checksum-mismatch",
+    "scenario": "errors",
+    "speed": 50,
+    "fake_only": true,
+    "adapters": {"files": {"pdf": {"name": "fake-model-checksum-mismatch.pdf", "content": "%PDF-1.4 fake-model-checksum-mismatch.pdf"}}},
+    "steps": [
+      {"call": "core.open", "expect": null},
+      {"call": "jobs.enter_background", "expect": null},
+      {"call": "groups.list_groups", "expect": {"$nonempty": true}, "save": {"group": "/0/id"}},
+      {"call": "documents.import_files", "args": [["pdf"], {"$var": "group"}], "expect": {"$nonempty": true}, "save": {"import": ""}},
+      {"call": "jobs.watch_job", "args": [{"$var": "import"}], "expect": {"$nonempty": true}, "save": {"import_events": ""}},
+      {"call": "jobs.enter_foreground", "expect": null},
+      {
+        "call": "stream.drain",
+        "args": [{"$var": "import_events"}],
+        "events": {"mode": "ordered", "sequence": [{"StateChanged": {"state": "Completed"}}, null]}
+      },
+      {
+        "call": "jobs.job_result",
+        "args": [{"$var": "import"}],
+        "expect": {
+          "Import": {"items": [{"relative_path": "fake-model-checksum-mismatch.pdf", "outcome": {"Imported": {"doc_id": {"$nonempty": true}}}}]}
+        },
+        "save": {"doc": "/Import/items/0/outcome/Imported/doc_id"}
+      },
+      {"call": "jobs.enter_background", "expect": null},
+      {
+        "call": "libraries.create_library",
+        "args": ["Contract error library", [{"Document": {"id": {"$var": "doc"}}}]],
+        "expect": {"library": {"id": {"$nonempty": true}, "name": "Contract error library", "member_count": 1}},
+        "save": {"library": "/library/id", "embed": "/embed_job", "download": "/download_job"}
+      },
+      {"call": "jobs.watch_job", "args": [{"$var": "download"}], "expect": {"$nonempty": true}, "save": {"download_events": ""}},
+      {"call": "jobs.watch_job", "args": [{"$var": "embed"}], "expect": {"$nonempty": true}, "save": {"embed_events": ""}},
+      {"call": "jobs.enter_foreground", "expect": null},
+      {
+        "call": "stream.drain",
+        "args": [{"$var": "download_events"}],
+        "events": {
+          "mode": "ordered",
+          "sequence": [{"StateChanged": {"state": {"Failed": {"error": {"code": "ModelChecksumMismatch", "retryable": true}}}}}, null]
+        }
+      },
+      {
+        "call": "stream.drain",
+        "args": [{"$var": "embed_events"}],
+        "events": {
+          "mode": "ordered",
+          "sequence": [{"StateChanged": {"state": {"Failed": {"error": {"code": "ModelDownloadFailed", "retryable": true}}}}}, null]
+        }
+      },
+      {"call": "jobs.job_result", "args": [{"$var": "embed"}], "expect": {"Embed": {"failed_docs": [{"$var": "doc"}]}}},
+      {
+        "call": "documents.get_document",
+        "args": [{"$var": "doc"}],
+        "expect": {"embedding": {"Failed": {"error": {"code": "ModelDownloadFailed", "retryable": true}}}}
+      },
+      {"call": "jobs.enter_background", "expect": null},
+      {
+        "call": "libraries.retry_failed",
+        "args": [{"$var": "library"}],
+        "expect": {"embed_job": {"$nonempty": true}},
+        "save": {"retry": "/embed_job"}
+      },
+      {"call": "jobs.watch_job", "args": [{"$var": "retry"}], "expect": {"$nonempty": true}, "save": {"retry_events": ""}},
+      {"call": "jobs.enter_foreground", "expect": null},
+      {
+        "call": "stream.drain",
+        "args": [{"$var": "retry_events"}],
+        "events": {"mode": "ordered", "sequence": [{"StateChanged": {"state": "Completed"}}, null]}
+      },
+      {"call": "documents.get_document", "args": [{"$var": "doc"}], "expect": {"embedding": "Embedded"}}
+    ]
+  },
+  {
+    "id": "error-embedding-failed",
+    "scenario": "errors",
+    "speed": 50,
+    "fake_only": true,
+    "adapters": {"files": {"pdf": {"name": "fake-embedding-failed.pdf", "content": "%PDF-1.4 fake-embedding-failed.pdf"}}},
+    "steps": [
+      {"call": "core.open", "expect": null},
+      {"call": "jobs.enter_background", "expect": null},
+      {"call": "groups.list_groups", "expect": {"$nonempty": true}, "save": {"group": "/0/id"}},
+      {"call": "documents.import_files", "args": [["pdf"], {"$var": "group"}], "expect": {"$nonempty": true}, "save": {"import": ""}},
+      {"call": "jobs.watch_job", "args": [{"$var": "import"}], "expect": {"$nonempty": true}, "save": {"import_events": ""}},
+      {"call": "jobs.enter_foreground", "expect": null},
+      {
+        "call": "stream.drain",
+        "args": [{"$var": "import_events"}],
+        "events": {"mode": "ordered", "sequence": [{"StateChanged": {"state": "Completed"}}, null]}
+      },
+      {
+        "call": "jobs.job_result",
+        "args": [{"$var": "import"}],
+        "expect": {
+          "Import": {"items": [{"relative_path": "fake-embedding-failed.pdf", "outcome": {"Imported": {"doc_id": {"$nonempty": true}}}}]}
+        },
+        "save": {"doc": "/Import/items/0/outcome/Imported/doc_id"}
+      },
+      {"call": "jobs.enter_background", "expect": null},
+      {
+        "call": "libraries.create_library",
+        "args": ["Contract error library", [{"Document": {"id": {"$var": "doc"}}}]],
+        "expect": {"library": {"id": {"$nonempty": true}, "name": "Contract error library", "member_count": 1}},
+        "save": {"library": "/library/id", "embed": "/embed_job"}
+      },
+      {"call": "jobs.watch_job", "args": [{"$var": "embed"}], "expect": {"$nonempty": true}, "save": {"embed_events": ""}},
+      {"call": "jobs.enter_foreground", "expect": null},
+      {
+        "call": "stream.drain",
+        "args": [{"$var": "embed_events"}],
+        "events": {
+          "mode": "ordered",
+          "sequence": [{"StateChanged": {"state": {"Failed": {"error": {"code": "EmbeddingFailed", "retryable": true}}}}}, null]
+        }
+      },
+      {"call": "jobs.job_result", "args": [{"$var": "embed"}], "expect": {"Embed": {"failed_docs": [{"$var": "doc"}]}}},
+      {
+        "call": "documents.get_document",
+        "args": [{"$var": "doc"}],
+        "expect": {"embedding": {"Failed": {"error": {"code": "EmbeddingFailed", "retryable": true}}}}
+      },
+      {"call": "jobs.enter_background", "expect": null},
+      {
+        "call": "libraries.retry_failed",
+        "args": [{"$var": "library"}],
+        "expect": {"embed_job": {"$nonempty": true}},
+        "save": {"retry": "/embed_job"}
+      },
+      {"call": "jobs.watch_job", "args": [{"$var": "retry"}], "expect": {"$nonempty": true}, "save": {"retry_events": ""}},
+      {"call": "jobs.enter_foreground", "expect": null},
+      {
+        "call": "stream.drain",
+        "args": [{"$var": "retry_events"}],
+        "events": {"mode": "ordered", "sequence": [{"StateChanged": {"state": "Completed"}}, null]}
+      },
+      {"call": "documents.get_document", "args": [{"$var": "doc"}], "expect": {"embedding": "Embedded"}}
+    ]
+  },
+  {
+    "id": "error-out-of-memory",
+    "scenario": "errors",
+    "speed": 50,
+    "fake_only": true,
+    "adapters": {"files": {"pdf": {"name": "fake-out-of-memory.pdf", "content": "%PDF-1.4 fake-out-of-memory.pdf"}}},
+    "steps": [
+      {"call": "core.open", "expect": null},
+      {"call": "jobs.enter_background", "expect": null},
+      {"call": "groups.list_groups", "expect": {"$nonempty": true}, "save": {"group": "/0/id"}},
+      {"call": "documents.import_files", "args": [["pdf"], {"$var": "group"}], "expect": {"$nonempty": true}, "save": {"import": ""}},
+      {"call": "jobs.watch_job", "args": [{"$var": "import"}], "expect": {"$nonempty": true}, "save": {"import_events": ""}},
+      {"call": "jobs.enter_foreground", "expect": null},
+      {
+        "call": "stream.drain",
+        "args": [{"$var": "import_events"}],
+        "events": {"mode": "ordered", "sequence": [{"StateChanged": {"state": "Completed"}}, null]}
+      },
+      {
+        "call": "jobs.job_result",
+        "args": [{"$var": "import"}],
+        "expect": {"Import": {"items": [{"relative_path": "fake-out-of-memory.pdf", "outcome": {"Imported": {"doc_id": {"$nonempty": true}}}}]}},
+        "save": {"doc": "/Import/items/0/outcome/Imported/doc_id"}
+      },
+      {"call": "jobs.enter_background", "expect": null},
+      {
+        "call": "libraries.create_library",
+        "args": ["Contract error library", [{"Document": {"id": {"$var": "doc"}}}]],
+        "expect": {"library": {"id": {"$nonempty": true}, "name": "Contract error library", "member_count": 1}},
+        "save": {"library": "/library/id", "embed": "/embed_job"}
+      },
+      {"call": "jobs.watch_job", "args": [{"$var": "embed"}], "expect": {"$nonempty": true}, "save": {"embed_events": ""}},
+      {"call": "jobs.enter_foreground", "expect": null},
+      {
+        "call": "stream.drain",
+        "args": [{"$var": "embed_events"}],
+        "events": {
+          "mode": "ordered",
+          "sequence": [{"StateChanged": {"state": {"Failed": {"error": {"code": "OutOfMemory", "retryable": true}}}}}, null]
+        }
+      },
+      {"call": "jobs.job_result", "args": [{"$var": "embed"}], "expect": {"Embed": {"failed_docs": [{"$var": "doc"}]}}},
+      {
+        "call": "documents.get_document",
+        "args": [{"$var": "doc"}],
+        "expect": {"embedding": {"Failed": {"error": {"code": "OutOfMemory", "retryable": true}}}}
+      },
+      {"call": "jobs.enter_background", "expect": null},
+      {
+        "call": "libraries.retry_failed",
+        "args": [{"$var": "library"}],
+        "expect": {"embed_job": {"$nonempty": true}},
+        "save": {"retry": "/embed_job"}
+      },
+      {"call": "jobs.watch_job", "args": [{"$var": "retry"}], "expect": {"$nonempty": true}, "save": {"retry_events": ""}},
+      {"call": "jobs.enter_foreground", "expect": null},
+      {
+        "call": "stream.drain",
+        "args": [{"$var": "retry_events"}],
+        "events": {"mode": "ordered", "sequence": [{"StateChanged": {"state": "Completed"}}, null]}
+      },
+      {"call": "documents.get_document", "args": [{"$var": "doc"}], "expect": {"embedding": "Embedded"}}
+    ]
+  },
+  {
+    "id": "error-api-key-invalid",
+    "scenario": "errors",
+    "speed": 50,
+    "fake_only": true,
+    "steps": [
+      {"call": "core.open", "expect": null},
+      {
+        "call": "providers.test_connection",
+        "args": [
+          {
+            "api_format": "OpenAi",
+            "base_url": "https://example.invalid/v1",
+            "api_key": "a5-contract-test-key-sentinel",
+            "provider_id": null,
+            "model_name": "fake-api-key-invalid"
+          }
+        ],
+        "expect": {
+          "ok": false,
+          "error": {
+            "code": "ApiKeyInvalid",
+            "retryable": false,
+            "detail": {"$excludes": ["a5-contract-test-key-sentinel", "fake-api-key-invalid"]}
+          },
+          "latency_ms": null
+        }
+      },
+      {"call": "libraries.list_libraries", "expect": {"$nonempty": true}, "save": {"library": "/0/id"}},
+      {"call": "providers.set_api_key", "args": [{"$fixture": "providers.json#/0/id"}, "a5-contract-test-key-sentinel"], "expect": null},
+      {
+        "call": "chats.create_chat",
+        "args": [
+          {"$var": "library"},
+          {"provider_id": {"$fixture": "providers.json#/0/id"}, "model_id": {"$fixture": "providers.json#/0/models/0/id"}}
+        ],
+        "expect": {"id": {"$nonempty": true}},
+        "save": {"chat": "/id"}
+      },
+      {"call": "chats.ask", "args": [{"$var": "chat"}, "fake-api-key-invalid"], "expect": {"$nonempty": true}, "save": {"answer": ""}},
+      {
+        "call": "stream.drain",
+        "args": [{"$var": "answer"}],
+        "events": {
+          "mode": "exact",
+          "sequence": [
+            {"Started": {"question": "fake-api-key-invalid"}},
+            {"Retrieved": {"$any": true}},
+            {
+              "Finished": {
+                "turn": {
+                  "question": "fake-api-key-invalid",
+                  "answer": "",
+                  "status": {
+                    "Failed": {
+                      "error": {
+                        "code": "ApiKeyInvalid",
+                        "retryable": false,
+                        "detail": {"$excludes": ["a5-contract-test-key-sentinel", "fake-api-key-invalid"]}
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            null
+          ]
+        }
+      },
+      {"call": "stream.next", "args": [{"$var": "answer"}], "expect": null}
+    ]
+  },
+  {
+    "id": "error-rate-limited",
+    "scenario": "errors",
+    "speed": 50,
+    "fake_only": true,
+    "steps": [
+      {"call": "core.open", "expect": null},
+      {
+        "call": "providers.test_connection",
+        "args": [
+          {
+            "api_format": "OpenAi",
+            "base_url": "https://example.invalid/v1",
+            "api_key": "a5-contract-test-key-sentinel",
+            "provider_id": null,
+            "model_name": "fake-rate-limited"
+          }
+        ],
+        "expect": {
+          "ok": false,
+          "error": {"code": "RateLimited", "retryable": true, "detail": {"$excludes": ["a5-contract-test-key-sentinel", "fake-rate-limited"]}},
+          "latency_ms": null
+        }
+      },
+      {"call": "libraries.list_libraries", "expect": {"$nonempty": true}, "save": {"library": "/0/id"}},
+      {"call": "providers.set_api_key", "args": [{"$fixture": "providers.json#/0/id"}, "a5-contract-test-key-sentinel"], "expect": null},
+      {
+        "call": "chats.create_chat",
+        "args": [
+          {"$var": "library"},
+          {"provider_id": {"$fixture": "providers.json#/0/id"}, "model_id": {"$fixture": "providers.json#/0/models/0/id"}}
+        ],
+        "expect": {"id": {"$nonempty": true}},
+        "save": {"chat": "/id"}
+      },
+      {"call": "chats.ask", "args": [{"$var": "chat"}, "fake-rate-limited"], "expect": {"$nonempty": true}, "save": {"answer": ""}},
+      {
+        "call": "stream.drain",
+        "args": [{"$var": "answer"}],
+        "events": {
+          "mode": "exact",
+          "sequence": [
+            {"Started": {"question": "fake-rate-limited"}},
+            {"Retrieved": {"$any": true}},
+            {"$one_or_more": {"Delta": {"text": {"$nonempty": true}}}},
+            {
+              "Finished": {
+                "turn": {
+                  "question": "fake-rate-limited",
+                  "answer": {"$nonempty": true},
+                  "status": {
+                    "Failed": {
+                      "error": {
+                        "code": "RateLimited",
+                        "retryable": true,
+                        "detail": {"$excludes": ["a5-contract-test-key-sentinel", "fake-rate-limited"]}
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            null
+          ]
+        }
+      },
+      {"call": "stream.next", "args": [{"$var": "answer"}], "expect": null}
+    ]
+  },
+  {
+    "id": "error-provider-model-not-found",
+    "scenario": "errors",
+    "speed": 50,
+    "fake_only": true,
+    "steps": [
+      {"call": "core.open", "expect": null},
+      {
+        "call": "providers.test_connection",
+        "args": [
+          {
+            "api_format": "OpenAi",
+            "base_url": "https://example.invalid/v1",
+            "api_key": "a5-contract-test-key-sentinel",
+            "provider_id": null,
+            "model_name": "fake-model-not-found"
+          }
+        ],
+        "expect": {
+          "ok": false,
+          "error": {
+            "code": "ProviderModelNotFound",
+            "retryable": false,
+            "detail": {"$excludes": ["a5-contract-test-key-sentinel", "fake-model-not-found"]}
+          },
+          "latency_ms": null
+        }
+      },
+      {"call": "libraries.list_libraries", "expect": {"$nonempty": true}, "save": {"library": "/0/id"}},
+      {"call": "providers.set_api_key", "args": [{"$fixture": "providers.json#/0/id"}, "a5-contract-test-key-sentinel"], "expect": null},
+      {
+        "call": "chats.create_chat",
+        "args": [
+          {"$var": "library"},
+          {"provider_id": {"$fixture": "providers.json#/0/id"}, "model_id": {"$fixture": "providers.json#/0/models/0/id"}}
+        ],
+        "expect": {"id": {"$nonempty": true}},
+        "save": {"chat": "/id"}
+      },
+      {"call": "chats.ask", "args": [{"$var": "chat"}, "fake-model-not-found"], "expect": {"$nonempty": true}, "save": {"answer": ""}},
+      {
+        "call": "stream.drain",
+        "args": [{"$var": "answer"}],
+        "events": {
+          "mode": "exact",
+          "sequence": [
+            {"Started": {"question": "fake-model-not-found"}},
+            {"Retrieved": {"$any": true}},
+            {
+              "Finished": {
+                "turn": {
+                  "question": "fake-model-not-found",
+                  "answer": "",
+                  "status": {
+                    "Failed": {
+                      "error": {
+                        "code": "ProviderModelNotFound",
+                        "retryable": false,
+                        "detail": {"$excludes": ["a5-contract-test-key-sentinel", "fake-model-not-found"]}
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            null
+          ]
+        }
+      },
+      {"call": "stream.next", "args": [{"$var": "answer"}], "expect": null}
+    ]
+  },
+  {
+    "id": "error-content-rejected",
+    "scenario": "errors",
+    "speed": 50,
+    "fake_only": true,
+    "steps": [
+      {"call": "core.open", "expect": null},
+      {
+        "call": "providers.test_connection",
+        "args": [
+          {
+            "api_format": "OpenAi",
+            "base_url": "https://example.invalid/v1",
+            "api_key": "a5-contract-test-key-sentinel",
+            "provider_id": null,
+            "model_name": "fake-content-rejected"
+          }
+        ],
+        "expect": {
+          "ok": false,
+          "error": {
+            "code": "ContentRejected",
+            "retryable": false,
+            "detail": {"$excludes": ["a5-contract-test-key-sentinel", "fake-content-rejected"]}
+          },
+          "latency_ms": null
+        }
+      },
+      {"call": "libraries.list_libraries", "expect": {"$nonempty": true}, "save": {"library": "/0/id"}},
+      {"call": "providers.set_api_key", "args": [{"$fixture": "providers.json#/0/id"}, "a5-contract-test-key-sentinel"], "expect": null},
+      {
+        "call": "chats.create_chat",
+        "args": [
+          {"$var": "library"},
+          {"provider_id": {"$fixture": "providers.json#/0/id"}, "model_id": {"$fixture": "providers.json#/0/models/0/id"}}
+        ],
+        "expect": {"id": {"$nonempty": true}},
+        "save": {"chat": "/id"}
+      },
+      {"call": "chats.ask", "args": [{"$var": "chat"}, "fake-content-rejected"], "expect": {"$nonempty": true}, "save": {"answer": ""}},
+      {
+        "call": "stream.drain",
+        "args": [{"$var": "answer"}],
+        "events": {
+          "mode": "exact",
+          "sequence": [
+            {"Started": {"question": "fake-content-rejected"}},
+            {"Retrieved": {"$any": true}},
+            {
+              "Finished": {
+                "turn": {
+                  "question": "fake-content-rejected",
+                  "answer": "",
+                  "status": {
+                    "Failed": {
+                      "error": {
+                        "code": "ContentRejected",
+                        "retryable": false,
+                        "detail": {"$excludes": ["a5-contract-test-key-sentinel", "fake-content-rejected"]}
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            null
+          ]
+        }
+      },
+      {"call": "stream.next", "args": [{"$var": "answer"}], "expect": null}
+    ]
+  },
+  {
+    "id": "error-provider-unavailable",
+    "scenario": "errors",
+    "speed": 50,
+    "fake_only": true,
+    "steps": [
+      {"call": "core.open", "expect": null},
+      {
+        "call": "providers.test_connection",
+        "args": [
+          {
+            "api_format": "OpenAi",
+            "base_url": "https://example.invalid/v1",
+            "api_key": "a5-contract-test-key-sentinel",
+            "provider_id": null,
+            "model_name": "fake-provider-unavailable"
+          }
+        ],
+        "expect": {
+          "ok": false,
+          "error": {
+            "code": "ProviderUnavailable",
+            "retryable": true,
+            "detail": {"$excludes": ["a5-contract-test-key-sentinel", "fake-provider-unavailable"]}
+          },
+          "latency_ms": null
+        }
+      },
+      {"call": "libraries.list_libraries", "expect": {"$nonempty": true}, "save": {"library": "/0/id"}},
+      {"call": "providers.set_api_key", "args": [{"$fixture": "providers.json#/0/id"}, "a5-contract-test-key-sentinel"], "expect": null},
+      {
+        "call": "chats.create_chat",
+        "args": [
+          {"$var": "library"},
+          {"provider_id": {"$fixture": "providers.json#/0/id"}, "model_id": {"$fixture": "providers.json#/0/models/0/id"}}
+        ],
+        "expect": {"id": {"$nonempty": true}},
+        "save": {"chat": "/id"}
+      },
+      {"call": "chats.ask", "args": [{"$var": "chat"}, "fake-provider-unavailable"], "expect": {"$nonempty": true}, "save": {"answer": ""}},
+      {
+        "call": "stream.drain",
+        "args": [{"$var": "answer"}],
+        "events": {
+          "mode": "exact",
+          "sequence": [
+            {"Started": {"question": "fake-provider-unavailable"}},
+            {"Retrieved": {"$any": true}},
+            {
+              "Finished": {
+                "turn": {
+                  "question": "fake-provider-unavailable",
+                  "answer": "",
+                  "status": {
+                    "Failed": {
+                      "error": {
+                        "code": "ProviderUnavailable",
+                        "retryable": true,
+                        "detail": {"$excludes": ["a5-contract-test-key-sentinel", "fake-provider-unavailable"]}
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            null
+          ]
+        }
+      },
+      {"call": "stream.next", "args": [{"$var": "answer"}], "expect": null}
+    ]
+  },
+  {
+    "id": "error-provider-error",
+    "scenario": "errors",
+    "speed": 50,
+    "fake_only": true,
+    "steps": [
+      {"call": "core.open", "expect": null},
+      {
+        "call": "providers.test_connection",
+        "args": [
+          {
+            "api_format": "OpenAi",
+            "base_url": "https://example.invalid/v1",
+            "api_key": "a5-contract-test-key-sentinel",
+            "provider_id": null,
+            "model_name": "fake-provider-error"
+          }
+        ],
+        "expect": {
+          "ok": false,
+          "error": {
+            "code": "ProviderError",
+            "retryable": false,
+            "detail": {"$excludes": ["a5-contract-test-key-sentinel", "fake-provider-error"]}
+          },
+          "latency_ms": null
+        }
+      },
+      {"call": "libraries.list_libraries", "expect": {"$nonempty": true}, "save": {"library": "/0/id"}},
+      {"call": "providers.set_api_key", "args": [{"$fixture": "providers.json#/0/id"}, "a5-contract-test-key-sentinel"], "expect": null},
+      {
+        "call": "chats.create_chat",
+        "args": [
+          {"$var": "library"},
+          {"provider_id": {"$fixture": "providers.json#/0/id"}, "model_id": {"$fixture": "providers.json#/0/models/0/id"}}
+        ],
+        "expect": {"id": {"$nonempty": true}},
+        "save": {"chat": "/id"}
+      },
+      {"call": "chats.ask", "args": [{"$var": "chat"}, "fake-provider-error"], "expect": {"$nonempty": true}, "save": {"answer": ""}},
+      {
+        "call": "stream.drain",
+        "args": [{"$var": "answer"}],
+        "events": {
+          "mode": "exact",
+          "sequence": [
+            {"Started": {"question": "fake-provider-error"}},
+            {"Retrieved": {"$any": true}},
+            {
+              "Finished": {
+                "turn": {
+                  "question": "fake-provider-error",
+                  "answer": "",
+                  "status": {
+                    "Failed": {
+                      "error": {
+                        "code": "ProviderError",
+                        "retryable": false,
+                        "detail": {"$excludes": ["a5-contract-test-key-sentinel", "fake-provider-error"]}
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            null
+          ]
+        }
+      },
+      {"call": "stream.next", "args": [{"$var": "answer"}], "expect": null}
+    ]
+  },
+  {
+    "id": "error-network-unavailable",
+    "scenario": "errors",
+    "speed": 50,
+    "fake_only": true,
+    "steps": [
+      {"call": "core.open", "expect": null},
+      {
+        "call": "providers.test_connection",
+        "args": [
+          {
+            "api_format": "OpenAi",
+            "base_url": "https://example.invalid/v1",
+            "api_key": "a5-contract-test-key-sentinel",
+            "provider_id": null,
+            "model_name": "fake-network-unavailable"
+          }
+        ],
+        "expect": {
+          "ok": false,
+          "error": {
+            "code": "NetworkUnavailable",
+            "retryable": true,
+            "detail": {"$excludes": ["a5-contract-test-key-sentinel", "fake-network-unavailable"]}
+          },
+          "latency_ms": null
+        }
+      },
+      {"call": "libraries.list_libraries", "expect": {"$nonempty": true}, "save": {"library": "/0/id"}},
+      {"call": "providers.set_api_key", "args": [{"$fixture": "providers.json#/0/id"}, "a5-contract-test-key-sentinel"], "expect": null},
+      {
+        "call": "chats.create_chat",
+        "args": [
+          {"$var": "library"},
+          {"provider_id": {"$fixture": "providers.json#/0/id"}, "model_id": {"$fixture": "providers.json#/0/models/0/id"}}
+        ],
+        "expect": {"id": {"$nonempty": true}},
+        "save": {"chat": "/id"}
+      },
+      {"call": "chats.ask", "args": [{"$var": "chat"}, "fake-network-unavailable"], "expect": {"$nonempty": true}, "save": {"answer": ""}},
+      {
+        "call": "stream.drain",
+        "args": [{"$var": "answer"}],
+        "events": {
+          "mode": "exact",
+          "sequence": [
+            {"Started": {"question": "fake-network-unavailable"}},
+            {"Retrieved": {"$any": true}},
+            {
+              "Finished": {
+                "turn": {
+                  "question": "fake-network-unavailable",
+                  "answer": "",
+                  "status": {
+                    "Failed": {
+                      "error": {
+                        "code": "NetworkUnavailable",
+                        "retryable": true,
+                        "detail": {"$excludes": ["a5-contract-test-key-sentinel", "fake-network-unavailable"]}
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            null
+          ]
+        }
+      },
+      {"call": "stream.next", "args": [{"$var": "answer"}], "expect": null}
+    ]
+  },
+  {
+    "id": "error-network-timeout",
+    "scenario": "errors",
+    "speed": 50,
+    "fake_only": true,
+    "steps": [
+      {"call": "core.open", "expect": null},
+      {
+        "call": "providers.test_connection",
+        "args": [
+          {
+            "api_format": "OpenAi",
+            "base_url": "https://example.invalid/v1",
+            "api_key": "a5-contract-test-key-sentinel",
+            "provider_id": null,
+            "model_name": "fake-network-timeout"
+          }
+        ],
+        "expect": {
+          "ok": false,
+          "error": {
+            "code": "NetworkTimeout",
+            "retryable": true,
+            "detail": {"$excludes": ["a5-contract-test-key-sentinel", "fake-network-timeout"]}
+          },
+          "latency_ms": null
+        }
+      },
+      {"call": "libraries.list_libraries", "expect": {"$nonempty": true}, "save": {"library": "/0/id"}},
+      {"call": "providers.set_api_key", "args": [{"$fixture": "providers.json#/0/id"}, "a5-contract-test-key-sentinel"], "expect": null},
+      {
+        "call": "chats.create_chat",
+        "args": [
+          {"$var": "library"},
+          {"provider_id": {"$fixture": "providers.json#/0/id"}, "model_id": {"$fixture": "providers.json#/0/models/0/id"}}
+        ],
+        "expect": {"id": {"$nonempty": true}},
+        "save": {"chat": "/id"}
+      },
+      {"call": "chats.ask", "args": [{"$var": "chat"}, "fake-network-timeout"], "expect": {"$nonempty": true}, "save": {"answer": ""}},
+      {
+        "call": "stream.drain",
+        "args": [{"$var": "answer"}],
+        "events": {
+          "mode": "exact",
+          "sequence": [
+            {"Started": {"question": "fake-network-timeout"}},
+            {"Retrieved": {"$any": true}},
+            {
+              "Finished": {
+                "turn": {
+                  "question": "fake-network-timeout",
+                  "answer": "",
+                  "status": {
+                    "Failed": {
+                      "error": {
+                        "code": "NetworkTimeout",
+                        "retryable": true,
+                        "detail": {"$excludes": ["a5-contract-test-key-sentinel", "fake-network-timeout"]}
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            null
+          ]
+        }
+      },
+      {"call": "stream.next", "args": [{"$var": "answer"}], "expect": null}
+    ]
+  },
+  {
+    "id": "error-network-interrupted",
+    "scenario": "errors",
+    "speed": 50,
+    "fake_only": true,
+    "steps": [
+      {"call": "core.open", "expect": null},
+      {
+        "call": "providers.test_connection",
+        "args": [
+          {
+            "api_format": "OpenAi",
+            "base_url": "https://example.invalid/v1",
+            "api_key": "a5-contract-test-key-sentinel",
+            "provider_id": null,
+            "model_name": "fake-network-interrupted"
+          }
+        ],
+        "expect": {
+          "ok": false,
+          "error": {
+            "code": "NetworkInterrupted",
+            "retryable": true,
+            "detail": {"$excludes": ["a5-contract-test-key-sentinel", "fake-network-interrupted"]}
+          },
+          "latency_ms": null
+        }
+      },
+      {"call": "libraries.list_libraries", "expect": {"$nonempty": true}, "save": {"library": "/0/id"}},
+      {"call": "providers.set_api_key", "args": [{"$fixture": "providers.json#/0/id"}, "a5-contract-test-key-sentinel"], "expect": null},
+      {
+        "call": "chats.create_chat",
+        "args": [
+          {"$var": "library"},
+          {"provider_id": {"$fixture": "providers.json#/0/id"}, "model_id": {"$fixture": "providers.json#/0/models/0/id"}}
+        ],
+        "expect": {"id": {"$nonempty": true}},
+        "save": {"chat": "/id"}
+      },
+      {"call": "chats.ask", "args": [{"$var": "chat"}, "fake-network-interrupted"], "expect": {"$nonempty": true}, "save": {"answer": ""}},
+      {
+        "call": "stream.drain",
+        "args": [{"$var": "answer"}],
+        "events": {
+          "mode": "exact",
+          "sequence": [
+            {"Started": {"question": "fake-network-interrupted"}},
+            {"Retrieved": {"$any": true}},
+            {"$one_or_more": {"Delta": {"text": {"$nonempty": true}}}},
+            {
+              "Finished": {
+                "turn": {
+                  "question": "fake-network-interrupted",
+                  "answer": {"$nonempty": true},
+                  "status": {
+                    "Failed": {
+                      "error": {
+                        "code": "NetworkInterrupted",
+                        "retryable": true,
+                        "detail": {"$excludes": ["a5-contract-test-key-sentinel", "fake-network-interrupted"]}
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            null
+          ]
+        }
+      },
+      {"call": "stream.next", "args": [{"$var": "answer"}], "expect": null}
+    ]
+  },
+  {
+    "id": "error-tls-error",
+    "scenario": "errors",
+    "speed": 50,
+    "fake_only": true,
+    "steps": [
+      {"call": "core.open", "expect": null},
+      {
+        "call": "providers.test_connection",
+        "args": [
+          {
+            "api_format": "OpenAi",
+            "base_url": "https://example.invalid/v1",
+            "api_key": "a5-contract-test-key-sentinel",
+            "provider_id": null,
+            "model_name": "fake-tls-error"
+          }
+        ],
+        "expect": {
+          "ok": false,
+          "error": {"code": "TlsError", "retryable": false, "detail": {"$excludes": ["a5-contract-test-key-sentinel", "fake-tls-error"]}},
+          "latency_ms": null
+        }
+      },
+      {"call": "libraries.list_libraries", "expect": {"$nonempty": true}, "save": {"library": "/0/id"}},
+      {"call": "providers.set_api_key", "args": [{"$fixture": "providers.json#/0/id"}, "a5-contract-test-key-sentinel"], "expect": null},
+      {
+        "call": "chats.create_chat",
+        "args": [
+          {"$var": "library"},
+          {"provider_id": {"$fixture": "providers.json#/0/id"}, "model_id": {"$fixture": "providers.json#/0/models/0/id"}}
+        ],
+        "expect": {"id": {"$nonempty": true}},
+        "save": {"chat": "/id"}
+      },
+      {"call": "chats.ask", "args": [{"$var": "chat"}, "fake-tls-error"], "expect": {"$nonempty": true}, "save": {"answer": ""}},
+      {
+        "call": "stream.drain",
+        "args": [{"$var": "answer"}],
+        "events": {
+          "mode": "exact",
+          "sequence": [
+            {"Started": {"question": "fake-tls-error"}},
+            {"Retrieved": {"$any": true}},
+            {
+              "Finished": {
+                "turn": {
+                  "question": "fake-tls-error",
+                  "answer": "",
+                  "status": {
+                    "Failed": {
+                      "error": {
+                        "code": "TlsError",
+                        "retryable": false,
+                        "detail": {"$excludes": ["a5-contract-test-key-sentinel", "fake-tls-error"]}
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            null
+          ]
+        }
+      },
+      {"call": "stream.next", "args": [{"$var": "answer"}], "expect": null}
+    ]
+  },
+  {
+    "id": "error-context-too-small",
+    "scenario": "errors",
+    "speed": 50,
+    "fake_only": true,
+    "steps": [
+      {"call": "core.open", "expect": null},
+      {"call": "libraries.list_libraries", "expect": {"$nonempty": true}, "save": {"library": "/0/id"}},
+      {"call": "providers.set_api_key", "args": [{"$fixture": "providers.json#/0/id"}, "a5-contract-test-key-sentinel"], "expect": null},
+      {
+        "call": "chats.create_chat",
+        "args": [
+          {"$var": "library"},
+          {"provider_id": {"$fixture": "providers.json#/0/id"}, "model_id": {"$fixture": "providers.json#/0/models/0/id"}}
+        ],
+        "expect": {"id": {"$nonempty": true}},
+        "save": {"chat": "/id"}
+      },
+      {"call": "chats.ask", "args": [{"$var": "chat"}, "fake-context-too-small"], "expect": {"$nonempty": true}, "save": {"answer": ""}},
+      {
+        "call": "stream.drain",
+        "args": [{"$var": "answer"}],
+        "events": {
+          "mode": "exact",
+          "sequence": [
+            {"Started": {"question": "fake-context-too-small"}},
+            {"Retrieved": {"$any": true}},
+            {
+              "Finished": {
+                "turn": {
+                  "question": "fake-context-too-small",
+                  "answer": "",
+                  "status": {
+                    "Failed": {
+                      "error": {
+                        "code": "ContextTooSmall",
+                        "retryable": false,
+                        "detail": {"$excludes": ["a5-contract-test-key-sentinel", "fake-context-too-small"]}
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            null
+          ]
+        }
+      },
+      {"call": "stream.next", "args": [{"$var": "answer"}], "expect": null}
+    ]
+  }
+]

@@ -1,0 +1,20 @@
+[
+  {
+    "id": "large-unique-pagination-and-limit",
+    "scenario": "large",
+    "speed": 32,
+    "fake_only": true,
+    "steps": [
+      {"call": "core.open", "expect": null},
+      {"call": "documents.scan", "args": [{"group_id": null, "name_contains": null, "sort": "ImportedAtDesc"}, 200], "expect": {"total": {"$fixture": "scenarios.json#/large/document_count"}, "unique": {"$fixture": "scenarios.json#/large/document_count"}, "pages": 10}},
+      {"call": "history.scan", "args": [200], "expect": {"total": {"$fixture": "scenarios.json#/large/history_count"}, "unique": {"$fixture": "scenarios.json#/large/history_count"}, "pages": 3}},
+      {"call": "documents.list_documents", "args": [{"group_id": null, "name_contains": null, "sort": "ImportedAtDesc"}, {"cursor": null, "limit": 1}], "expect": {"items": [{"id": {"$nonempty": true}}], "next_cursor": {"$nonempty": true}}, "save": {"cursor": "/next_cursor", "doc": "/items/0/id"}},
+      {"call": "documents.list_documents", "args": [{"group_id": null, "name_contains": null, "sort": "ImportedAtDesc"}, {"cursor": {"$var": "cursor"}, "limit": 1}], "expect": {"items": [{"id": {"$not": {"$var": "doc"}}}], "next_cursor": {"$nonempty": true}}},
+      {"call": "history.list_history", "args": [{"cursor": null, "limit": 1}], "expect": {"items": [{"$any": true}], "next_cursor": {"$nonempty": true}}},
+      {"call": "documents.list_documents", "args": [{"group_id": null, "name_contains": null, "sort": "ImportedAtDesc"}, {"cursor": null, "limit": 0}], "expect": {"error": {"code": "InvalidArgument", "retryable": false}}},
+      {"call": "documents.list_documents", "args": [{"group_id": null, "name_contains": null, "sort": "ImportedAtDesc"}, {"cursor": null, "limit": 201}], "expect": {"error": {"code": "InvalidArgument", "retryable": false}}},
+      {"call": "history.list_history", "args": [{"cursor": null, "limit": 0}], "expect": {"error": {"code": "InvalidArgument", "retryable": false}}},
+      {"call": "history.list_history", "args": [{"cursor": null, "limit": 201}], "expect": {"error": {"code": "InvalidArgument", "retryable": false}}}
+    ]
+  }
+]

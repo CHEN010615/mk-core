@@ -1,0 +1,63 @@
+[
+  {
+    "id": "answer-stop-cancel-release-reconnect-retry",
+    "scenario": "empty",
+    "speed": 8,
+    "fake_only": false,
+    "adapters": {
+      "files": {
+        "sample": {
+          "name": "contract-sample.pdf",
+          "pdf": "pdf/sample.pdf"
+        }
+      }
+    },
+    "steps": [
+      {"call": "core.open", "expect": null},
+      {"call": "groups.list_groups", "expect": [{"is_default": true}], "save": {"group": "/0/id"}},
+      {"call": "documents.import_files", "args": [["sample"], {"$var": "group"}], "expect": {"$nonempty": true}, "save": {"import": ""}},
+      {"call": "jobs.watch_job", "args": [{"$var": "import"}], "expect": {"$nonempty": true}, "save": {"import_events": ""}},
+      {"call": "jobs.enter_foreground", "expect": null},
+      {"call": "stream.drain", "args": [{"$var": "import_events"}], "events": {"mode": "ordered", "sequence": [{"StateChanged": {"state": "Completed"}}, null]}},
+      {"call": "jobs.job_result", "args": [{"$var": "import"}], "expect": {"Import": {"items": [{"outcome": {"Imported": {"doc_id": {"$nonempty": true}}}}]}}, "save": {"doc": "/Import/items/0/outcome/Imported/doc_id"}},
+      {"call": "jobs.enter_background", "expect": null},
+      {"call": "libraries.create_library", "args": ["契约测试库", [{"Document": {"id": {"$var": "doc"}}}]], "expect": {"library": {"name": "契约测试库", "member_count": 1}, "download_job": {"$nonempty": true}, "embed_job": {"$nonempty": true}}, "save": {"library": "/library/id", "download": "/download_job", "embed": "/embed_job"}},
+      {"call": "jobs.watch_job", "args": [{"$var": "embed"}], "expect": {"$nonempty": true}, "save": {"embeddings": ""}},
+      {"call": "jobs.enter_foreground", "expect": null},
+      {"call": "stream.drain", "args": [{"$var": "embeddings"}], "events": {"mode": "ordered", "sequence": [{"StateChanged": {"state": "Completed"}}, null]}},
+      {"call": "providers.set_api_key", "args": [{"$fixture": "providers.json#/0/id"}, "contract-fixture-key"], "expect": null},
+      {"call": "providers.set_default_model", "args": [{"$fixture": "scenarios.json#/default_chat_model"}], "expect": null},
+      {"call": "providers.acknowledge_privacy_notice", "expect": null},
+      {"call": "chats.create_chat", "args": [{"$var": "library"}, null], "expect": {"turn_count": 0}, "save": {"chat": "/id"}},
+      {"call": "chats.retry_last", "args": [{"$var": "chat"}], "expect": {"error": {"code": "NotAllowed", "retryable": false}}},
+      {"call": "chats.ask", "args": [{"$var": "chat"}, "请把这个向量库里的几段材料串起来，说明检索的用途。"], "expect": {"$nonempty": true}, "save": {"original": ""}},
+      {"call": "stream.next", "args": [{"$var": "original"}], "expect": {"Started": {"question": "请把这个向量库里的几段材料串起来，说明检索的用途。"}}, "save": {"original_turn": "/Started/turn_id"}},
+      {"call": "chats.ask", "args": [{"$var": "chat"}, "上一轮生成时再次提问"], "expect": {"error": {"code": "ChatBusy", "retryable": true}}},
+      {"call": "chats.retry_last", "args": [{"$var": "chat"}], "expect": {"error": {"code": "ChatBusy", "retryable": true}}},
+      {"call": "stream.take_until", "args": [{"$var": "original"}, {"Delta": {"text": {"$nonempty": true}}}], "expect": {"Delta": {"text": {"$nonempty": true}}}},
+      {"call": "stream.take_until", "args": [{"$var": "original"}, {"Delta": {"text": {"$nonempty": true}}}], "expect": {"Delta": {"text": {"$nonempty": true}}}},
+      {"call": "chats.get_chat", "args": [{"$var": "chat"}], "expect": {"turns": [{"status": "InProgress", "answer": {"$nonempty": true}}]}, "save": {"prefix": "/turns/0/answer"}},
+      {"call": "stream.drop", "args": [{"$var": "original"}], "expect": null},
+      {"call": "chats.watch_active_turn", "args": [{"$var": "chat"}], "expect": {"$nonempty": true}, "save": {"reattached": ""}},
+      {"call": "stream.next", "args": [{"$var": "reattached"}], "expect": {"Started": {"turn_id": {"$var": "original_turn"}, "question": "请把这个向量库里的几段材料串起来，说明检索的用途。"}}},
+      {"call": "stream.next", "args": [{"$var": "reattached"}], "expect": {"Delta": {"text": {"$starts_with": {"$var": "prefix"}}}}},
+      {"call": "stream.take_until", "args": [{"$var": "reattached"}, {"Delta": {"text": {"$nonempty": true}}}], "expect": {"Delta": {"text": {"$nonempty": true}}}},
+      {"call": "stream.drain", "args": [{"$var": "reattached"}], "events": {"mode": "ordered", "sequence": [{"Finished": {"turn": {"id": {"$var": "original_turn"}, "status": "Complete"}}}, null]}},
+      {"call": "stream.next", "args": [{"$var": "reattached"}], "expect": null},
+      {"call": "chats.watch_active_turn", "args": [{"$var": "chat"}], "expect": null},
+      {"call": "chats.ask", "args": [{"$var": "chat"}, "请把这个向量库里的几段材料串起来，说明检索的用途。"], "expect": {"$nonempty": true}, "save": {"to_stop": ""}},
+      {"call": "stream.next", "args": [{"$var": "to_stop"}], "expect": {"Started": {}}, "save": {"stopped_turn": "/Started/turn_id"}},
+      {"call": "chats.stop", "args": [{"$var": "chat"}], "expect": null},
+      {"call": "stream.drain", "args": [{"$var": "to_stop"}], "events": {"mode": "ordered", "sequence": [{"Finished": {"turn": {"id": {"$var": "stopped_turn"}, "status": "Stopped"}}}, null]}},
+      {"call": "chats.retry_last", "args": [{"$var": "chat"}], "expect": {"$nonempty": true}, "save": {"retried": ""}},
+      {"call": "stream.next", "args": [{"$var": "retried"}], "expect": {"Started": {"turn_id": {"$not": {"$var": "stopped_turn"}}, "question": "请把这个向量库里的几段材料串起来，说明检索的用途。"}}, "save": {"retry_turn": "/Started/turn_id"}},
+      {"call": "stream.cancel", "args": [{"$var": "retried"}], "expect": null},
+      {"call": "stream.drain", "args": [{"$var": "retried"}], "events": {"mode": "ordered", "sequence": [{"Retrieved": {}}, {"Finished": {"turn": {"id": {"$var": "retry_turn"}, "status": "Stopped"}}}, null]}},
+      {"call": "stream.next", "args": [{"$var": "retried"}], "expect": null},
+      {"call": "chats.retry_last", "args": [{"$var": "chat"}], "expect": {"$nonempty": true}, "save": {"completed": ""}},
+      {"call": "stream.drain", "args": [{"$var": "completed"}], "events": {"mode": "ordered", "sequence": [{"Started": {"question": "请把这个向量库里的几段材料串起来，说明检索的用途。"}}, {"Retrieved": {}}, {"$one_or_more": {"Delta": {"text": {"$nonempty": true}}}}, {"Finished": {"turn": {"status": "Complete"}}}, null]}},
+      {"call": "chats.get_chat", "args": [{"$var": "chat"}], "expect": {"summary": {"turn_count": 2}, "turns": [{"id": {"$var": "original_turn"}, "status": "Complete"}, {"status": "Complete", "question": "请把这个向量库里的几段材料串起来，说明检索的用途。"}]}},
+      {"call": "chats.retry_last", "args": [{"$var": "chat"}], "expect": {"error": {"code": "NotAllowed", "retryable": false}}}
+    ]
+  }
+]

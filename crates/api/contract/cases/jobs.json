@@ -1,0 +1,114 @@
+[
+  {
+    "id": "parallel-queues-background-and-preemption",
+    "scenario": "default",
+    "speed": 16,
+    "fake_only": true,
+    "adapters": {
+      "files": {
+        "incoming": {
+          "name": "contract-sample.pdf",
+          "pdf": "pdf/sample.pdf",
+          "block_read": true
+        }
+      }
+    },
+    "steps": [
+      {"call": "core.open", "expect": null},
+      {"call": "groups.list_groups", "expect": [{"is_default": true}, {}, {}], "save": {"group": "/0/id"}},
+      {"call": "jobs.list_jobs", "expect": [{"kind": "Embed", "state": {"Paused": {"reason": "Background"}}}], "save": {"seed": "/0/id"}},
+      {"call": "libraries.list_libraries", "expect": [{}, {"name": {"$fixture": "scenarios.json#/seeded_libraries/0/name"}}], "save": {"library": "/1/id"}},
+      {"call": "jobs.watch_job", "args": [{"$var": "seed"}], "expect": {"$nonempty": true}, "save": {"seed_events": ""}},
+      {"call": "jobs.enter_foreground", "expect": null},
+      {"call": "stream.drain", "args": [{"$var": "seed_events"}], "events": {"mode": "ordered", "sequence": [{"StateChanged": {"state": "Completed"}}, null]}},
+      {"call": "embedding_models.switch_model", "args": [{"$fixture": "embedding_models.json#/1/id"}], "expect": {"$nonempty": true}, "save": {"switch": ""}},
+      {"call": "jobs.watch_job", "args": [{"$var": "switch"}], "expect": {"$nonempty": true}, "save": {"switch_events": ""}},
+      {"call": "stream.take_until", "args": [{"$var": "switch_events"}, {"StateChanged": {"state": "Running"}}], "expect": {"StateChanged": {"state": "Running"}}},
+      {"call": "jobs.enter_background", "expect": null},
+      {"call": "jobs.get_job", "args": [{"$var": "switch"}], "expect": {"state": {"Paused": {"reason": "Background"}}}},
+      {"call": "jobs.enter_foreground", "expect": null},
+      {"call": "stream.take_until", "args": [{"$var": "switch_events"}, {"StateChanged": {"state": "Running"}}], "expect": {"StateChanged": {"state": "Running"}}},
+      {"call": "documents.import_files", "args": [["incoming"], {"$var": "group"}], "expect": {"$nonempty": true}, "save": {"import": ""}},
+      {"call": "jobs.watch_job", "args": [{"$var": "import"}], "expect": {"$nonempty": true}, "save": {"import_events": ""}},
+      {"call": "file.await_read", "args": ["incoming"], "expect": null},
+      {"call": "jobs.get_job", "args": [{"$var": "import"}], "expect": {"state": "Running", "kind": {"Import": {}}}},
+      {"call": "jobs.get_job", "args": [{"$var": "switch"}], "expect": {"state": "Running", "kind": {"SwitchModel": {"to": {"$fixture": "embedding_models.json#/1/id"}}}}},
+      {"call": "jobs.job_result", "args": [{"$var": "import"}], "expect": {"error": {"code": "JobNotFinished", "retryable": true}}},
+      {"call": "file.release", "args": ["incoming"], "expect": null},
+      {"call": "stream.drain", "args": [{"$var": "import_events"}], "events": {"mode": "ordered", "sequence": [{"StateChanged": {"state": "Completed"}}, null]}},
+      {"call": "jobs.job_result", "args": [{"$var": "import"}], "expect": {"Import": {"items": [{"outcome": {"Imported": {}}}]}}, "save": {"doc": "/Import/items/0/outcome/Imported/doc_id"}},
+      {"call": "libraries.add_members", "args": [{"$var": "library"}, [{"Document": {"id": {"$var": "doc"}}}]], "expect": {"embed_job": {"$nonempty": true}}, "save": {"embed": "/embed_job"}},
+      {"call": "jobs.watch_job", "args": [{"$var": "embed"}], "expect": {"$nonempty": true}, "save": {"embed_events": ""}},
+      {"call": "stream.take_until", "args": [{"$var": "switch_events"}, {"StateChanged": {"state": {"Paused": {"reason": "Preempted"}}}}], "expect": {"StateChanged": {"state": {"Paused": {"reason": "Preempted"}}}}},
+      {"call": "stream.drain", "args": [{"$var": "embed_events"}], "events": {"mode": "ordered", "sequence": [{"StateChanged": {"state": "Completed"}}]}},
+      {"call": "stream.drain", "args": [{"$var": "switch_events"}], "events": {"mode": "ordered", "sequence": [{"StateChanged": {"state": "Running"}}, {"StateChanged": {"state": "Completed"}}, null]}},
+      {"call": "embedding_models.current_model", "expect": {"id": {"$fixture": "embedding_models.json#/1/id"}, "download": "Downloaded"}}
+    ]
+  },
+  {
+    "id": "job-cancel-observer-and-dismiss",
+    "scenario": "empty",
+    "speed": 32,
+    "fake_only": false,
+    "adapters": {
+      "files": {
+        "sample": {
+          "name": "contract-sample.pdf",
+          "pdf": "pdf/sample.pdf",
+          "block_read": true
+        },
+        "other": {
+          "name": "contract-sample.pdf",
+          "pdf": "pdf/sample.pdf"
+        }
+      }
+    },
+    "steps": [
+      {"call": "core.open", "expect": null},
+      {"call": "groups.list_groups", "expect": [{"is_default": true}], "save": {"group": "/0/id"}},
+      {"call": "documents.import_files", "args": [["sample"], {"$var": "group"}], "expect": {"$nonempty": true}, "save": {"import": ""}},
+      {"call": "jobs.watch_job", "args": [{"$var": "import"}], "expect": {"$nonempty": true}, "save": {"observer": ""}},
+      {"call": "jobs.enter_foreground", "expect": null},
+      {"call": "file.await_read", "args": ["sample"], "expect": null},
+      {"call": "stream.cancel", "args": [{"$var": "observer"}], "expect": null},
+      {"call": "jobs.get_job", "args": [{"$var": "import"}], "expect": {"state": "Running"}},
+      {"call": "jobs.watch_job", "args": [{"$var": "import"}], "expect": {"$nonempty": true}, "save": {"next_observer": ""}},
+      {"call": "file.release", "args": ["sample"], "expect": null},
+      {"call": "stream.drain", "args": [{"$var": "next_observer"}], "events": {"mode": "ordered", "sequence": [{"StateChanged": {"state": "Completed"}}, null]}},
+      {"call": "stream.next", "args": [{"$var": "next_observer"}], "expect": null},
+      {"call": "jobs.dismiss_job", "args": [{"$var": "import"}], "expect": null},
+      {"call": "jobs.list_jobs", "expect": []},
+      {"call": "jobs.enter_background", "expect": null},
+      {"call": "documents.import_files", "args": [["other"], {"$var": "group"}], "expect": {"$nonempty": true}, "save": {"cancelled": ""}},
+      {"call": "jobs.watch_job", "args": [{"$var": "cancelled"}], "expect": {"$nonempty": true}, "save": {"cancel_events": ""}},
+      {"call": "jobs.cancel_job", "args": [{"$var": "cancelled"}], "expect": null},
+      {"call": "stream.drain", "args": [{"$var": "cancel_events"}], "events": {"mode": "ordered", "sequence": [{"StateChanged": {"state": {"Paused": {"reason": "Background"}}}}, {"StateChanged": {"state": "Cancelled"}}, null]}},
+      {"call": "jobs.job_result", "args": [{"$var": "cancelled"}], "expect": {"Import": {"items": [{"outcome": "NotProcessed"}]}}},
+      {"call": "jobs.dismiss_job", "args": [{"$var": "cancelled"}], "expect": null},
+      {"call": "jobs.list_jobs", "expect": []}
+    ]
+  },
+  {
+    "id": "job-cancel-drains-queued-events",
+    "scenario": "empty",
+    "speed": 32,
+    "fake_only": false,
+    "adapters": {
+      "files": {
+        "sample": {
+          "name": "contract-sample.pdf",
+          "pdf": "pdf/sample.pdf"
+        }
+      }
+    },
+    "steps": [
+      {"call": "core.open", "expect": null},
+      {"call": "groups.list_groups", "expect": [{"is_default": true}], "save": {"group": "/0/id"}},
+      {"call": "jobs.enter_background", "expect": null},
+      {"call": "documents.import_files", "args": [["sample"], {"$var": "group"}], "expect": {"$nonempty": true}, "save": {"import": ""}},
+      {"call": "jobs.watch_job", "args": [{"$var": "import"}], "expect": {"$nonempty": true}, "save": {"observer": ""}},
+      {"call": "stream.cancel", "args": [{"$var": "observer"}], "expect": null},
+      {"call": "stream.drain", "args": [{"$var": "observer"}], "events": {"mode": "exact", "sequence": [{"StateChanged": {"state": {"Paused": {"reason": "Background"}}}}, {"ProgressChanged": {"progress": {"done": 0, "total": 1, "unit": "Files"}}}, null]}, "known_failure": {"section": "api-v0 §1.4 第3条、§10.2", "reason": "Fake 的 JobStream.cancel 直接结束，丢弃已排队的初始状态与进度。", "actual": [null]}}
+    ]
+  }
+]

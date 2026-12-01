@@ -20,6 +20,7 @@ impl ChangeStream {
 
 #[derive(uniffi::Object)]
 pub struct JobStream {
+    _sh: Arc<Shared>,
     rx: AsyncMutex<UnboundedReceiver<JobEvent>>,
     cancelled: AtomicBool,
 }
@@ -41,6 +42,8 @@ impl JobStream {
 
 #[derive(uniffi::Object)]
 pub struct AnswerStream {
+    // A held stream can finish after the Core handle is released.
+    _sh: Arc<Shared>,
     rx: AsyncMutex<UnboundedReceiver<AnswerEvent>>,
     ctl: Arc<ActiveCtl>,
 }

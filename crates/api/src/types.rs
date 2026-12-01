@@ -50,7 +50,7 @@ pub struct PageRequest {
 
 // ───── §3 文档 ─────
 
-#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
+#[derive(Debug, Clone, PartialEq, uniffi::Enum, serde::Serialize, serde::Deserialize)]
 pub enum EmbeddingState {
     NotEmbedded,
     Queued,
@@ -156,7 +156,7 @@ pub struct MembershipChange {
 
 // ───── §6 检索 ─────
 
-#[derive(Debug, Clone, uniffi::Record)]
+#[derive(Debug, Clone, uniffi::Record, serde::Serialize, serde::Deserialize)]
 pub struct PdfRect {
     pub x: f32,
     pub y: f32,
@@ -164,7 +164,7 @@ pub struct PdfRect {
     pub height: f32,
 }
 
-#[derive(Debug, Clone, uniffi::Record)]
+#[derive(Debug, Clone, uniffi::Record, serde::Serialize, serde::Deserialize)]
 pub struct Location {
     pub page: i32,
     pub rects: Vec<PdfRect>,
@@ -173,20 +173,20 @@ pub struct Location {
     pub display_rects: Vec<PdfRect>,
 }
 
-#[derive(Debug, Clone, uniffi::Record)]
+#[derive(Debug, Clone, uniffi::Record, serde::Serialize, serde::Deserialize)]
 pub struct CharRange {
     pub start: i32,
     pub end: i32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum, serde::Serialize, serde::Deserialize)]
 pub enum MatchKind {
     Lexical,
     Semantic,
     Both,
 }
 
-#[derive(Debug, Clone, uniffi::Record)]
+#[derive(Debug, Clone, uniffi::Record, serde::Serialize, serde::Deserialize)]
 pub struct Hit {
     pub doc_id: String,
     pub doc_name: String,
@@ -213,7 +213,7 @@ pub struct SearchResult {
 
 // ───── §7 对话 ─────
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record, serde::Serialize, serde::Deserialize)]
 pub struct ModelRef {
     pub provider_id: String,
     pub model_id: String,
@@ -232,19 +232,19 @@ pub struct ChatSummary {
     pub updated_at: i64,
 }
 
-#[derive(Debug, Clone, uniffi::Record)]
+#[derive(Debug, Clone, uniffi::Record, serde::Serialize, serde::Deserialize)]
 pub struct Citation {
     pub index: i32,
     pub source: Option<Hit>,
 }
 
-#[derive(Debug, Clone, uniffi::Record)]
+#[derive(Debug, Clone, uniffi::Record, serde::Serialize, serde::Deserialize)]
 pub struct CitationSpan {
     pub range: CharRange,
     pub index: i32,
 }
 
-#[derive(Debug, Clone, uniffi::Enum)]
+#[derive(Debug, Clone, uniffi::Enum, serde::Serialize, serde::Deserialize)]
 pub enum TurnStatus {
     InProgress,
     Complete,
@@ -252,7 +252,7 @@ pub enum TurnStatus {
     Failed { error: ErrorInfo },
 }
 
-#[derive(Debug, Clone, uniffi::Record)]
+#[derive(Debug, Clone, uniffi::Record, serde::Serialize, serde::Deserialize)]
 pub struct Turn {
     pub id: String,
     pub question: String,
@@ -325,7 +325,7 @@ pub struct SearchRecord {
 
 // ───── §9 向量化模型 ─────
 
-#[derive(Debug, Clone, uniffi::Enum)]
+#[derive(Debug, Clone, uniffi::Enum, serde::Serialize, serde::Deserialize)]
 pub enum DownloadState {
     NotDownloaded,
     Downloading { done_bytes: i64, total_bytes: i64 },
@@ -353,7 +353,7 @@ pub struct SwitchEstimate {
 
 // ───── §10 任务 ─────
 
-#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
+#[derive(Debug, Clone, PartialEq, uniffi::Enum, serde::Serialize, serde::Deserialize)]
 pub enum JobKind {
     Import { group_id: String },
     Embed,
@@ -361,13 +361,13 @@ pub enum JobKind {
     SwitchModel { to: String },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum, serde::Serialize, serde::Deserialize)]
 pub enum PauseReason {
     Background,
     Preempted,
 }
 
-#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
+#[derive(Debug, Clone, PartialEq, uniffi::Enum, serde::Serialize, serde::Deserialize)]
 pub enum JobState {
     Queued,
     Running,
@@ -386,14 +386,14 @@ impl JobState {
     }
 }
 
-#[derive(Debug, Clone, Copy, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, uniffi::Enum, serde::Serialize, serde::Deserialize)]
 pub enum ProgressUnit {
     Files,
     Chunks,
     Bytes,
 }
 
-#[derive(Debug, Clone, uniffi::Record)]
+#[derive(Debug, Clone, uniffi::Record, serde::Serialize, serde::Deserialize)]
 pub struct JobProgress {
     pub done: i64,
     pub total: i64,
@@ -401,7 +401,7 @@ pub struct JobProgress {
     pub eta_seconds: Option<i32>,
 }
 
-#[derive(Debug, Clone, uniffi::Record)]
+#[derive(Debug, Clone, uniffi::Record, serde::Serialize, serde::Deserialize)]
 pub struct JobInfo {
     pub id: String,
     pub kind: JobKind,
@@ -411,7 +411,7 @@ pub struct JobInfo {
     pub finished_at: Option<i64>,
 }
 
-#[derive(Debug, Clone, uniffi::Enum)]
+#[derive(Debug, Clone, uniffi::Enum, serde::Serialize, serde::Deserialize)]
 pub enum ImportOutcome {
     Imported {
         doc_id: String,
@@ -427,13 +427,13 @@ pub enum ImportOutcome {
     NotProcessed,
 }
 
-#[derive(Debug, Clone, uniffi::Record)]
+#[derive(Debug, Clone, uniffi::Record, serde::Serialize, serde::Deserialize)]
 pub struct ImportItem {
     pub relative_path: String,
     pub outcome: ImportOutcome,
 }
 
-#[derive(Debug, Clone, uniffi::Enum)]
+#[derive(Debug, Clone, uniffi::Enum, serde::Serialize, serde::Deserialize)]
 pub enum JobResult {
     Import { items: Vec<ImportItem> },
     Embed { failed_docs: Vec<String> },
@@ -456,13 +456,13 @@ pub enum BackgroundRunOutcome {
 
 // ───── §11 厂商 ─────
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum, serde::Serialize, serde::Deserialize)]
 pub enum ApiFormat {
     OpenAi,
     Anthropic,
 }
 
-#[derive(Debug, Clone, uniffi::Record)]
+#[derive(Debug, Clone, uniffi::Record, serde::Serialize, serde::Deserialize)]
 pub struct ChatModel {
     pub id: String,
     pub name: String,
@@ -472,7 +472,7 @@ pub struct ChatModel {
     pub fits_rag: bool,
 }
 
-#[derive(Debug, Clone, uniffi::Enum)]
+#[derive(Debug, Clone, uniffi::Enum, serde::Serialize, serde::Deserialize)]
 pub enum ProviderKind {
     Builtin { vendor: String },
     Custom,

@@ -1,0 +1,9 @@
+{
+  "seeded_question": "什么是混合检索？",
+  "seeded_answer": "混合检索把关键词结果和语义结果用 RRF 融合[1]。",
+  "no_hits": "资料中没有找到与这个问题相关的内容。",
+  "intro": "关于「{question}」，资料中提到：",
+  "sentence_end": "。",
+  "outro": "以上内容来自你选择的向量库。",
+  "citation_limit": 3
+}

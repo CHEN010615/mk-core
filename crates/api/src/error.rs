@@ -1,6 +1,6 @@
 //! 错误（api-v0.md §1.6、§12）
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum, serde::Serialize, serde::Deserialize)]
 pub enum ErrorCode {
     Internal,
     Cancelled,
@@ -71,7 +71,7 @@ impl ErrorCode {
     }
 }
 
-#[derive(Debug, Clone, uniffi::Record)]
+#[derive(Debug, Clone, uniffi::Record, serde::Serialize, serde::Deserialize)]
 pub struct ErrorInfo {
     pub code: ErrorCode,
     pub retryable: bool,

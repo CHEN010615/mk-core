@@ -24,8 +24,8 @@ impl EmbeddingModelService {
     pub async fn download_current(&self) -> CoreResult<Option<String>> {
         let job = self.sh.with(|st| {
             let cur = st.current_model.clone();
-            st.ensure_download(&cur)
-        });
+            Ok(st.ensure_download(&cur))
+        })?;
         self.sh.ensure_worker();
         Ok(job)
     }

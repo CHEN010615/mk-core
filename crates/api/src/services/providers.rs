@@ -7,6 +7,14 @@ fn secret_key(id: &str) -> String {
     format!("mk.provider.{id}")
 }
 
+// has_key comes from SecretStore and is excluded from snapshots.
+fn record_key_state(sh: &Arc<Shared>, id: &str, has_key: bool) {
+    if let Some(provider) = sh.lock().providers.iter_mut().find(|p| p.id == id) {
+        provider.has_key = has_key;
+    }
+    sh.notify(DataChange::Providers);
+}
+
 #[uniffi::export(async_runtime = "tokio")]
 impl ProviderService {
     /// 总是列出全部内置厂商（含未设置 Key 的），自定义的按创建时间排在后面
@@ -79,6 +87,7 @@ impl ProviderService {
         blocking(move || secrets.delete(secret_key(&pid)))
             .await
             .map_err(CoreError::from)?;
+        record_key_state(&self.sh, &id, false);
         self.sh.with(|st| {
             // 等待安全存储时，另一个调用可能已经删除了同一厂商。
             let i = st
@@ -112,13 +121,7 @@ impl ProviderService {
         blocking(move || secrets.set(secret_key(&pid), key))
             .await
             .map_err(CoreError::from)?;
-        self.sh.with(|st| {
-            // 安全存储调用期间厂商可能已删除，成功的密钥操作无需再修改记录。
-            if let Some(p) = st.providers.iter_mut().find(|p| p.id == id) {
-                p.has_key = true;
-            }
-            st.dirty.insert(DataChange::Providers);
-        });
+        record_key_state(&self.sh, &id, true);
         Ok(())
     }
 
@@ -131,13 +134,7 @@ impl ProviderService {
         blocking(move || secrets.delete(secret_key(&pid)))
             .await
             .map_err(CoreError::from)?;
-        self.sh.with(|st| {
-            // 安全存储调用期间厂商可能已删除，成功的密钥操作无需再修改记录。
-            if let Some(p) = st.providers.iter_mut().find(|p| p.id == id) {
-                p.has_key = false;
-            }
-            st.dirty.insert(DataChange::Providers);
-        });
+        record_key_state(&self.sh, &id, false);
         Ok(())
     }
 
@@ -287,7 +284,9 @@ impl ProviderService {
     }
 
     pub async fn acknowledge_privacy_notice(&self) -> CoreResult<()> {
-        self.sh.lock().privacy_ack = true;
-        Ok(())
+        self.sh.with(|st| {
+            st.privacy_ack = true;
+            Ok(())
+        })
     }
 }

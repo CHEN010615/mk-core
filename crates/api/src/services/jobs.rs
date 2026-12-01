@@ -34,13 +34,6 @@ impl JobService {
         if !j.info.state.is_finished() {
             return Err(fail(ErrorCode::JobNotFinished, "任务还没结束"));
         }
-        // 取消先停止提交新文件；导入线程仍需关闭当前文件并写完真实汇总。
-        if j.result.is_none()
-            && matches!(j.info.kind, JobKind::Import { .. })
-            && j.info.state == JobState::Cancelled
-        {
-            return Err(fail(ErrorCode::JobNotFinished, "导入线程尚未完成结果汇总"));
-        }
         Ok(j.result.as_ref().expect("已结束的任务必须写入结果").clone())
     }
 
@@ -53,7 +46,14 @@ impl JobService {
                 return Ok(());
             }
             match st.jobs[i].info.kind.clone() {
-                JobKind::Import { .. } => {} // 运行线程发现取消后，把没处理的文件记为 NotProcessed
+                JobKind::Import { .. } => {
+                    st.jobs[i]
+                        .import
+                        .as_mut()
+                        .expect("未结束的导入任务有检查点")
+                        .cancel_requested = true;
+                    return Ok(());
+                }
                 JobKind::Embed => {
                     let q: Vec<String> = st.jobs[i].embed_queue.drain(..).collect();
                     for d in q {
@@ -120,7 +120,9 @@ impl JobService {
                 DataChange::EmbeddingModels,
             ]);
             Ok(())
-        })
+        })?;
+        ensure_import_worker(&self.sh);
+        Ok(())
     }
 
     /// 用户看过结果后调用，之后不再出现在 list_jobs
@@ -152,8 +154,17 @@ impl JobService {
                     );
                 }
             }
-        });
-        Ok(())
+            Ok(())
+        })?;
+        loop {
+            let idle = self.sh.import_idle.notified();
+            tokio::pin!(idle);
+            idle.as_mut().enable();
+            if !self.sh.lock().import_in_flight {
+                return Ok(());
+            }
+            idle.await;
+        }
     }
 
     /// App 回到前台时调用；open_core 之后启动完成时也要调用一次
@@ -166,15 +177,12 @@ impl JobService {
                         reason: PauseReason::Background,
                     })
                 {
-                    let next = if matches!(st.jobs[i].info.kind, JobKind::Import { .. }) {
-                        JobState::Running
-                    } else {
-                        JobState::Queued
-                    };
-                    st.set_job_state(i, next);
+                    st.set_job_state(i, JobState::Queued);
                 }
             }
-        });
+            Ok(())
+        })?;
+        ensure_import_worker(&self.sh);
         self.sh.ensure_worker();
         Ok(())
     }
@@ -198,6 +206,7 @@ impl JobService {
             None => unbounded_channel().1,
         };
         Arc::new(JobStream {
+            _sh: self.sh.clone(),
             rx: AsyncMutex::new(rx),
             cancelled: AtomicBool::new(false),
         })

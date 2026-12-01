@@ -9,32 +9,59 @@
 | `errors` | 从 `default` 初始化，额外启用下表的失败输入 |
 | `large` | 2,000 个文档、20 个向量库、500 条历史 |
 
-## `errors` 已覆盖的触发方式
+## 错误码触发方式
 
-导入测试用带 `%PDF-` 文件头的输入，进入前台后以表内文件名导入。失败项出现在 `JobResult::Import.items`。目录导入按文件名匹配。
+标为「任意场景」的错误按服务本身的规则触发。其余固定输入只在 `errors` 中生效。导入场景用带 `%PDF-` 文件头的输入，除非该行另有说明。上传的文档内容可以任意，只需避免 SHA-256 去重。问答的触发词与问题全文精确匹配。连接测试填写有效 HTTPS 地址和非空测试 Key。Fake 的问答和连接测试均无外网请求。
 
-| 文件名 | 错误码 |
-| --- | --- |
-| `fake-encrypted.pdf` | `PdfEncrypted` |
-| `fake-corrupted.pdf` | `PdfCorrupted` |
-| `fake-no-text.pdf` | `PdfNoText` |
+| 错误码 | 场景与触发方式 | 测试函数 |
+| --- | --- | --- |
+| `Internal` | `errors`，导入 `fake-internal.pdf`，检查 `JobResult::Import` 的失败项 | `errors_scenario_reports_pdf_failures_in_import_results` |
+| `Cancelled` | 任意场景，文件正在读取时取消导入，当前文件的失败项带该错误，尚未开始的文件为 `NotProcessed` | `cancelling_an_active_import_reports_the_discarded_file` |
+| `NotFound` | 任意场景，删除不存在的分组 | `invalid_group_operations_report_natural_errors` |
+| `InvalidArgument` | 任意场景，创建名称全为空白的分组 | `invalid_group_operations_report_natural_errors` |
+| `NameConflict` | 任意场景，创建与现有分组同名的分组 | `invalid_group_operations_report_natural_errors` |
+| `NotAllowed` | 任意场景，删除默认分组「未分组」 | `invalid_group_operations_report_natural_errors` |
+| `StorageFull` | `errors`，导入 `fake-storage-full.pdf`，检查 `JobResult::Import` 的失败项 | `errors_scenario_reports_pdf_failures_in_import_results` |
+| `StorageLocked` | 任意场景，在已打开的 `data_dir` 上再次调用 `open_core` | `open_reports_storage_and_secret_errors` |
+| `StorageCorrupted` | `errors`，以末级目录名为 `fake-storage-corrupted` 的 `data_dir` 打开。使用持久化时，任意场景上的损坏快照或未知快照版本也会报此错误 | `open_reports_storage_and_secret_errors`、`opening_rejects_corrupted_and_unknown_snapshot_versions` |
+| `SecretUnavailable` | 任意场景，打开时 `SecretStore.list_keys` 返回 `Unavailable` | `open_reports_storage_and_secret_errors` |
+| `FileUnreadable` | 任意场景，导入时 `FileSource.read` 返回 `NotFound` | `imports_surface_adapter_errors_and_non_pdf_content` |
+| `FilePermissionDenied` | 任意场景，导入时 `FileSource.read` 返回 `PermissionDenied` | `imports_surface_adapter_errors_and_non_pdf_content` |
+| `FileNotDownloaded` | 任意场景，导入时 `FileSource.read` 返回 `NotDownloaded` | `imports_surface_adapter_errors_and_non_pdf_content` |
+| `NotPdf` | 任意场景，导入文件名带 `.pdf` 且缺少 `%PDF-` 文件头的文件 | `imports_surface_adapter_errors_and_non_pdf_content` |
+| `PdfEncrypted` | `errors`，导入 `fake-encrypted.pdf` | `errors_scenario_reports_pdf_failures_in_import_results` |
+| `PdfCorrupted` | `errors`，导入 `fake-corrupted.pdf` | `errors_scenario_reports_pdf_failures_in_import_results` |
+| `PdfNoText` | `errors`，导入 `fake-no-text.pdf` | `errors_scenario_reports_pdf_failures_in_import_results` |
+| `ModelNotDownloaded` | `errors`，在向量库中加入新导入的 `fake-model-not-downloaded.pdf` | `model_failures_mark_documents_and_retry_failed_recovers` |
+| `ModelDownloadFailed` | `errors`，在向量库中加入新导入的 `fake-model-download-failed.pdf`，检查下载任务与依赖它的文档 | `model_failures_mark_documents_and_retry_failed_recovers` |
+| `ModelChecksumMismatch` | `errors`，在向量库中加入新导入的 `fake-model-checksum-mismatch.pdf`，检查下载任务。依赖任务报 `ModelDownloadFailed` | `model_failures_mark_documents_and_retry_failed_recovers` |
+| `EmbeddingFailed` | `errors`，在向量库中加入新导入的 `fake-embedding-failed.pdf` | `model_failures_mark_documents_and_retry_failed_recovers` |
+| `OutOfMemory` | `errors`，在向量库中加入新导入的 `fake-out-of-memory.pdf` | `model_failures_mark_documents_and_retry_failed_recovers` |
+| `JobConflict` | 任意场景，向量模型切换任务结束前再次调用 `switch_model` | `a_second_model_switch_conflicts` |
+| `JobNotFinished` | 任意场景，导入任务正在读取文件且结果尚未汇总时调用 `job_result` | `cancelling_an_active_import_reports_the_discarded_file` |
+| `LibraryEmpty` | 任意场景，移除向量库的所有成员后检索 | `chat_and_search_preconditions_report_natural_errors` |
+| `ChatReadOnly` | 任意场景，删除对话所属的向量库后提问 | `chat_and_search_preconditions_report_natural_errors` |
+| `ChatBusy` | 任意场景，一轮生成期间对同一对话再次提问 | `chat_and_search_preconditions_report_natural_errors` |
+| `PrivacyNoticeRequired` | `empty`，指定模型创建对话，在确认联网提示前提问 | `chat_and_search_preconditions_report_natural_errors` |
+| `ModelNotConfigured` | 任意场景，在默认模型未设置时用默认模型创建对话，可用 `empty` | `chat_and_search_preconditions_report_natural_errors` |
+| `ContextTooSmall` | `errors`，问题为 `fake-context-too-small` | `errors_scenario_ends_failed_turns_and_keeps_partial_answers` |
+| `ApiKeyMissing` | 任意场景，确认联网提示后用未设置 Key 的模型提问，可用 `empty` | `chat_and_search_preconditions_report_natural_errors` |
+| `ApiKeyInvalid` | `errors`，模型名或问题为 `fake-api-key-invalid` | `errors_scenario_reports_connection_failures_without_network`、`errors_scenario_ends_failed_turns_and_keeps_partial_answers` |
+| `RateLimited` | `errors`，模型名或问题为 `fake-rate-limited`，问答先发 `Delta` | `errors_scenario_reports_connection_failures_without_network`、`errors_scenario_ends_failed_turns_and_keeps_partial_answers` |
+| `ProviderModelNotFound` | `errors`，模型名或问题为 `fake-model-not-found` | `errors_scenario_reports_connection_failures_without_network`、`errors_scenario_ends_failed_turns_and_keeps_partial_answers` |
+| `ContentRejected` | `errors`，模型名或问题为 `fake-content-rejected` | `errors_scenario_reports_connection_failures_without_network`、`errors_scenario_ends_failed_turns_and_keeps_partial_answers` |
+| `ProviderUnavailable` | `errors`，模型名或问题为 `fake-provider-unavailable` | `errors_scenario_reports_connection_failures_without_network`、`errors_scenario_ends_failed_turns_and_keeps_partial_answers` |
+| `ProviderError` | `errors`，模型名或问题为 `fake-provider-error` | `errors_scenario_reports_connection_failures_without_network`、`errors_scenario_ends_failed_turns_and_keeps_partial_answers` |
+| `NetworkUnavailable` | `errors`，模型名或问题为 `fake-network-unavailable` | `errors_scenario_reports_connection_failures_without_network`、`errors_scenario_ends_failed_turns_and_keeps_partial_answers` |
+| `NetworkTimeout` | `errors`，模型名或问题为 `fake-network-timeout` | `errors_scenario_reports_connection_failures_without_network`、`errors_scenario_ends_failed_turns_and_keeps_partial_answers` |
+| `NetworkInterrupted` | `errors`，模型名或问题为 `fake-network-interrupted`，问答先发 `Delta` | `errors_scenario_reports_connection_failures_without_network`、`errors_scenario_ends_failed_turns_and_keeps_partial_answers` |
+| `TlsError` | `errors`，模型名或问题为 `fake-tls-error` | `errors_scenario_reports_connection_failures_without_network`、`errors_scenario_ends_failed_turns_and_keeps_partial_answers` |
 
-调用 `providers().test_connection(...)` 时，使用合法地址（例如 `https://example.invalid/v1`）和非空测试 Key。以下 `model_name` 值会在 `ConnectionTestResult.error` 返回对应错误。也可使用已配置厂商的保存 Key，缺少 Key 时先返回 `ApiKeyMissing`。Fake 不发网络请求。
+连接失败出现在 `ConnectionTestResult.error`。问答失败通过 `Finished { turn }` 返回，轮次状态为 `Failed`。限流和连接中断已经流出的文本可在历史中查看。
 
-| `model_name` | 错误码 |
-| --- | --- |
-| `fake-api-key-invalid` | `ApiKeyInvalid` |
-| `fake-rate-limited` | `RateLimited` |
-| `fake-model-not-found` | `ProviderModelNotFound` |
-| `fake-content-rejected` | `ContentRejected` |
-| `fake-provider-unavailable` | `ProviderUnavailable` |
-| `fake-provider-error` | `ProviderError` |
-| `fake-network-unavailable` | `NetworkUnavailable` |
-| `fake-network-timeout` | `NetworkTimeout` |
-| `fake-network-interrupted` | `NetworkInterrupted` |
-| `fake-tls-error` | `TlsError` |
+向量化固定输入首次进入队列时触发。包含下载失败触发文档的任务会先模拟一次新的下载，哪怕当前模型已缓存。查看下载任务及 `EmbeddingState::Failed`，然后对文档所在向量库调用 `retry_failed`。同一任务里的下载只有一次模拟失败，受其影响的文档重试时正常处理。
 
-`cargo test -p mk-api --test errors` 覆盖上述 13 个触发输入，并验证其他场景不受影响。其余错误码及对应测试仍待补齐。
+`cargo test -p mk-api --test errors` 运行表内的场景函数，核对实际观察到的错误码与冻结的 `ErrorCode` 枚举一致。该测试也确认普通场景中的固定输入可正常使用。
 
 ## `large` 分页与耗时
 
@@ -52,7 +79,7 @@
 
 ## 示例 PDF 坐标夹具
 
-[示例 PDF](../crates/api/fixtures/pdf/sample.pdf) 与 [片段坐标 JSON](../crates/api/fixtures/pdf/passages.json) 已生成。PDFium 从每行字符框测得原始矩形，并用实际渲染检查显示矩形。
+[示例 PDF](../crates/api/fixtures/pdf/sample.pdf) 与 [片段坐标 JSON](../crates/api/fixtures/pdf/passages.json) 已生成。PDFium 用每个字符的完整字形框合并得到行矩形。Fake 在打开时将 PDF 写到 `data_dir/samples/sample.pdf`，检索、回答引用和历史快照共用片段 JSON 里的页码与坐标。
 
 | 用例 | 叠加效果 |
 | --- | --- |
@@ -60,18 +87,17 @@
 | 顺时针旋转 90° | [高亮截图](../crates/api/fixtures/pdf/rotated.png) |
 | 裁剪框左下角为 (36, 48) 点 | [高亮截图](../crates/api/fixtures/pdf/offset-crop.png) |
 
-[生成步骤和坐标换算](../crates/api/fixtures/pdf/README.md)记录了字体来源和校验方法。运行时接入仍待完成。
+[生成步骤和坐标换算](../crates/api/fixtures/pdf/README.md)记录了字体来源和校验方法。
 
-## A3 待完成
+## 重启与持久化
 
-- 补齐错误码触发清单和测试，对已可自然触发的错误复用对应服务行为。
-- 让运行时使用示例 PDF 的 JSON 坐标，并将内嵌夹具数据迁出 Rust，供 A5 读取。
-- `persist` 保存带版本的状态快照。重开时先恢复厂商配置，再同步 `SecretStore`。快照保留任务进度和待处理来源令牌，不保存 API Key。重启集成测试验证任务先暂停，再从上次进度继续，失效来源记为 `Interrupted`。
+设 `CoreConfig.fake.persist = true` 后，同一个 `data_dir` 会载入 `fake-state.json`。初次打开时用所选场景初始化，之后用保存的文档、分组、向量库、历史、厂商配置和任务恢复。需要完整重置时，请换一个测试数据目录。
 
-## 首批改动验证
+- 未完成的任务在重开时暂停，调用 `jobs().enter_foreground()` 后继续。仍需复制的文件从头读取，已完成文件不再读取。缺少令牌或无法恢复的来源记为 `Interrupted`。
+- 生成中的回答保留已流出的文字，状态改为 `Failed { NetworkInterrupted }`。
+- Key 留在 `SecretStore`。重开时由 `SecretStore.list_keys` 同步配置状态。
+- 损坏或版本不匹配的快照返回 `StorageCorrupted`。设为 `false` 时使用内存场景，不读写快照。
 
-- `cargo fmt --all --check` 和 `rustfmt --edition 2021 --check crates/api/src/services/*.rs` 通过。
-- `cargo clippy --workspace --all-targets -- -D warnings` 通过，`cargo test --workspace` 共 20 项通过。
-- `python3 scripts/check-deps.py` 和 `scripts/test-check-deps.sh` 通过。
-- `scripts/build-ios-fake.sh` 的设备、模拟器切片均构建成功，Swift 绑定、FFI 头文件和 modulemap 与 A2 基线的 `diff -ru` 无差异。
-- PDF 生成器重复运行的五个产物各自逐字一致。生成器核对了 10 页、20 个矩形的实际渲染位置，旋转和裁剪页已有截图。App 真机渲染未验证。
+## 可复用的夹具
+
+[`crates/api/fixtures`](../crates/api/fixtures) 中的 `scenarios.json` 定义初始数量，`document_names.json` 定义文档名称，`providers.json` 和 `embedding_models.json` 定义厂商与模型，`answers.json` 定义模拟回答模板。`pdf/passages.json` 定义片段原文及坐标。Fake 将它们嵌入产物，A5 可以直接读取这些文件。

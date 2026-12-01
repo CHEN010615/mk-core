@@ -1,0 +1,72 @@
+[
+  {
+    "id": "provider-openai",
+    "vendor": "openai",
+    "name": "OpenAI",
+    "api_format": "OpenAi",
+    "base_url": "https://api.openai.com/v1",
+    "configured_in_seeded_scenarios": true,
+    "models": [
+      {
+        "id": "gpt-4o",
+        "name": "gpt-4o",
+        "context_window": 128000,
+        "max_output": 16384,
+        "is_builtin": true,
+        "fits_rag": true
+      },
+      {
+        "id": "gpt-4o-mini",
+        "name": "gpt-4o-mini",
+        "context_window": 128000,
+        "max_output": 16384,
+        "is_builtin": true,
+        "fits_rag": true
+      }
+    ]
+  },
+  {
+    "id": "provider-anthropic",
+    "vendor": "anthropic",
+    "name": "Anthropic",
+    "api_format": "Anthropic",
+    "base_url": "https://api.anthropic.com",
+    "configured_in_seeded_scenarios": true,
+    "models": [
+      {
+        "id": "claude-sonnet",
+        "name": "claude-sonnet-5-5",
+        "context_window": 200000,
+        "max_output": 64000,
+        "is_builtin": true,
+        "fits_rag": true
+      },
+      {
+        "id": "claude-haiku",
+        "name": "claude-haiku-5-5",
+        "context_window": 200000,
+        "max_output": 64000,
+        "is_builtin": true,
+        "fits_rag": true
+      }
+    ]
+  },
+  {
+    "id": "provider-deepseek",
+    "vendor": "deepseek",
+    "name": "DeepSeek",
+    "api_format": "OpenAi",
+    "base_url": "https://api.deepseek.com/v1",
+    "configured_in_seeded_scenarios": false,
+    "models": [
+      {
+        "id": "deepseek-chat",
+        "name": "deepseek-chat",
+        "context_window": 64000,
+        "max_output": 8192,
+        "is_builtin": true,
+        "fits_rag": true
+      }
+    ]
+  }
+]

@@ -16,19 +16,6 @@ from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen.canvas import Canvas
 
 
-PASSAGES = [
-    (2, "向量检索通过把文本映射为高维向量，", "再用内积或余弦相似度找出语义相近的片段。"),
-    (4, "全文检索基于倒排索引，适合精确匹配关键词，", "对专有名词和编号尤其有效。"),
-    (6, "混合检索把关键词结果和语义结果用 RRF 融合，", "兼顾精确匹配与语义相近。"),
-    (1, "分块不跨页，每个片段只落在一页上，", "便于在 PDF 中定位并高亮。"),
-    (8, "Embedding 模型把句子编码为固定维度的向量，", "维度越高表达能力越强，存储也越大。"),
-    (3, "大语言模型回答问题时，引用标记 [n] 对应", "检索到的第 n 个片段，用户可以点开核对出处。"),
-    (5, "本地索引保存在设备上，只有问题和被选中的片段", "会发送给云端模型。"),
-    (0, "导入 PDF 时先计算 SHA-256 去重，", "再提取文字、分块并写入词法索引。"),
-    (7, "模型切换在后台重新生成向量，期间检索继续使用旧模型，", "完成后原子切换。"),
-    (9, "滑动窗口保留最近几轮对话，", "超出上下文预算时丢弃最早的几轮。"),
-]
-
 EVIDENCE = {
     0: ("普通页 · 跨行片段", "ordinary-multiline.png"),
     1: ("顺时针旋转 90°", "rotated.png"),
@@ -40,7 +27,7 @@ OFFSET_CROP = (36, 48, 540, 300)
 SCALE = 2
 
 
-def generate_pdf(path, font_path):
+def generate_pdf(path, font_path, passages):
     pdf = Canvas(str(path), pagesize=(WIDTH, HEIGHT), invariant=1)
     pdf.setTitle("MineKnowledge Fake")
     with VariableFont(font_path, recalcTimestamp=False) as variable_font:
@@ -48,7 +35,7 @@ def generate_pdf(path, font_path):
         subset.populate(text="".join(
             ["MineKnowledge / Fake 0123456789 检索片段"]
             + [title for title, _ in EVIDENCE.values()]
-            + [line for _, *lines in PASSAGES for line in lines]
+            + [line for _, *lines in passages for line in lines]
         ))
         subset.subset(variable_font)
         with TemporaryDirectory() as temporary:
@@ -56,7 +43,7 @@ def generate_pdf(path, font_path):
             instantiateVariableFont(variable_font, {"wght": 400}).save(static_font)
             pdfmetrics.registerFont(TTFont("NotoSansSC", static_font))
 
-    for page, *lines in sorted(PASSAGES):
+    for page, *lines in sorted(passages):
         pdf.setPageRotation(90 if page == 1 else 0)
         pdf.setPageSize((576, 348) if page == 2 else (WIDTH, HEIGHT))
         pdf.setCropBox(OFFSET_CROP if page == 2 else None)
@@ -69,7 +56,7 @@ def generate_pdf(path, font_path):
         pdf.setFont("NotoSansSC", 12)
         pdf.setFillColorRGB(0.30, 0.33, 0.37)
         pdf.drawString(42, 207, "MineKnowledge / Fake")
-        pdf.drawRightString(WIDTH - 42, 207, f"{page + 1:02d} / {len(PASSAGES)}")
+        pdf.drawRightString(WIDTH - 42, 207, f"{page + 1:02d} / {len(passages)}")
         pdf.setFont("NotoSansSC", 24)
         title = EVIDENCE[page][0] if page in EVIDENCE else "检索片段"
         pdf.drawString(42, 169, title)
@@ -93,7 +80,7 @@ def measure_line(text_page, extracted, line):
     assert extracted.count(line) == 1, (line, extracted)
     start = extracted.index(line)
     boxes = [
-        text_page.get_charbox(index)
+        text_page.get_charbox(index, loose=True)
         for index in range(start, start + len(line))
         if not extracted[index].isspace()
     ]
@@ -189,14 +176,19 @@ def main():
     assert sha256(font_path.read_bytes()).hexdigest() == FONT_SHA256
     directory = Path(__file__).resolve().parent
     path = directory / "sample.pdf"
-    generate_pdf(path, font_path)
+    passages_path = directory / "passages.json"
+    passages = json.loads(passages_path.read_text(encoding="utf-8"))
+    lines = []
+    for entry in passages:
+        text = entry["text"]
+        line_break = entry["line_break"]
+        lines.append((entry["location"]["page"], text[:line_break], text[line_break:]))
+    generate_pdf(path, font_path, lines)
     with pdfium.PdfDocument(path) as document:
-        assert len(document) == len(PASSAGES)
-        passages = [
-            {"text": "".join(lines), "location": measure_passage(document[page], page, lines, directory)}
-            for page, *lines in PASSAGES
-        ]
-    (directory / "passages.json").write_text(
+        assert len(document) == len(passages)
+        for entry, (page, *page_lines) in zip(passages, lines, strict=True):
+            entry["location"] = measure_passage(document[page], page, page_lines, directory)
+    passages_path.write_text(
         json.dumps(passages, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
 

@@ -212,11 +212,16 @@ jobs:
           image='system-images;android-34;google_apis;x86_64'
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-35' 'build-tools;35.0.0' platform-tools emulator "$image"
           sudo chmod a+rw /dev/kvm
-          printf 'no\n' | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --force --name mk-core-rc --package "$image"
+          export ANDROID_USER_HOME="$RUNNER_TEMP/android-user"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'no\n' | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd \
+            --force --name mk-core-rc --package "$image" --path "$ANDROID_AVD_HOME/mk-core-rc.avd"
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx mk-core-rc
           "$ANDROID_HOME/emulator/emulator" -avd mk-core-rc -no-window -no-audio \
             -no-snapshot -no-boot-anim -gpu swiftshader -accel on > "$RUNNER_TEMP/emulator.log" 2>&1 &
           emulator_pid=$!
-          trap 'kill "$emulator_pid"' EXIT
+          trap 'if kill -0 "$emulator_pid" 2>/dev/null; then kill "$emulator_pid"; fi' EXIT
           timeout 240 bash -c '"$ANDROID_HOME/platform-tools/adb" wait-for-device; until [ "$("$ANDROID_HOME/platform-tools/adb" shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 2; done'
           android/verify-release.sh "$VERSION"
       - name: 模拟器启动日志

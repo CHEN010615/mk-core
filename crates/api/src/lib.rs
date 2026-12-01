@@ -8,6 +8,9 @@ uniffi::setup_scaffolding!();
 
 mod adapters;
 mod error;
+mod fake_errors;
+mod fixtures;
+mod persist;
 mod services;
 mod state;
 mod types;
@@ -45,14 +48,27 @@ pub async fn open_core(
     background_scheduler: Arc<dyn BackgroundScheduler>,
     source_resolver: Arc<dyn SourceResolver>,
 ) -> CoreResult<Arc<Core>> {
-    let (scenario, speed) = match config.fake {
-        Some(fake) => (fake.scenario, fake.speed),
-        None => ("default".into(), 1.0), // §14：没有 FakeOptions 时使用默认场景与速度。
+    let mut fake = match config.fake {
+        Some(fake) => fake,
+        None => FakeOptions {
+            scenario: "default".into(),
+            speed: 1.0,
+            persist: false,
+        },
     };
-    let validation::Speed(speed) = validation::Speed::try_from(speed)?;
+    let validation::Speed(speed) = validation::Speed::try_from(fake.speed)?;
+    fake.speed = speed;
     let dir = config.data_dir.clone();
     if dir.is_empty() {
         return Err(fail(ErrorCode::InvalidArgument, "data_dir 为空"));
+    }
+    let data_dir = PathBuf::from(&dir);
+    if fake.scenario == "errors"
+        && data_dir
+            .file_name()
+            .is_some_and(|name| name == "fake-storage-corrupted")
+    {
+        return Err(fail(ErrorCode::StorageCorrupted, "Fake 模拟快照损坏"));
     }
     if !open_dirs()
         .lock()
@@ -64,26 +80,33 @@ pub async fn open_core(
             "data_dir 已被另一个 Core 打开",
         ));
     }
-    let data_dir = PathBuf::from(&dir);
     let prepared = (|| -> std::io::Result<()> {
         std::fs::create_dir_all(data_dir.join("files"))?;
         std::fs::create_dir_all(data_dir.join("samples"))?;
-        std::fs::write(data_dir.join("samples/sample.pdf"), state::SAMPLE_PDF)?;
+        std::fs::write(data_dir.join("samples/sample.pdf"), fixtures::SAMPLE_PDF)?;
         std::fs::create_dir_all(&config.cache_dir)
     })();
     if let Err(e) = prepared {
         release_data_dir(&dir);
-        return Err(fail(ErrorCode::StorageFull, e.to_string()));
+        return Err(fail(
+            ErrorCode::StorageFull,
+            format!("准备数据目录失败：{:?}", e.kind()),
+        ));
     }
-    let sh = state::Shared::new(
+    let sh = match state::Shared::new(
         data_dir,
-        &scenario,
-        speed,
+        &fake,
         secret_store.clone(),
         background_scheduler,
         source_resolver,
-        dir,
-    );
+        dir.clone(),
+    ) {
+        Ok(sh) => sh,
+        Err(error) => {
+            release_data_dir(&dir);
+            return Err(error);
+        }
+    };
 
     // 清理孤立的密钥，并恢复“已设置 Key”的标记（§13.2 第 5 条）
     let sh2 = sh.clone();
@@ -96,18 +119,18 @@ pub async fn open_core(
                 .filter(|key| key.starts_with("mk.provider."))
             {
                 let id = &key["mk.provider.".len()..];
-                let known = sh2.with(|st| match st.providers.iter_mut().find(|p| p.id == id) {
+                let known = match sh2.lock().providers.iter_mut().find(|p| p.id == id) {
                     Some(provider) => {
                         provider.has_key = true;
                         true
                     }
                     None => false,
-                });
+                };
                 if !known {
                     store.delete(key).map_err(CoreError::from)?;
                 }
             }
-            Ok(())
+            sh2.checkpoint(&sh2.lock())
         })
         .await
         .expect("安全存储初始化线程不应 panic")?;

@@ -83,7 +83,7 @@ impl VectorLibraryService {
                 created_at: now,
                 updated_at: now,
             });
-            let (download_job, embed_job) = st.request_embed(&docs);
+            let (download_job, embed_job) = st.request_embed(&docs, self.sh.errors_scenario);
             st.dirty.insert(DataChange::Libraries);
             let l = st.libs.last().expect("刚加入的向量库必然存在");
             Ok::<_, CoreError>(MembershipChange {
@@ -112,7 +112,7 @@ impl VectorLibraryService {
                 }
             }
             st.libs[li].updated_at = now_ms();
-            let (download_job, embed_job) = st.request_embed(&docs);
+            let (download_job, embed_job) = st.request_embed(&docs, self.sh.errors_scenario);
             st.dirty.insert(DataChange::Libraries);
             Ok::<_, CoreError>(MembershipChange {
                 library: st.library_summary(&st.libs[li]),
@@ -225,7 +225,7 @@ impl VectorLibraryService {
                 })
                 .cloned()
                 .collect();
-            let (download_job, embed_job) = st.request_embed(&failed);
+            let (download_job, embed_job) = st.request_embed(&failed, self.sh.errors_scenario);
             Ok::<_, CoreError>(MembershipChange {
                 library: st.library_summary(&st.libs[li]),
                 download_job,

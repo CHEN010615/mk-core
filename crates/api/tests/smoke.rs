@@ -5,6 +5,9 @@ use std::time::Duration;
 
 use mkcore::*;
 
+mod support;
+use support::{open, Resolver, Sched, Secrets};
+
 struct MemFile {
     name: String,
     data: Mutex<Vec<u8>>,
@@ -28,82 +31,6 @@ impl FileSource for MemFile {
     fn close(&self) {
         *self.closed.lock().unwrap() += 1;
     }
-}
-
-struct Secrets(Mutex<Vec<(String, String)>>);
-impl SecretStore for Secrets {
-    fn get(&self, key: String) -> Result<Option<String>, AdapterError> {
-        Ok(self
-            .0
-            .lock()
-            .unwrap()
-            .iter()
-            .find(|(k, _)| *k == key)
-            .map(|(_, v)| v.clone()))
-    }
-    fn set(&self, key: String, value: String) -> Result<(), AdapterError> {
-        let mut m = self.0.lock().unwrap();
-        m.retain(|(k, _)| *k != key);
-        m.push((key, value));
-        Ok(())
-    }
-    fn delete(&self, key: String) -> Result<(), AdapterError> {
-        self.0.lock().unwrap().retain(|(k, _)| *k != key);
-        Ok(())
-    }
-    fn list_keys(&self) -> Result<Vec<String>, AdapterError> {
-        Ok(self
-            .0
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|(k, _)| k.clone())
-            .collect())
-    }
-}
-struct Sched;
-impl BackgroundScheduler for Sched {
-    fn request_run(&self, _: BackgroundWork) -> Result<(), AdapterError> {
-        Ok(())
-    }
-    fn cancel(&self, _: BackgroundWork) -> Result<(), AdapterError> {
-        Ok(())
-    }
-}
-struct Resolver;
-impl SourceResolver for Resolver {
-    fn resolve_file(&self, _: String) -> Result<Arc<dyn FileSource>, AdapterError> {
-        Err(AdapterError::NotFound)
-    }
-    fn resolve_folder(&self, _: String) -> Result<Arc<dyn FolderSource>, AdapterError> {
-        Err(AdapterError::NotFound)
-    }
-    fn release(&self, _: String) {}
-}
-
-async fn open(dir: &str, scenario: &str) -> Arc<Core> {
-    let _ = std::fs::remove_dir_all(dir);
-    open_core(
-        CoreConfig {
-            data_dir: format!("{dir}/data"),
-            cache_dir: format!("{dir}/cache"),
-            device: DeviceProfile {
-                max_threads: 4,
-                memory_budget_mb: 512,
-                embed_batch_size: 16,
-            },
-            fake: Some(FakeOptions {
-                scenario: scenario.into(),
-                speed: 50.0,
-                persist: false,
-            }),
-        },
-        Arc::new(Secrets(Mutex::new(vec![]))),
-        Arc::new(Sched),
-        Arc::new(Resolver),
-    )
-    .await
-    .expect("open_core")
 }
 
 fn page(limit: i32) -> PageRequest {
@@ -1004,11 +931,30 @@ async fn cancelled_import_does_not_fabricate_an_empty_report() {
         .await
         .unwrap();
     reading.recv_timeout(Duration::from_secs(2)).unwrap();
+    let stream = core.jobs().watch_job(job.clone());
     core.jobs().cancel_job(job.clone()).await.unwrap();
+    let premature = tokio::time::timeout(Duration::from_millis(20), async {
+        while let Some(event) = stream.next().await {
+            if matches!(
+                event,
+                JobEvent::StateChanged {
+                    state: JobState::Cancelled
+                }
+            ) {
+                return true;
+            }
+        }
+        false
+    })
+    .await;
     let pending = core.jobs().job_result(job.clone()).await;
     *gate.0.lock().unwrap() = true;
     gate.1.notify_one();
     assert_error(pending, ErrorCode::JobNotFinished);
+    assert!(
+        premature.is_err(),
+        "terminal event before import report: {premature:?}"
+    );
     tokio::time::timeout(Duration::from_secs(2), async {
         loop {
             match core.jobs().job_result(job.clone()).await {
@@ -1073,4 +1019,39 @@ async fn retry_counts_only_the_turns_kept_in_history() {
     while let Some(event) = stream.next().await {
         assert!(!matches!(event, AnswerEvent::HistoryTrimmed { .. }));
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn entering_background_waits_for_the_current_import_file() {
+    let core = open("/tmp/mk-a3-import-background", "empty").await;
+    let jobs = core.jobs();
+    jobs.enter_foreground().await.unwrap();
+    let (entered, reading) = std::sync::mpsc::sync_channel(1);
+    let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    let file = Arc::new(BlockedFile {
+        entered,
+        gate: gate.clone(),
+        data: Mutex::new(b"%PDF-1.4 blocked".to_vec()),
+    });
+    let job = core
+        .documents()
+        .import_files(vec![file], "group-default".into())
+        .await
+        .unwrap();
+    reading.recv_timeout(Duration::from_secs(2)).unwrap();
+    let mut pause = Box::pin(jobs.enter_background());
+    let premature = tokio::time::timeout(Duration::from_millis(20), &mut pause).await;
+    *gate.0.lock().unwrap() = true;
+    gate.1.notify_one();
+    assert!(
+        premature.is_err(),
+        "background returned before the copy finished"
+    );
+    tokio::time::timeout(Duration::from_secs(2), pause)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(jobs.get_job(job.clone()).await.unwrap().progress.done, 1);
+    jobs.enter_foreground().await.unwrap();
+    assert!(wait_job(&core, &job).await.state == JobState::Completed);
 }

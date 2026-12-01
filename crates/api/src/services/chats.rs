@@ -9,17 +9,18 @@ struct Seg {
 }
 
 fn compose_answer(question: &str, hits: &[Hit]) -> Vec<Seg> {
+    let answers = crate::fixtures::answers();
     if hits.is_empty() {
         return vec![Seg {
-            text: "资料中没有找到与这个问题相关的内容。".into(),
+            text: answers.no_hits.clone(),
             cite: None,
         }];
     }
     let mut segs = vec![Seg {
-        text: format!("关于「{}」，资料中提到：", question.trim()),
+        text: answers.intro.replace("{question}", question.trim()),
         cite: None,
     }];
-    for (i, h) in hits.iter().take(3).enumerate() {
+    for (i, h) in hits.iter().take(answers.citation_limit).enumerate() {
         let sentence: String = h
             .snippet
             .split('。')
@@ -35,12 +36,12 @@ fn compose_answer(question: &str, hits: &[Hit]) -> Vec<Seg> {
             cite: Some(i as i32 + 1),
         });
         segs.push(Seg {
-            text: "。".into(),
+            text: answers.sentence_end.clone(),
             cite: None,
         });
     }
     segs.push(Seg {
-        text: "以上内容来自你选择的向量库。".into(),
+        text: answers.outro.clone(),
         cite: None,
     });
     segs
@@ -59,22 +60,45 @@ fn emit(sh: &Arc<Shared>, chat_id: &str, ev: AnswerEvent, text: Option<&str>) {
     active.subs.retain(|s| s.send(ev.clone()).is_ok());
 }
 
+fn save_turn(st: &mut State, chat_id: &str, turn: &Turn) {
+    if let Some(chat) = st.chats.iter_mut().find(|chat| chat.id == chat_id) {
+        let saved = chat
+            .turns
+            .iter_mut()
+            .find(|saved| saved.id == turn.id)
+            .expect("正在生成的轮次在对话存在时不会删除");
+        *saved = turn.clone();
+        if !matches!(turn.status, TurnStatus::InProgress) {
+            chat.updated_at = now_ms();
+        }
+    }
+}
+
+fn finish_turn(st: &mut State, chat_id: &str, turn: &Turn) -> ActiveTurn {
+    save_turn(st, chat_id, turn);
+    st.active
+        .remove(chat_id)
+        .expect("生成线程拥有该活动轮次，直到完成时移除")
+}
+
 async fn run_turn(
-    sh: Arc<Shared>,
+    shared: std::sync::Weak<Shared>,
     chat_id: String,
-    turn: Turn,
+    mut turn: Turn,
     hits: Vec<Hit>,
     coverage: SearchCoverage,
     dropped: i32,
     ctl: Arc<ActiveCtl>,
 ) {
-    let turn_id = turn.id.clone();
+    let Some(sh) = shared.upgrade() else {
+        return;
+    };
     let question = turn.question.clone();
     emit(
         &sh,
         &chat_id,
         AnswerEvent::Started {
-            turn_id: turn_id.clone(),
+            turn_id: turn.id.clone(),
             question: question.clone(),
         },
         None,
@@ -98,12 +122,17 @@ async fn run_turn(
             None,
         );
     }
-    let mut answer = String::new();
-    let mut citations: Vec<Citation> = vec![];
+    let failure = if sh.errors_scenario {
+        crate::fake_errors::answer(&question)
+    } else {
+        None
+    };
+    let tick = sh.tick();
+    drop(sh);
     let mut status = TurnStatus::Complete;
     'outer: for seg in compose_answer(&question, &hits) {
         let pieces: Vec<String> = if seg.cite.is_some() {
-            vec![seg.text.clone()]
+            vec![seg.text]
         } else {
             seg.text
                 .chars()
@@ -113,7 +142,7 @@ async fn run_turn(
                 .collect()
         };
         for piece in pieces {
-            tokio::time::sleep(sh.tick()).await;
+            tokio::time::sleep(tick).await;
             if ctl.interrupt.load(Ordering::SeqCst) {
                 status = TurnStatus::Failed {
                     error: ErrorInfo::new(ErrorCode::NetworkInterrupted, "后台时间用完"),
@@ -124,18 +153,41 @@ async fn run_turn(
                 status = TurnStatus::Stopped;
                 break 'outer;
             }
-            answer.push_str(&piece);
-            {
-                // 边生成边保存（§7.2）
-                let mut st = sh.lock();
-                if let Some(c) = st.chats.iter_mut().find(|c| c.id == chat_id) {
-                    let t = c
-                        .turns
-                        .iter_mut()
-                        .find(|t| t.id == turn_id)
-                        .expect("正在生成的轮次在对话存在时不会删除");
-                    t.answer = answer.clone();
+            if let Some(error) = &failure {
+                let retain_partial = matches!(
+                    error.code,
+                    ErrorCode::RateLimited | ErrorCode::NetworkInterrupted
+                );
+                if !retain_partial || !turn.answer.is_empty() {
+                    status = TurnStatus::Failed {
+                        error: error.clone(),
+                    };
+                    break 'outer;
                 }
+            }
+            let Some(sh) = shared.upgrade() else {
+                return;
+            };
+            let prior_len = turn.answer.len();
+            turn.answer.push_str(&piece);
+            let citation = seg.cite.map(|index| Citation {
+                index,
+                source: Some(hits[index as usize - 1].clone()),
+            });
+            if let Some(citation) = &citation {
+                turn.citations.push(citation.clone());
+            }
+            // The checkpoint must contain each delta before it reaches observers (§7.2).
+            if let Err(CoreError::Failure { info }) = sh.with(|st| {
+                save_turn(st, &chat_id, &turn);
+                Ok(())
+            }) {
+                turn.answer.truncate(prior_len);
+                if citation.is_some() {
+                    turn.citations.pop();
+                }
+                status = TurnStatus::Failed { error: info };
+                break 'outer;
             }
             emit(
                 &sh,
@@ -145,48 +197,34 @@ async fn run_turn(
                 },
                 Some(&piece),
             );
-        }
-        if let Some(n) = seg.cite {
-            let c = Citation {
-                index: n,
-                source: Some(hits[n as usize - 1].clone()),
-            };
-            citations.push(c.clone());
-            emit(
-                &sh,
-                &chat_id,
-                AnswerEvent::CitationAdded { citation: c },
-                None,
-            );
+            if let Some(citation) = citation {
+                emit(&sh, &chat_id, AnswerEvent::CitationAdded { citation }, None);
+            }
         }
     }
-    let turn = Turn {
-        citation_spans: citation_spans(&answer),
-        answer,
-        citations,
-        status,
-        ..turn
+    let Some(sh) = shared.upgrade() else {
+        return;
     };
-    sh.with(|st| {
-        if let Some(c) = st.chats.iter_mut().find(|c| c.id == chat_id) {
-            let t = c
-                .turns
-                .iter_mut()
-                .find(|t| t.id == turn_id)
-                .expect("正在生成的轮次在对话存在时不会删除");
-            *t = turn.clone();
-            c.updated_at = now_ms();
-        }
-        let active = st
-            .active
-            .remove(&chat_id)
-            .expect("生成线程拥有该活动轮次，直到完成时移除");
-        for subscriber in active.subs {
-            // §1.4：观察者可以先释放流，回答仍须保存并完成。
-            let _ = subscriber.send(AnswerEvent::Finished { turn: turn.clone() });
-        }
+    turn.citation_spans = citation_spans(&turn.answer);
+    turn.status = status;
+    let published = sh.with(|st| {
         st.dirty.insert(DataChange::History);
+        Ok(finish_turn(st, &chat_id, &turn))
     });
+    let active = match published {
+        Ok(active) => active,
+        Err(CoreError::Failure { info }) => {
+            // A failed write still ends the live stream and exposes the error to the caller.
+            turn.status = TurnStatus::Failed { error: info };
+            let active = finish_turn(&mut sh.lock(), &chat_id, &turn);
+            sh.notify(DataChange::History);
+            active
+        }
+    };
+    for subscriber in active.subs {
+        // §1.4：观察者可以先释放流，回答仍须保存并完成。
+        let _ = subscriber.send(AnswerEvent::Finished { turn: turn.clone() });
+    }
 }
 
 impl ChatService {
@@ -272,7 +310,7 @@ impl ChatService {
             Ok((turn, hits, coverage, dropped))
         })?;
         runtime().spawn(run_turn(
-            self.sh.clone(),
+            Arc::downgrade(&self.sh),
             chat_id.to_string(),
             turn,
             hits,
@@ -281,6 +319,7 @@ impl ChatService {
             ctl.clone(),
         ));
         Ok(Arc::new(AnswerStream {
+            _sh: self.sh.clone(),
             rx: AsyncMutex::new(rx),
             ctl,
         }))
@@ -380,6 +419,7 @@ impl ChatService {
         .expect("新建回答流的接收端仍然存活");
         a.subs.push(tx);
         Ok(Some(Arc::new(AnswerStream {
+            _sh: self.sh.clone(),
             rx: AsyncMutex::new(rx),
             ctl: a.ctl.clone(),
         })))

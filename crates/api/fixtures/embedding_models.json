@@ -1,0 +1,18 @@
+[
+  {
+    "id": "qwen3-embedding-0.6b",
+    "name": "Qwen3-Embedding-0.6B",
+    "dimensions": 1024,
+    "download_size": 639000000,
+    "languages": ["zh", "en"],
+    "is_default": true
+  },
+  {
+    "id": "multilingual-e5-small",
+    "name": "multilingual-e5-small",
+    "dimensions": 384,
+    "download_size": 118000000,
+    "languages": ["zh", "en"],
+    "is_default": false
+  }
+]

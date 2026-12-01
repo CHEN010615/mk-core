@@ -1,0 +1,41 @@
+{
+  "default_chat_model": {
+    "provider_id": "provider-openai",
+    "model_id": "gpt-4o"
+  },
+  "seeded_groups": ["论文", "笔记"],
+  "seeded_libraries": [
+    {
+      "name": "论文库",
+      "document_start": 0,
+      "document_end": 8,
+      "created_age_ms": 259200000,
+      "updated_age_ms": 86400000
+    },
+    {
+      "name": "笔记库",
+      "document_start": 8,
+      "document_end": 16,
+      "created_age_ms": 3600000,
+      "updated_age_ms": 60000
+    }
+  ],
+  "default": {
+    "document_count": 20,
+    "number_document_names": false,
+    "embedded_document_count": 12,
+    "queued_document_count": 4,
+    "extra_library_count": 0,
+    "history_count": 5,
+    "chat_every": 2
+  },
+  "large": {
+    "document_count": 2000,
+    "number_document_names": true,
+    "embedded_document_count": 2000,
+    "queued_document_count": 0,
+    "extra_library_count": 18,
+    "history_count": 500,
+    "chat_every": 3
+  }
+}

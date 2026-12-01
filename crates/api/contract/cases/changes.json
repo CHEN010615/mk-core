@@ -1,0 +1,24 @@
+[
+  {
+    "id": "change-coalescing-and-cancel",
+    "scenario": "empty",
+    "speed": 32,
+    "fake_only": false,
+    "steps": [
+      {"call": "core.open", "expect": null},
+      {"call": "core.watch_changes", "expect": {"$nonempty": true}, "save": {"changes": ""}},
+      {"call": "groups.create_group", "args": ["契约新增"], "expect": {"name": "契约新增"}, "save": {"group": "/id"}},
+      {"call": "groups.rename_group", "args": [{"$var": "group"}, "契约改名"], "expect": {"name": "契约改名"}},
+      {"call": "stream.next", "args": [{"$var": "changes"}], "expect": "Groups"},
+      {"call": "providers.set_api_key", "args": [{"$fixture": "providers.json#/0/id"}, "contract-coalescing-key"], "expect": null},
+      {"call": "stream.next", "args": [{"$var": "changes"}], "expect": "Providers"},
+      {"call": "groups.rename_group", "args": [{"$var": "group"}, "契约再次改名"], "expect": {"name": "契约再次改名"}},
+      {"call": "stream.next", "args": [{"$var": "changes"}], "expect": "Groups"},
+      {"call": "groups.delete_group", "args": [{"$var": "group"}], "expect": null},
+      {"call": "stream.take_until", "args": [{"$var": "changes"}, "Groups"], "expect": "Groups"},
+      {"call": "stream.cancel", "args": [{"$var": "changes"}], "expect": null},
+      {"call": "stream.next", "args": [{"$var": "changes"}], "expect": null},
+      {"call": "stream.next", "args": [{"$var": "changes"}], "expect": null}
+    ]
+  }
+]

@@ -1,0 +1,11 @@
+# 按目录划分归属（AGENTS.md「目录与归属」）。多个智能体各有账号后，把对应 crate 改成各自的账号。
+*                          @CHEN010615
+/crates/ports/             @CHEN010615
+/crates/api/               @CHEN010615
+/crates/pdf/               @CHEN010615
+/crates/embed/             @CHEN010615
+/crates/index/             @CHEN010615
+/crates/llm/               @CHEN010615
+/crates/domain/            @CHEN010615
+/scripts/                  @CHEN010615
+/.github/                  @CHEN010615

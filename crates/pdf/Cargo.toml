@@ -1,0 +1,6 @@
+[package]
+name = "mk-pdf"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]

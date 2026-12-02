@@ -1,6 +1,7 @@
 CREATE TABLE documents (
     doc_key INTEGER PRIMARY KEY,
-    doc_id TEXT NOT NULL UNIQUE
+    doc_id TEXT NOT NULL UNIQUE,
+    lexical_metadata BLOB NOT NULL DEFAULT x''
 ) STRICT;
 
 CREATE TABLE chunks (
@@ -15,6 +16,7 @@ CREATE TABLE chunks (
     line_rects BLOB NOT NULL,
     cjk_text TEXT NOT NULL,
     exact_len INTEGER NOT NULL,
+    trigram_len INTEGER NOT NULL DEFAULT 0,
     UNIQUE (doc_key, ordinal)
 ) STRICT;
 
@@ -27,30 +29,55 @@ CREATE VIRTUAL TABLE cjk_fts USING fts5(
 CREATE TABLE lexical_stats (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     chunk_count INTEGER NOT NULL,
-    exact_len INTEGER NOT NULL
+    exact_len INTEGER NOT NULL,
+    trigram_len INTEGER NOT NULL
 ) STRICT;
-INSERT INTO lexical_stats VALUES (1, 0, 0);
+INSERT INTO lexical_stats VALUES (1, 0, 0, 0);
 
 CREATE TRIGGER index_chunk AFTER INSERT ON chunks BEGIN
     INSERT INTO cjk_fts(rowid, cjk_text) VALUES (new.rowid, new.cjk_text);
     UPDATE lexical_stats
-        SET chunk_count = chunk_count + 1, exact_len = exact_len + new.exact_len;
+        SET chunk_count = chunk_count + 1, exact_len = exact_len + new.exact_len,
+            trigram_len = trigram_len + new.trigram_len;
 END;
 
 CREATE TRIGGER unindex_chunk AFTER DELETE ON chunks BEGIN
     INSERT INTO cjk_fts(cjk_fts, rowid, cjk_text) VALUES ('delete', old.rowid, old.cjk_text);
     UPDATE lexical_stats
-        SET chunk_count = chunk_count - 1, exact_len = exact_len - old.exact_len;
+        SET chunk_count = chunk_count - 1, exact_len = exact_len - old.exact_len,
+            trigram_len = trigram_len - old.trigram_len;
 END;
 
-CREATE TABLE exact_postings (
+-- Batch postings by document: one SQL row per term and document, not per hit.
+CREATE TABLE lexical_postings (
     kind INTEGER NOT NULL,
     term TEXT NOT NULL,
-    chunk_rowid INTEGER NOT NULL REFERENCES chunks ON DELETE CASCADE,
-    frequency INTEGER NOT NULL,
-    PRIMARY KEY (kind, term, chunk_rowid)
+    doc_key INTEGER NOT NULL REFERENCES documents ON DELETE CASCADE,
+    postings BLOB NOT NULL,
+    posting_count INTEGER NOT NULL CHECK (posting_count > 0),
+    PRIMARY KEY (kind, term, doc_key)
 ) STRICT, WITHOUT ROWID;
-CREATE INDEX exact_postings_by_chunk ON exact_postings(chunk_rowid);
+CREATE INDEX lexical_postings_by_doc ON lexical_postings(doc_key);
+
+CREATE TABLE lexical_term_stats (
+    kind INTEGER NOT NULL,
+    term TEXT NOT NULL,
+    chunk_count INTEGER NOT NULL CHECK (chunk_count >= 0),
+    PRIMARY KEY (kind, term)
+) STRICT, WITHOUT ROWID;
+
+CREATE TRIGGER count_postings AFTER INSERT ON lexical_postings BEGIN
+    INSERT INTO lexical_term_stats VALUES (new.kind, new.term, new.posting_count)
+    ON CONFLICT (kind, term) DO UPDATE
+        SET chunk_count = chunk_count + excluded.chunk_count;
+END;
+
+CREATE TRIGGER uncount_postings AFTER DELETE ON lexical_postings BEGIN
+    UPDATE lexical_term_stats SET chunk_count = chunk_count - old.posting_count
+    WHERE kind = old.kind AND term = old.term;
+    DELETE FROM lexical_term_stats
+    WHERE kind = old.kind AND term = old.term AND chunk_count = 0;
+END;
 
 CREATE TABLE profiles (
     profile_key INTEGER PRIMARY KEY,

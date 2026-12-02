@@ -1,0 +1,36 @@
+name: domain
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  domain:
+    runs-on: [self-hosted, linux, x64]
+    steps:
+      - uses: actions/checkout@v5
+      - name: 安装锁定的 Rust 工具链
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: 检查 domain
+        run: |
+          cargo clippy --locked -p mk-domain --all-targets -- -D warnings
+          cargo test --locked -p mk-domain
+  android:
+    runs-on: [self-hosted, linux, x64]
+    env:
+      NDK_VERSION: '28.2.13676358'
+      CARGO_NDK_VERSION: '4.1.2'
+    steps:
+      - uses: actions/checkout@v5
+      - name: 安装锁定的 Rust 和 Android 工具链
+        run: |
+          rustup target add aarch64-linux-android x86_64-linux-android
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION"
+          cargo install --locked cargo-ndk --version "$CARGO_NDK_VERSION"
+      - name: 交叉编译 Android ABI
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
+          cargo ndk --platform 34 -t arm64-v8a -t x86_64 build --locked -p mk-domain

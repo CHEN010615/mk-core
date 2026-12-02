@@ -10,7 +10,7 @@ use mk_ports::{CancelToken, Downloader, PortError, Result};
 use reqwest::{header, redirect::Policy, Client, ClientBuilder, Response, StatusCode, Url};
 use tokio::runtime::Runtime;
 
-use crate::{check_cancel, client_builder, transfer, OutboundPolicy, Phase};
+use crate::{check_cancel, client_builder, transfer, OutboundPolicy, Phase, TLS_READINESS};
 
 /// Resumable HTTP downloads using the composition root's network runtime.
 pub struct HttpDownloader {
@@ -58,6 +58,7 @@ impl Downloader for HttpDownloader {
         if !OutboundPolicy::ModelDownload.decide(&url) {
             return Err(PortError::ModelDownloadFailed);
         }
+        TLS_READINESS.check(&url)?;
         let offset = match fs::metadata(dest) {
             Ok(metadata) => metadata.len(),
             Err(error) if error.kind() == io::ErrorKind::NotFound => 0,

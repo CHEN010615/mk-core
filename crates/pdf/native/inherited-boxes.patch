@@ -1,0 +1,36 @@
+diff --git a/core/fpdfapi/page/cpdf_page.h b/core/fpdfapi/page/cpdf_page.h
+--- a/core/fpdfapi/page/cpdf_page.h
++++ b/core/fpdfapi/page/cpdf_page.h
+@@ -101,12 +101,14 @@
+   void ClearView();
+   void UpdateDimensions();
+ 
++  // MediaBox and CropBox are inheritable page-tree attributes.
++  RetainPtr<const CPDF_Object> GetPageAttr(ByteStringView name) const;
++
+  private:
+   CPDF_Page(CPDF_Document* document, RetainPtr<CPDF_Dictionary> pPageDict);
+   ~CPDF_Page() override;
+ 
+   RetainPtr<CPDF_Object> GetMutablePageAttr(ByteStringView name);
+-  RetainPtr<const CPDF_Object> GetPageAttr(ByteStringView name) const;
+   CFX_FloatRect GetBox(ByteStringView name) const;
+   CFX_Matrix GetDisplayMatrixForFloatRect(const CFX_FloatRect& rect,
+                                           int rotation) const;
+diff --git a/fpdfsdk/fpdf_transformpage.cpp b/fpdfsdk/fpdf_transformpage.cpp
+--- a/fpdfsdk/fpdf_transformpage.cpp
++++ b/fpdfsdk/fpdf_transformpage.cpp
+@@ -53,7 +53,11 @@
+     return false;
+   }
+ 
+-  RetainPtr<const CPDF_Array> pArray = page->GetDict()->GetArrayFor(key);
+-  if (!pArray) {
++  const bool inheritable = key == pdfium::page_object::kMediaBox ||
++                           key == pdfium::page_object::kCropBox;
++  RetainPtr<const CPDF_Array> pArray =
++      inheritable ? ToArray(page->GetPageAttr(key))
++                  : page->GetDict()->GetArrayFor(key);
++  if (!pArray || (inheritable && pArray->size() != 4)) {
+     return false;
+   }

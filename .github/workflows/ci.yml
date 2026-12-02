@@ -22,10 +22,11 @@ jobs:
           rustfmt --edition 2021 --check crates/api/src/services/*.rs
       - name: lint
         if: ${{ !cancelled() }}
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        # pdf 和 embed 需要原生工具链（pdfium、llama.cpp），由 pdf.yml 和 embed.yml 检查
+        run: cargo clippy --workspace --exclude mk-pdf --exclude mk-embed --all-targets -- -D warnings
       - name: 测试
         if: ${{ !cancelled() }}
-        run: cargo test --workspace
+        run: cargo test --workspace --exclude mk-pdf --exclude mk-embed
       - name: 依赖图检查
         if: ${{ !cancelled() }}
         run: python3 scripts/check-deps.py

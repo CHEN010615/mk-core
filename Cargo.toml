@@ -15,6 +15,10 @@ members = [
 version = "0.1.0"
 edition = "2021"
 
+[workspace.dependencies]
+# index 和 domain 必须用同一个 SQLite 版本（B3e 说明 §2 第 4 条）。
+rusqlite = { version = "=0.43.0", features = ["bundled"] }
+
 [profile.release]
 opt-level = "s"
 lto = true

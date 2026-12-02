@@ -1,0 +1,38 @@
+# mk-embed
+
+Implements the embedding ports with llama.cpp b12925. Cargo builds static archives with CMake and Ninja and generates private FFI from the same headers with bindgen 0.73.2. Install CMake, Ninja, libclang, curl and tar before building. The build verifies the SHA-256 of the pinned public archive before extraction. An offline build can provide that same archive via the absolute path `MK_EMBED_LLAMA_ARCHIVE`.
+
+```sh
+cargo test --locked -p mk-embed
+cargo clippy --locked -p mk-embed --all-targets -- -D warnings
+```
+
+The tests use the fixed MiniLM and TinyStories fixtures. They download the files on a cold cache and verify both checksums before loading. Set `MK_EMBED_MODELS_DIR` to an absolute path to reuse the files `minilm-q8.gguf` and `stories260k.gguf`.
+
+On iOS, build both targets with Xcode, libclang and the `metal` feature. Metal builds use the system `patch` command to apply the checked-in host transfer fix after verifying the upstream archive. The fix stages single-tensor transfers through Metal-owned buffers because inference can pass sub-page host regions to Metal. The final consumer must link libc++, Foundation, Metal and MetalKit. The shader source is in the static archive.
+
+```sh
+export IPHONEOS_DEPLOYMENT_TARGET=27.0
+export LIBCLANG_PATH="$(dirname "$(xcrun --find clang)")/../lib"
+cargo build --locked -p mk-embed --release --target aarch64-apple-ios --features metal
+cargo build --locked -p mk-embed --release --target aarch64-apple-ios-sim --features metal
+```
+
+For Android, set `ANDROID_NDK_HOME` to the NDK r28c directory and use cargo-ndk 4.1.2 with API 34 and default CPU features.
+
+```sh
+cargo ndk --platform 34 -t arm64-v8a -t x86_64 build --locked -p mk-embed --release
+```
+
+## Catalog candidate verification
+
+The manual workflow uses Python 3.12, PyTorch 2.9.1 and Transformers 4.57.6. It writes the reference JSON to a temporary directory and checks both document and query outputs at cosine ≥ 0.999. The E5 candidate is a public conversion. B5 supplies the project catalog file.
+
+```sh
+scratch="$(mktemp -d)"
+python crates/embed/examples/generate_reference.py qwen "$scratch/reference.json"
+cargo run --locked --release -p mk-embed --example reference -- \
+  qwen "$scratch/qwen.gguf" "$scratch/reference.json"
+```
+
+Use `e5` in both commands to check the E5 candidate. The Rust example also accepts the model and GGUF path alone to check only the input-length boundary. A digest-verified existing GGUF can be used in either mode.

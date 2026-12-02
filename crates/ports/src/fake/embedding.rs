@@ -2,7 +2,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crate::{
-    CancelToken, Embedder, EmbedderFactory, EmbeddingProfile, ModelDescriptor, Result, Vector,
+    CancelToken, Embedder, EmbedderFactory, EmbeddingProfile, ModelDescriptor, PortError, Result,
+    Vector,
 };
 
 use super::check;
@@ -14,7 +15,10 @@ impl FakeEmbedder {
         Self(profile)
     }
 
-    fn embed(&self, text: &str, prefix: &str) -> Vector {
+    fn embed(&self, text: &str, prefix: &str) -> Result<Vector> {
+        if self.count_tokens(text) > self.0.max_tokens as usize {
+            return Err(PortError::InvalidArgument);
+        }
         // Fixed arithmetic keeps fixtures reproducible across host toolchains.
         let mut state = 14_695_981_039_346_656_037_u64;
         for byte in self
@@ -38,7 +42,7 @@ impl FakeEmbedder {
         for value in &mut values {
             *value /= norm;
         }
-        Vector(values)
+        Ok(Vector(values))
     }
 }
 
@@ -53,16 +57,17 @@ impl Embedder for FakeEmbedder {
             .iter()
             .map(|text| {
                 check(cancel)?;
-                Ok(self.embed(text, &self.0.document_prefix))
+                self.embed(text, &self.0.document_prefix)
             })
             .collect()
     }
 
     fn embed_query(&self, text: &str, cancel: &CancelToken) -> Result<Vector> {
         check(cancel)?;
-        Ok(self.embed(text, &self.0.query_prefix))
+        self.embed(text, &self.0.query_prefix)
     }
 
+    // The Fake treats each body Unicode scalar as one token.
     fn count_tokens(&self, text: &str) -> usize {
         text.chars().count()
     }

@@ -23,6 +23,7 @@ pub enum EmbeddingFailure {
 /// | PdfEncrypted | PdfEncrypted |
 /// | PdfCorrupted | PdfCorrupted |
 /// | ModelNotDownloaded | ModelNotDownloaded |
+/// | ModelDownloadFailed | ModelDownloadFailed |
 /// | ModelChecksumMismatch | ModelChecksumMismatch |
 /// | EmbeddingFailed | EmbeddingFailed |
 /// | OutOfMemory | OutOfMemory |
@@ -42,7 +43,7 @@ pub enum EmbeddingFailure {
 pub enum PortError {
     #[error("cancelled")]
     Cancelled,
-    #[error("source I/O failed: {0}")]
+    #[error("I/O failed: {0}")]
     Io(io::ErrorKind),
     #[error("invalid argument")]
     InvalidArgument,
@@ -56,6 +57,8 @@ pub enum PortError {
     PdfCorrupted,
     #[error("model not downloaded")]
     ModelNotDownloaded,
+    #[error("model download failed")]
+    ModelDownloadFailed,
     #[error("model checksum mismatch")]
     ModelChecksumMismatch,
     #[error("embedding failed during {0}")]

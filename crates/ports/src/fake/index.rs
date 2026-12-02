@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::sync::{Mutex, MutexGuard};
 
 use crate::{
@@ -8,12 +9,21 @@ use crate::{
 
 use super::check;
 
+mod lexical;
+
+use lexical::LexicalText;
+
+struct IndexedChunk {
+    chunk: Chunk,
+    lexical: LexicalText,
+}
+
 struct IndexedDocument {
-    chunks: Vec<Chunk>,
+    chunks: Vec<IndexedChunk>,
     vectors: BTreeMap<EmbeddingProfile, Vec<Vector>>,
 }
 
-/// In-memory exact search with one lexical index and separate vectors per profile.
+/// In-memory lexical search and exact vector search over separate profiles.
 #[derive(Default)]
 pub struct FakeIndexStore {
     documents: Mutex<BTreeMap<DocId, IndexedDocument>>,
@@ -30,7 +40,7 @@ impl FakeIndexStore {
         k: usize,
         kind: HitKind,
         cancel: &CancelToken,
-        score: impl Fn(&IndexedDocument, usize, &Chunk) -> Option<f32>,
+        score: impl Fn(&IndexedDocument, usize, &IndexedChunk) -> Option<(f32, Vec<Range<usize>>)>,
     ) -> Result<Vec<IndexHit>> {
         let documents = self.lock();
         let mut hits = Vec::new();
@@ -39,11 +49,12 @@ impl FakeIndexStore {
             if let Some(document) = documents.get(doc) {
                 for (index, chunk) in document.chunks.iter().enumerate() {
                     check(cancel)?;
-                    if let Some(score) = score(document, index, chunk) {
+                    if let Some((score, matches)) = score(document, index, chunk) {
                         hits.push(IndexHit {
-                            chunk: chunk.clone(),
+                            chunk: chunk.chunk.clone(),
                             score,
                             kind,
+                            matches,
                         });
                     }
                 }
@@ -58,18 +69,36 @@ impl FakeIndexStore {
 
 impl IndexStore for FakeIndexStore {
     fn put_chunks(&self, doc: &DocId, chunks: &[Chunk]) -> Result<()> {
-        if chunks.iter().any(|chunk| &chunk.doc_id != doc) {
+        if chunks.is_empty() || chunks.iter().any(|chunk| &chunk.doc_id != doc) {
             return Err(PortError::InvalidArgument);
         }
+        let indexed_chunks = chunks
+            .iter()
+            .cloned()
+            .map(|chunk| IndexedChunk {
+                lexical: LexicalText::new(&chunk.text),
+                chunk,
+            })
+            .collect();
         // Replacing chunks invalidates vectors that used their old contents or order.
         self.lock().insert(
             doc.clone(),
             IndexedDocument {
-                chunks: chunks.to_vec(),
+                chunks: indexed_chunks,
                 vectors: BTreeMap::new(),
             },
         );
         Ok(())
+    }
+
+    fn document_chunks(&self, doc: &DocId) -> Result<Vec<Chunk>> {
+        let documents = self.lock();
+        let document = documents.get(doc).ok_or(PortError::InvalidArgument)?;
+        Ok(document
+            .chunks
+            .iter()
+            .map(|entry| entry.chunk.clone())
+            .collect())
     }
 
     fn put_vectors(
@@ -125,7 +154,8 @@ impl IndexStore for FakeIndexStore {
         }
         self.search(docs, k, HitKind::Vector, cancel, |document, index, _| {
             let stored = &document.vectors.get(profile)?[index];
-            Some(stored.0.iter().zip(&v.0).map(|(a, b)| a * b).sum())
+            let score = stored.0.iter().zip(&v.0).map(|(a, b)| a * b).sum();
+            Some((score, Vec::new()))
         })
     }
 
@@ -136,12 +166,13 @@ impl IndexStore for FakeIndexStore {
         docs: &DocSet,
         cancel: &CancelToken,
     ) -> Result<Vec<IndexHit>> {
+        let terms = LexicalText::query(q);
+        if terms.is_empty() {
+            check(cancel)?;
+            return Ok(Vec::new());
+        }
         self.search(docs, k, HitKind::Lexical, cancel, |_, _, chunk| {
-            if q.is_empty() {
-                return None;
-            }
-            let occurrences = chunk.text.matches(q).count();
-            (occurrences > 0).then_some(occurrences as f32)
+            chunk.lexical.score(&terms)
         })
     }
 
@@ -153,6 +184,7 @@ impl IndexStore for FakeIndexStore {
                 documents
                     .values()
                     .flat_map(|document| &document.chunks)
+                    .map(|entry| &entry.chunk)
                     .find(|chunk| &chunk.id == id)
                     .cloned()
             })

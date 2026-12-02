@@ -26,10 +26,17 @@ fn check_vector(vector: &Vector, dimensions: usize) -> SuiteResult {
 
 /// Configure the backend fixture so the 64 cancellation inputs span multiple batches
 /// with at least three cancellation checkpoints (for example, entry and two batch boundaries).
-pub fn embedder_suite(make: impl Fn() -> Result<Box<dyn Embedder>>) -> SuiteResult {
+/// Use a profile with distinct document and query prefixes, and supply bodies containing
+/// exactly `max_tokens` and `max_tokens + 1` tokens according to the model's tokenizer.
+pub fn embedder_suite(
+    make: impl Fn() -> Result<Box<dyn Embedder>>,
+    at_limit: &str,
+    over_limit: &str,
+) -> SuiteResult {
     let embedder = make()?;
     let cancel = CancelToken::new();
-    let dimensions = embedder.profile().dimensions.get();
+    let profile = embedder.profile();
+    let dimensions = profile.dimensions.get();
     let texts = ["alpha", "two words"];
     let batch = embedder.embed_documents(&texts, &cancel)?;
     require(batch.len() == texts.len(), "one vector per batch input")?;
@@ -59,6 +66,33 @@ pub fn embedder_suite(make: impl Fn() -> Result<Box<dyn Embedder>>) -> SuiteResu
     require(
         embedder.embed_documents(&inputs, &CancelToken::at_check(3)) == Err(PortError::Cancelled),
         "cancellation between embedding batches",
+    )?;
+
+    require(
+        profile.document_prefix != profile.query_prefix && !same_vector(&batch[0], &query),
+        "document and query prefixes produce different vectors for the same body",
+    )?;
+    let max_tokens = profile.max_tokens as usize;
+    require(
+        embedder.count_tokens(at_limit) == max_tokens
+            && embedder.count_tokens(over_limit).checked_sub(1) == Some(max_tokens),
+        "count_tokens counts only body tokens at the model limit",
+    )?;
+    let at_limit_batch = embedder.embed_documents(&[at_limit], &cancel)?;
+    require(
+        at_limit_batch.len() == 1,
+        "one document vector at token limit",
+    )?;
+    check_vector(&at_limit_batch[0], dimensions)?;
+    check_vector(&embedder.embed_query(at_limit, &cancel)?, dimensions)?;
+    require(
+        embedder.embed_documents(&[texts[0], over_limit], &cancel)
+            == Err(PortError::InvalidArgument),
+        "document input over token limit is rejected",
+    )?;
+    require(
+        embedder.embed_query(over_limit, &cancel) == Err(PortError::InvalidArgument),
+        "query input over token limit is rejected",
     )
 }
 

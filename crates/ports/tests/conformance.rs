@@ -138,7 +138,12 @@ fn pdf_suite_rejects_an_extractor_that_ignores_mid_page_cancellation() {
 
 #[test]
 fn embeddings_follow_the_contract_and_respect_both_prefixes() {
-    embedder_suite(|| Ok(Box::new(FakeEmbedder::new(profile("one", 5))))).unwrap();
+    embedder_suite(
+        || Ok(Box::new(FakeEmbedder::new(profile("one", 5)))),
+        &"x".repeat(512),
+        &"x".repeat(513),
+    )
+    .unwrap();
 
     let base = profile("one", 5);
     let documents_changed = FakeEmbedder::new(EmbeddingProfile {
@@ -193,11 +198,54 @@ impl Embedder for IgnoringBatchCancellation {
 #[test]
 fn embedder_suite_rejects_ignoring_batch_cancellation() {
     assert_eq!(
-        embedder_suite(|| Ok(Box::new(IgnoringBatchCancellation(FakeEmbedder::new(
-            profile("one", 5),
-        ))))),
+        embedder_suite(
+            || Ok(Box::new(IgnoringBatchCancellation(FakeEmbedder::new(
+                profile("one", 5),
+            )))),
+            &"x".repeat(512),
+            &"x".repeat(513)
+        ),
         Err(SuiteError::Violation(
             "cancellation between embedding batches"
+        ))
+    );
+}
+
+struct IgnoringTokenLimit(EmbeddingProfile);
+
+impl Embedder for IgnoringTokenLimit {
+    fn profile(&self) -> EmbeddingProfile {
+        self.0.clone()
+    }
+
+    fn embed_documents(&self, texts: &[&str], cancel: &CancelToken) -> Result<Vec<Vector>> {
+        FakeEmbedder::new(EmbeddingProfile {
+            max_tokens: self.0.max_tokens + 1,
+            ..self.profile()
+        })
+        .embed_documents(texts, cancel)
+    }
+
+    fn embed_query(&self, text: &str, cancel: &CancelToken) -> Result<Vector> {
+        FakeEmbedder::new(self.profile()).embed_query(text, cancel)
+    }
+
+    fn count_tokens(&self, text: &str) -> usize {
+        FakeEmbedder::new(self.profile()).count_tokens(text)
+    }
+}
+
+#[test]
+fn embedder_suite_rejects_accepting_documents_over_the_token_limit() {
+    let profile = profile("one", 5);
+    assert_eq!(
+        embedder_suite(
+            || Ok(Box::new(IgnoringTokenLimit(profile.clone()))),
+            &"x".repeat(512),
+            &"x".repeat(513),
+        ),
+        Err(SuiteError::Violation(
+            "document input over token limit is rejected"
         ))
     );
 }
@@ -248,19 +296,17 @@ fn chat_client(case: ChatCase) -> FakeChatClient {
             text: text.to_owned(),
         })
     };
-    FakeChatClient::new(match case {
-        ChatCase::Complete | ChatCase::Cancel => vec![
-            delta("one"),
-            delta(" two"),
-            Ok(ChatEvent::Usage {
-                input_tokens: 2,
-                output_tokens: 2,
-            }),
-            Ok(ChatEvent::Finished),
-        ],
-        ChatCase::Fail => vec![delta("partial"), Err(PortError::NetworkInterrupted)],
-    })
-    .with_delay(Duration::from_millis(1))
+    match case {
+        ChatCase::Complete | ChatCase::Cancel => {
+            FakeChatClient::new(vec![delta("one"), delta(" two"), Ok(ChatEvent::Finished)])
+                .with_delay(Duration::from_millis(1))
+        }
+        ChatCase::Fail => {
+            FakeChatClient::new(vec![delta("partial"), Err(PortError::NetworkInterrupted)])
+        }
+        ChatCase::CancelWhileIdle => FakeChatClient::new(vec![Ok(ChatEvent::Finished)])
+            .with_delay(Duration::from_millis(400)),
+    }
 }
 
 fn chat_input(client: Box<dyn ChatClient>) -> ChatInput {
@@ -318,5 +364,39 @@ fn chat_suite_rejects_silent_end_after_provider_error() {
     assert_eq!(
         chat_client_suite(|case| Ok(chat_input(Box::new(HidingChatError(chat_client(case)))))),
         Err(SuiteError::Violation("terminal stream error"))
+    );
+}
+
+struct UninterruptibleIdleRead(FakeChatClient);
+
+impl ChatClient for UninterruptibleIdleRead {
+    fn stream(
+        &self,
+        endpoint: &Endpoint,
+        request: ChatRequest,
+        _: &CancelToken,
+    ) -> Result<Box<dyn ChatEventStream>> {
+        self.0.stream(endpoint, request, &CancelToken::new())
+    }
+}
+
+#[test]
+fn chat_suite_rejects_ignoring_cancellation_while_waiting_for_body() {
+    let result = chat_client_suite(|case| {
+        let idle = matches!(case, ChatCase::CancelWhileIdle);
+        let client = chat_client(case);
+        let client: Box<dyn ChatClient> = if idle {
+            Box::new(UninterruptibleIdleRead(client))
+        } else {
+            Box::new(client)
+        };
+        Ok(chat_input(client))
+    });
+
+    assert_eq!(
+        result,
+        Err(SuiteError::Violation(
+            "idle stream returns Cancelled within 100 ms"
+        ))
     );
 }

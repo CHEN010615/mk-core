@@ -15,16 +15,21 @@ fn fake_index_passes_the_store_contract() {
 }
 
 #[derive(Default)]
-struct UnscopedLexicalSearch {
+struct BrokenIndex {
     index: FakeIndexStore,
     stored_docs: Mutex<DocSet>,
+    ignore_scope: bool,
 }
 
-impl IndexStore for UnscopedLexicalSearch {
+impl IndexStore for BrokenIndex {
     fn put_chunks(&self, doc: &DocId, chunks: &[Chunk]) -> Result<()> {
         self.index.put_chunks(doc, chunks)?;
         self.stored_docs.lock().unwrap().0.insert(doc.clone());
         Ok(())
+    }
+
+    fn document_chunks(&self, doc: &DocId) -> Result<Vec<Chunk>> {
+        self.index.document_chunks(doc)
     }
 
     fn put_vectors(
@@ -65,11 +70,19 @@ impl IndexStore for UnscopedLexicalSearch {
         &self,
         q: &str,
         k: usize,
-        _: &DocSet,
+        docs: &DocSet,
         cancel: &CancelToken,
     ) -> Result<Vec<IndexHit>> {
-        self.index
-            .search_lexical(q, k, &self.stored_docs.lock().unwrap(), cancel)
+        if self.ignore_scope {
+            return self
+                .index
+                .search_lexical(q, k, &self.stored_docs.lock().unwrap(), cancel);
+        }
+        let mut hits = self.index.search_lexical(q, k, docs, cancel)?;
+        for hit in &mut hits {
+            hit.matches.clear();
+        }
+        Ok(hits)
     }
 
     fn get_chunks(&self, ids: &[ChunkId]) -> Result<Vec<Chunk>> {
@@ -84,7 +97,20 @@ impl IndexStore for UnscopedLexicalSearch {
 #[test]
 fn index_suite_rejects_lexical_hits_outside_the_requested_documents() {
     assert_eq!(
-        index_store_suite(|| Ok(Box::new(UnscopedLexicalSearch::default()))),
+        index_store_suite(|| Ok(Box::new(BrokenIndex {
+            ignore_scope: true,
+            ..BrokenIndex::default()
+        }))),
         Err(SuiteError::Violation("lexical search document scope")),
+    );
+}
+
+#[test]
+fn index_suite_rejects_lexical_hits_missing_highlight_ranges() {
+    assert_eq!(
+        index_store_suite(|| Ok(Box::new(BrokenIndex::default()))),
+        Err(SuiteError::Violation(
+            "short CJK matches include original-text highlights"
+        )),
     );
 }

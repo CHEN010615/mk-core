@@ -2,11 +2,13 @@
 
 mod byte_pdf;
 mod chat;
+mod download;
 mod embedding;
 mod index;
 
 pub use byte_pdf::{FakeByteSource, FakePage, FakePdf, FakePdfExtractor};
 pub use chat::FakeChatClient;
+pub use download::{FakeDownload, FakeDownloader};
 pub use embedding::{FakeEmbedder, FakeEmbedderFactory};
 pub use index::FakeIndexStore;
 

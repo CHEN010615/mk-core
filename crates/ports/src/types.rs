@@ -92,7 +92,8 @@ pub struct EmbeddingProfile {
     pub model_sha256: [u8; 32],
     /// Nonzero number of values in each vector.
     pub dimensions: NonZeroUsize,
-    /// Largest token count accepted by this model.
+    /// Maximum body token count for both documents and queries. Excludes the longer
+    /// prefix, special tokens and the reserved context headroom.
     pub max_tokens: u32,
     /// Text prepended when embedding a stored document.
     pub document_prefix: String,
@@ -144,10 +145,13 @@ pub enum HitKind {
 pub struct IndexHit {
     /// Matching chunk, including its source and location.
     pub chunk: Chunk,
-    /// Higher scores rank first within the same search kind.
+    /// Higher scores rank first. Scores are comparable only within a single search.
     pub score: f32,
     /// Path that produced this hit. The domain combines searches.
     pub kind: HitKind,
+    /// Sorted, nonoverlapping half-open Unicode scalar ranges in the original chunk
+    /// text. Adjacent ranges are merged. Vector hits have no lexical matches.
+    pub matches: Vec<Range<usize>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -165,7 +169,7 @@ pub struct Endpoint {
     pub base_url: String,
     /// API credential fetched from the platform's secret store.
     pub api_key: String,
-    /// Request deadline duration.
+    /// Connection timeout and maximum idle duration between received data.
     pub timeout: Duration,
 }
 
@@ -196,16 +200,11 @@ pub struct ChatRequest {
 pub enum ChatEvent {
     /// Next piece of model output.
     Delta { text: String },
-    /// Provider-reported input and output token totals.
-    Usage {
-        input_tokens: u32,
-        output_tokens: u32,
-    },
-    /// Successful end of the stream.
+    /// Successful end of the stream, regardless of the provider's finish reason.
     Finished,
 }
 
-/// Blocking event consumption. Finished and Err are terminal. Later next calls return None.
+/// Blocking event consumption. `Finished` and `Err` are terminal. Later calls return `None`.
 pub trait ChatEventStream: Send {
     fn next(&mut self) -> Option<Result<ChatEvent>>;
 }

@@ -1,9 +1,7 @@
 use std::collections::VecDeque;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use crate::{
-    CancelToken, ChatClient, ChatEvent, ChatEventStream, ChatRequest, Endpoint, PortError, Result,
-};
+use crate::{CancelToken, ChatClient, ChatEvent, ChatEventStream, ChatRequest, Endpoint, Result};
 
 use super::check;
 
@@ -52,13 +50,17 @@ struct FakeChatStream {
 impl ChatEventStream for FakeChatStream {
     fn next(&mut self) -> Option<Result<ChatEvent>> {
         let next = self.events.pop_front()?;
-        let event = if self.cancel.is_cancelled() {
-            Err(PortError::Cancelled)
-        } else {
-            if !self.delay.is_zero() {
-                std::thread::sleep(self.delay);
+        let start = Instant::now();
+        let event = loop {
+            if let Err(error) = check(&self.cancel) {
+                break Err(error);
             }
-            check(&self.cancel).and(next)
+            let remaining_delay = self.delay.saturating_sub(start.elapsed());
+            if remaining_delay.is_zero() {
+                break next;
+            }
+            // Waiting for a scripted event must remain interruptible.
+            std::thread::sleep(remaining_delay.min(Duration::from_millis(10)));
         };
         if matches!(event, Err(_) | Ok(ChatEvent::Finished)) {
             self.events.clear();

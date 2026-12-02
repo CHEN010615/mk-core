@@ -399,6 +399,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "mk-domain"
+version = "0.1.0"
+
+[[package]]
+name = "mk-embed"
+version = "0.1.0"
+
+[[package]]
+name = "mk-index"
+version = "0.1.0"
+
+[[package]]
+name = "mk-llm"
+version = "0.1.0"
+
+[[package]]
+name = "mk-pdf"
+version = "0.1.0"
+
+[[package]]
 name = "mk-ports"
 version = "0.1.0"
 dependencies = [

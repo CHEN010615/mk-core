@@ -1,6 +1,15 @@
 [workspace]
 resolver = "2"
-members = ["crates/api", "crates/ports", "crates/uniffi-bindgen"]
+members = [
+    "crates/api",
+    "crates/domain",
+    "crates/embed",
+    "crates/index",
+    "crates/llm",
+    "crates/pdf",
+    "crates/ports",
+    "crates/uniffi-bindgen",
+]
 
 [workspace.package]
 version = "0.1.0"

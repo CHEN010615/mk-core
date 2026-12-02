@@ -282,6 +282,108 @@ fn counts_distinct_trigrams_and_ranks_equal_counts_with_bm25() {
 }
 
 #[test]
+fn batched_and_sparse_fts_trigram_paths_agree() {
+    let dir = TempDir::new().unwrap();
+    let index = open(&dir);
+    let doc = DocId("included".into());
+    let outside = DocId("excluded".into());
+    let repeated = chunk(&doc, "repeated", "中文检 AI 中文检");
+    let longer = chunk(&doc, "longer", "😀中文检索与相似度 alpha 证据");
+    index
+        .put_chunks(&doc, &[longer.clone(), repeated.clone()])
+        .unwrap();
+    index
+        .put_chunks(
+            &outside,
+            &[chunk(&outside, "outside", "中文检中文检中文检")],
+        )
+        .unwrap();
+    let unrelated = DocId("unrelated".into());
+    let fillers: Vec<_> = (0..8)
+        .map(|pos| chunk(&unrelated, &format!("filler-{pos}"), "无关内容"))
+        .collect();
+    index.put_chunks(&unrelated, &fillers).unwrap();
+    let docs = [doc].into_iter().collect();
+    let cancel = CancelToken::new();
+
+    // Three corpus hits select the batched path at k=2 and FTS5 at k=3.
+    let packed = index.search_lexical("中文检", 2, &docs, &cancel).unwrap();
+    let sparse = index.search_lexical("中文检", 3, &docs, &cancel).unwrap();
+    assert_eq!(packed, sparse);
+    assert_eq!(packed[0].chunk, repeated);
+    assert_eq!(packed[0].matches, [0..3, 7..10]);
+    assert_eq!(packed[1].chunk, longer);
+    assert_eq!(packed[1].matches, std::slice::from_ref(&(1..4)));
+
+    index.delete_document(&outside).unwrap();
+    let packed = index.search_lexical("中文检", 1, &docs, &cancel).unwrap();
+    let sparse = index.search_lexical("中文检", 2, &docs, &cancel).unwrap();
+    assert_eq!(packed, &sparse[..1]);
+}
+
+#[test]
+fn posting_batches_preserve_late_ordinals_and_high_frequency() {
+    let dir = TempDir::new().unwrap();
+    let index = open(&dir);
+    let doc = DocId("many-chunks".into());
+    let repeated = "文".repeat(260);
+    let late = format!("key only {repeated}");
+    let chunks: Vec<_> = (0..=257)
+        .map(|i| {
+            let text = match i {
+                2 => "key",
+                257 => &late,
+                _ => "filler",
+            };
+            chunk(&doc, &i.to_string(), text)
+        })
+        .collect();
+    index.put_chunks(&doc, &chunks).unwrap();
+
+    let docs = [doc].into_iter().collect();
+    let cancel = CancelToken::new();
+    let search = |text| index.search_lexical(text, 10, &docs, &cancel).unwrap();
+    let keys = search("key");
+    assert_eq!(keys.len(), 2);
+    assert!(keys.iter().any(|hit| hit.chunk == chunks[2]));
+    assert!(keys.iter().any(|hit| hit.chunk == chunks[257]));
+    assert_eq!(search("only")[0].chunk, chunks[257]);
+    let cjk = search("文");
+    assert_eq!(cjk[0].chunk, chunks[257]);
+    assert_eq!(cjk[0].matches, std::slice::from_ref(&(9..269)));
+}
+
+#[test]
+fn corrupt_lexical_metadata_cannot_return_an_out_of_scope_chunk() {
+    let dir = TempDir::new().unwrap();
+    let index = open(&dir);
+    let doc = DocId("included".into());
+    let outside = DocId("excluded".into());
+    index
+        .put_chunks(&doc, &[chunk(&doc, "in", "needle")])
+        .unwrap();
+    index
+        .put_chunks(&outside, &[chunk(&outside, "out", "private")])
+        .unwrap();
+    let db = Connection::open(dir.path().join("index.sqlite")).unwrap();
+    db.execute(
+        "UPDATE documents SET lexical_metadata = (
+            SELECT lexical_metadata FROM documents WHERE doc_id='excluded'
+        ) WHERE doc_id='included'",
+        [],
+    )
+    .unwrap();
+
+    let result = index.search_lexical(
+        "needle",
+        1,
+        &[doc].into_iter().collect(),
+        &CancelToken::new(),
+    );
+    assert!(matches!(result, Err(PortError::StorageCorrupted)));
+}
+
+#[test]
 fn admits_forty_thousand_existing_documents_without_binding_an_in_list() {
     let dir = TempDir::new().unwrap();
     let index = open(&dir);

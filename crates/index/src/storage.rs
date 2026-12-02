@@ -1,5 +1,5 @@
 use std::cmp::{Ordering, Reverse};
-use std::collections::BinaryHeap;
+use std::collections::{BinaryHeap, HashMap};
 use std::num::NonZeroUsize;
 use std::path::Path;
 
@@ -141,13 +141,13 @@ pub(crate) fn chunk_by_rowid(db: &Connection, id: i64) -> Result<Chunk> {
 pub(crate) fn insert_chunks(db: &Connection, doc: i64, chunks: &[Chunk]) -> Result<()> {
     let mut put = sql(db.prepare_cached(
         "INSERT INTO chunks(doc_key, ordinal, chunk_id, page, char_start, char_end, text,
-                            line_rects, cjk_text, exact_len)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) RETURNING rowid",
+                            line_rects, cjk_text, exact_len, trigram_len)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) RETURNING rowid",
     ))?;
-    let mut post = sql(db.prepare_cached(
-        "INSERT INTO exact_postings(kind, term, chunk_rowid, frequency) VALUES (?1, ?2, ?3, ?4)",
-    ))?;
+    let mut postings: HashMap<_, Vec<(u32, u32)>> = HashMap::new();
+    let mut metadata = Vec::new();
     for (ordinal, chunk) in chunks.iter().enumerate() {
+        let ordinal = u32::try_from(ordinal).map_err(|_| PortError::InvalidArgument)?;
         let rects: Vec<u8> = chunk
             .line_rects
             .iter()
@@ -157,7 +157,9 @@ pub(crate) fn insert_chunks(db: &Connection, doc: i64, chunks: &[Chunk]) -> Resu
                     .flat_map(f32::to_le_bytes)
             })
             .collect();
-        let (cjk, terms, length) = lexical::index_terms(&chunk.text);
+        let (cjk, terms, exact_len, trigram_len) = lexical::index_terms(&chunk.text);
+        let exact_len = u32::try_from(exact_len).map_err(|_| PortError::InvalidArgument)?;
+        let trigram_len = u32::try_from(trigram_len).map_err(|_| PortError::InvalidArgument)?;
         let rowid: i64 = sql(put.query_row(
             params![
                 doc,
@@ -169,13 +171,50 @@ pub(crate) fn insert_chunks(db: &Connection, doc: i64, chunks: &[Chunk]) -> Resu
                 chunk.text,
                 rects,
                 cjk,
-                length
+                exact_len,
+                trigram_len
             ],
             |row| row.get(0),
         ))?;
-        for ((kind, term), tf) in terms {
-            sql(post.execute(params![kind as i64, term, rowid, tf]))?;
+        // The metadata position is the chunk ordinal encoded by each posting.
+        metadata.extend_from_slice(&rowid.to_le_bytes());
+        metadata.extend_from_slice(&exact_len.to_le_bytes());
+        metadata.extend_from_slice(&trigram_len.to_le_bytes());
+        for (term, frequency) in terms {
+            let frequency = u32::try_from(frequency).map_err(|_| PortError::InvalidArgument)?;
+            postings.entry(term).or_default().push((ordinal, frequency));
         }
+    }
+    sql(db.execute(
+        "UPDATE documents SET lexical_metadata=?1 WHERE doc_key=?2",
+        params![metadata, doc],
+    ))?;
+    let mut post = sql(db.prepare_cached(
+        "INSERT INTO lexical_postings(kind, term, doc_key, postings, posting_count)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+    ))?;
+    // Small deltas keep common dense postings in SQLite leaf pages.
+    for ((kind, term), records) in postings {
+        let mut previous = 0;
+        let small = records.iter().all(|&(ordinal, frequency)| {
+            let fits = u8::try_from(ordinal - previous).is_ok() && u8::try_from(frequency).is_ok();
+            previous = ordinal;
+            fits
+        });
+        let mut bytes = Vec::with_capacity(records.len() * if small { 2 } else { 8 });
+        if small {
+            previous = 0;
+            for &(ordinal, frequency) in &records {
+                bytes.extend_from_slice(&[(ordinal - previous) as u8, frequency as u8]);
+                previous = ordinal;
+            }
+        } else {
+            for &(ordinal, frequency) in &records {
+                bytes.extend_from_slice(&ordinal.to_le_bytes());
+                bytes.extend_from_slice(&frequency.to_le_bytes());
+            }
+        }
+        sql(post.execute(params![kind as i64, term, doc, bytes, records.len()]))?;
     }
     Ok(())
 }

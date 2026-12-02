@@ -74,6 +74,7 @@ impl IndexStore for SqliteIndexStore {
             [&doc.0],
             |row| row.get(0),
         ))?;
+        sql(tx.execute("DELETE FROM lexical_postings WHERE doc_key=?1", [key]))?;
         sql(tx.execute("DELETE FROM chunks WHERE doc_key=?1", [key]))?;
         storage::insert_chunks(&tx, key, chunks)?;
         let mut cache = self.cache.write().expect("index cache lock poisoned");

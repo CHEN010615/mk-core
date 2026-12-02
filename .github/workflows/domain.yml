@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   domain:
-    runs-on: [self-hosted, linux, x64]
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
       - name: 安装锁定的 Rust 工具链
@@ -19,7 +19,7 @@ jobs:
           cargo clippy --locked -p mk-domain --all-targets -- -D warnings
           cargo test --locked -p mk-domain
   android:
-    runs-on: [self-hosted, linux, x64]
+    runs-on: ubuntu-24.04
     env:
       NDK_VERSION: '28.2.13676358'
       CARGO_NDK_VERSION: '4.1.2'

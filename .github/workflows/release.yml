@@ -1,0 +1,232 @@
+name: release
+run-name: Release ${{ inputs.version }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version, for example 0.1.0-rc.1"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: core-release
+  cancel-in-progress: false
+
+env:
+  VERSION: ${{ inputs.version }}
+  CARGO_TERM_COLOR: always
+  NDK_VERSION: '28.2.13676358'
+  CARGO_NDK_VERSION: '4.1.2'
+
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@v2
+      - name: 检查发布版本及生成绑定
+        run: |
+          scripts/check-release-version.sh "$VERSION"
+          scripts/check-bindings.sh
+
+  ios:
+    needs: preflight
+    runs-on: xcode-27
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@v2
+      - name: 构建并测量 iOS 产物
+        run: |
+          xcodebuild -version
+          scripts/build-ios-release.sh "$VERSION" "$RUNNER_TEMP/ios-release"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios-release
+          path: |
+            ${{ runner.temp }}/ios-release/MKCoreFake.xcframework.zip
+            ${{ runner.temp }}/ios-release/MKCoreFake.xcframework.zip.sha256
+            ${{ runner.temp }}/ios-release/ios-debug-symbols.zip
+            ${{ runner.temp }}/ios-release/ios-sizes.md
+          if-no-files-found: error
+
+  android:
+    needs: preflight
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v5
+        with:
+          gradle-version: '8.14.3'
+      - name: 安装 Android 构建工具
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" "ndk;$NDK_VERSION"
+          cargo install --locked cargo-ndk --version "$CARGO_NDK_VERSION"
+      - name: 构建并测量 AAR
+        run: scripts/build-android-fake.sh "$VERSION" "$RUNNER_TEMP/android-release"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-release
+          path: |
+            ${{ runner.temp }}/android-release/core-fake-${{ inputs.version }}.aar
+            ${{ runner.temp }}/android-release/android-debug-symbols.zip
+            ${{ runner.temp }}/android-release/android-sizes.md
+          if-no-files-found: error
+
+  publish:
+    needs: [ios, android]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v5
+        with:
+          gradle-version: '8.14.3'
+      - uses: actions/download-artifact@v4
+        with:
+          name: ios-release
+          path: ${{ runner.temp }}/core-release
+      - uses: actions/download-artifact@v4
+        with:
+          name: android-release
+          path: ${{ runner.temp }}/core-release
+      - name: 校验完整产物并生成发布说明
+        run: |
+          git fetch --tags origin
+          scripts/check-release-version.sh "$VERSION"
+          cd "$RUNNER_TEMP/core-release"
+          test -s ios-sizes.md
+          test -s android-sizes.md
+          sha256sum -c MKCoreFake.xcframework.zip.sha256
+          unzip -tq MKCoreFake.xcframework.zip
+          unzip -tq "core-fake-$VERSION.aar"
+          for archive in ios-debug-symbols.zip android-debug-symbols.zip; do
+            unzip -tq "$archive"
+            sha256sum "$archive" > "$archive.sha256"
+          done
+          {
+            printf '## 产物体积\n\n'
+            cat ios-sizes.md
+            printf '\n'
+            cat android-sizes.md
+            printf '\n| Release ZIP | 字节 |\n| --- | ---: |\n'
+            for archive in *.zip; do
+              printf '| %s | %s |\n' "$archive" "$(wc -c < "$archive")"
+            done
+          } > release-notes.md
+      - name: 写入 SwiftPM 校验和并打 tag
+        run: |
+          export SWIFTPM_CHECKSUM
+          SWIFTPM_CHECKSUM=$(sha256sum "$RUNNER_TEMP/core-release/MKCoreFake.xcframework.zip" | cut -d' ' -f1)
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+
+          manifest = Path("Package.swift")
+          version = os.environ["VERSION"]
+          checksum = os.environ["SWIFTPM_CHECKSUM"]
+          old = 'let fakeBinary = Target.binaryTarget(name: "MKCoreFakeNative", path: "dist/MKCoreFake.xcframework")'
+          url = f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/releases/download/v{version}/MKCoreFake.xcframework.zip"
+          new = f'let fakeBinary = Target.binaryTarget(name: "MKCoreFakeNative", url: "{url}", checksum: "{checksum}")'
+          text = manifest.read_text()
+          if text.count(old) != 1:
+              raise SystemExit("Package.swift missing the local binaryTarget")
+          manifest.write_text(text.replace(old, new, 1))
+          PY
+          git add Package.swift
+          git -c user.name='github-actions[bot]' \
+              -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              commit -m "chore: 配置 v$VERSION 的 SwiftPM 下载"
+          git -c user.name='github-actions[bot]' \
+              -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              tag -a "v$VERSION" -m "v$VERSION"
+          git push origin "refs/tags/v$VERSION"
+      - name: 发布 GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd "$RUNNER_TEMP/core-release"
+          release_flags=()
+          if [[ "${VERSION%%+*}" == *-* ]]; then
+            release_flags+=(--prerelease)
+          fi
+          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "v$VERSION" --notes-file release-notes.md "${release_flags[@]}" \
+            MKCoreFake.xcframework.zip MKCoreFake.xcframework.zip.sha256 \
+            ios-debug-symbols.zip ios-debug-symbols.zip.sha256 \
+            android-debug-symbols.zip android-debug-symbols.zip.sha256
+      - name: 发布同一份 AAR 到 GitHub Packages
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          gradle -p android/publish publish -PversionName="$VERSION" \
+            -PaarFile="$RUNNER_TEMP/core-release/core-fake-$VERSION.aar"
+
+  verify-android:
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v5
+        with:
+          gradle-version: '8.14.3'
+      - name: 在 Android 14 模拟器验证 Maven 消费
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          image='system-images;android-34;google_apis;x86_64'
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-35' 'build-tools;35.0.0' platform-tools emulator "$image"
+          sudo chmod a+rw /dev/kvm
+          export ANDROID_USER_HOME="$RUNNER_TEMP/android-user"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'no\n' | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd \
+            --force --name mk-core-rc --package "$image" --path "$ANDROID_AVD_HOME/mk-core-rc.avd"
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx mk-core-rc
+          "$ANDROID_HOME/emulator/emulator" -avd mk-core-rc -no-window -no-audio \
+            -no-snapshot -no-boot-anim -gpu swiftshader -accel on > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          emulator_pid=$!
+          trap 'if kill -0 "$emulator_pid" 2>/dev/null; then kill "$emulator_pid"; fi' EXIT
+          timeout 240 bash -c '"$ANDROID_HOME/platform-tools/adb" wait-for-device; until [ "$("$ANDROID_HOME/platform-tools/adb" shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 2; done'
+          android/verify-release.sh "$VERSION"
+      - name: 模拟器启动日志
+        if: failure()
+        run: |
+          if test -f "$RUNNER_TEMP/emulator.log"; then
+            tail -100 "$RUNNER_TEMP/emulator.log"
+          fi

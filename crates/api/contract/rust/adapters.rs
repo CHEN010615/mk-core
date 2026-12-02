@@ -27,10 +27,10 @@ impl CallbackFailure {
             Self::NotDownloaded => AdapterError::NotDownloaded,
             Self::Unavailable => AdapterError::Unavailable,
             Self::Io => AdapterError::Io {
-                message: "contract-private-adapter-message".into(),
+                detail: "contract-private-adapter-message".into(),
             },
             Self::Unexpected => AdapterError::Unexpected {
-                message: "contract-private-adapter-message".into(),
+                detail: "contract-private-adapter-message".into(),
             },
         }
     }
@@ -151,7 +151,7 @@ impl FileSource for File {
         self.fixture.token.clone()
     }
 
-    fn close(&self) {}
+    fn finish(&self) {}
 }
 
 struct Folder {
@@ -188,7 +188,7 @@ impl FolderSource for Folder {
         self.token.clone()
     }
 
-    fn close(&self) {}
+    fn finish(&self) {}
 }
 
 pub(super) struct Adapters {

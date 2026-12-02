@@ -32,14 +32,14 @@ pub(crate) struct OpenFile {
 }
 impl Drop for OpenFile {
     fn drop(&mut self) {
-        self.source.close();
+        self.source.finish();
     }
 }
 
 pub(crate) struct OpenFolder(Arc<dyn FolderSource>);
 impl Drop for OpenFolder {
     fn drop(&mut self) {
-        self.0.close();
+        self.0.finish();
     }
 }
 

@@ -93,6 +93,26 @@ pub struct SearchRec {
     pub created_at: i64,
 }
 
+// 快照复制共享实时订阅表。取消观察只需要这个内存锁，独立于快照写盘。
+type JobSubscribers = Arc<Mutex<Vec<UnboundedSender<JobEvent>>>>;
+
+pub(super) struct JobSubscription {
+    subscribers: JobSubscribers,
+    sender: tokio::sync::mpsc::WeakUnboundedSender<JobEvent>,
+}
+
+impl JobSubscription {
+    pub(super) fn detach(&self) {
+        let mut subscribers = self
+            .subscribers
+            .lock()
+            .expect("job subscribers mutex must not be poisoned");
+        if let Some(sender) = self.sender.upgrade() {
+            subscribers.retain(|sub| !sub.same_channel(&sender));
+        }
+    }
+}
+
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct JobRec {
     pub info: JobInfo,
@@ -101,7 +121,7 @@ pub struct JobRec {
     #[serde(skip)]
     pub(crate) live_import: Option<LiveImport>,
     #[serde(skip)]
-    pub subs: Vec<UnboundedSender<JobEvent>>,
+    subs: JobSubscribers,
     pub embed_queue: VecDeque<String>,
     pub cur_chunk: i32,
     pub dismissed: bool,
@@ -389,7 +409,7 @@ impl State {
                 result: None,
                 import: None,
                 live_import: None,
-                subs: vec![],
+                subs: JobSubscribers::default(),
                 embed_queue: ids(queued_start..queued_end).into(),
                 cur_chunk: 0,
                 dismissed: false,
@@ -664,7 +684,7 @@ impl State {
             result: None,
             import: None,
             live_import: None,
-            subs: vec![],
+            subs: JobSubscribers::default(),
             embed_queue: VecDeque::new(),
             cur_chunk: 0,
             dismissed: false,
@@ -717,7 +737,10 @@ impl State {
 
     pub(crate) fn dispatch_job_events(&mut self) {
         for (idx, event) in std::mem::take(&mut self.job_events) {
-            let subscribers = &mut self.jobs[idx].subs;
+            let mut subscribers = self.jobs[idx]
+                .subs
+                .lock()
+                .expect("job subscribers mutex must not be poisoned");
             // 接收方可随时释放观察流，任务继续推进（§1.4）。
             subscribers.retain(|subscriber| subscriber.send(event.clone()).is_ok());
             if matches!(&event, JobEvent::StateChanged { state } if state.is_finished()) {
@@ -726,7 +749,13 @@ impl State {
         }
     }
 
-    pub fn watch_job(&mut self, idx: usize) -> tokio::sync::mpsc::UnboundedReceiver<JobEvent> {
+    pub(super) fn watch_job(
+        &mut self,
+        idx: usize,
+    ) -> (
+        tokio::sync::mpsc::UnboundedReceiver<JobEvent>,
+        Option<JobSubscription>,
+    ) {
         let (tx, rx) = unbounded_channel();
         let j = &mut self.jobs[idx];
         tx.send(JobEvent::StateChanged {
@@ -737,10 +766,18 @@ impl State {
             progress: j.info.progress.clone(),
         })
         .expect("new job receiver is still alive");
-        if !j.info.state.is_finished() {
-            j.subs.push(tx);
-        }
-        rx
+        let subscription = (!j.info.state.is_finished()).then(|| {
+            let sender = tx.downgrade();
+            j.subs
+                .lock()
+                .expect("job subscribers mutex must not be poisoned")
+                .push(tx);
+            JobSubscription {
+                subscribers: j.subs.clone(),
+                sender,
+            }
+        });
+        (rx, subscription)
     }
 
     /// 需要时创建当前模型之外的下载任务；已下载返回 None
@@ -1447,7 +1484,7 @@ impl Drop for Shared {
         };
         if !live.is_empty() || !tokens.is_empty() {
             let resolver = self.resolver.clone();
-            // Core 对象可能在 App 主线程上释放，适配器仍在阻塞池关闭。
+            // Core 可能在 App 主线程上释放，来源的 finish() 仍在阻塞池调用。
             runtime().spawn_blocking(move || {
                 drop(live);
                 for token in tokens {

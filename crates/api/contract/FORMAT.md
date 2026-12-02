@@ -72,6 +72,4 @@ App 的默认分支由 App 侧验证（api-v0 §1.8）。生成的绑定和 core
 
 从仓库根目录运行 `scripts/run-contract-rust.sh` 或 `scripts/run-contract-kotlin.sh`。Kotlin 工程使用 JDK 17、Gradle 8.14.3 和 Kotlin 2.2.20。绑定由宿主机动态库生成到临时目录。
 
-UniFFI 0.33 的原始 Kotlin 输出存在两个编译冲突。对象释放和文件／目录适配器都生成了 `close()`，异常的数据字段 `message` 也和异常文本属性重名。Kotlin 执行器在临时副本中去掉这两个适配器包装对象的 `AutoCloseable.close()`（释放仍走 `destroy()`），并让异常的 `message` 字段直接覆写异常属性。测试仍经原生动态库和生成的 FFI 调用。原始 Kotlin 输出的编译问题需要在发布绑定前解决。
-
 `MK_CONTRACT_CASES_DIR` 可指向临时的用例目录，用于验证误写的期望会触发失败。`MK_CONTRACT_SPEED` 是用例速度的乘数，默认 1。

@@ -40,7 +40,7 @@ impl FileSource for Source {
     fn persistent_token(&self) -> Option<String> {
         Some(self.token.into())
     }
-    fn close(&self) {}
+    fn finish(&self) {}
 }
 
 fn source(

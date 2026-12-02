@@ -24,8 +24,9 @@ CODEOWNERS 按这张表划分。
 | 用途 | 命令 |
 |---|---|
 | 格式检查 | `cargo fmt --all --check` |
-| lint | `cargo clippy --workspace --all-targets -- -D warnings` |
-| 测试 | `cargo test --workspace` |
+| lint | `cargo clippy --workspace --exclude mk-pdf --exclude mk-embed --all-targets -- -D warnings` |
+| 测试 | `cargo test --workspace --exclude mk-pdf --exclude mk-embed` |
+| `pdf`、`embed` 的检查 | 需要原生工具链（pdfium、llama.cpp），不在上面两条里；用各自的 `pdf.yml`、`embed.yml`，命令见 `crates/pdf/README.md`、`crates/embed/README.md` |
 | 依赖图检查 | `python3 scripts/check-deps.py`（规则来自 architecture.md §4.1；新增 crate 要先在脚本的规则表里登记） |
 | 依赖图检查的自测 | `scripts/test-check-deps.sh` |
 | 构建 iOS 的 Fake 版产物 | `scripts/build-ios-fake.sh`（只能在 Mac 上运行，产物在 `dist/`） |

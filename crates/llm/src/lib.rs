@@ -2,10 +2,17 @@
 //!
 //! Call these ports on blocking threads. The composition root owns a shared multi-thread
 //! Tokio runtime with I/O and timers enabled and drops its final owner outside async code.
-//! On Android, initialize rustls-platform-verifier in the App's JNI startup path
-//! before the first request. The verifier uses process-wide state in the core library.
+//! On Android, call `initialize_android_tls` from the App's JNI startup path
+//! with its application context before sending HTTPS requests.
 
-use std::{error::Error, future::Future, io, net::IpAddr, time::Duration};
+use std::{
+    error::Error,
+    future::Future,
+    io,
+    net::IpAddr,
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
 
 use mk_ports::{CancelToken, PortError, Result};
 use reqwest::{Client, ClientBuilder, Url};
@@ -15,6 +22,32 @@ mod download;
 
 pub use chat::HttpChatClient;
 pub use download::HttpDownloader;
+
+static TLS_READINESS: TlsReadiness = TlsReadiness(AtomicBool::new(!cfg!(target_os = "android")));
+
+/// Initialize the Android platform certificate verifier for this process.
+/// Pass an Android `applicationContext` as the JNI object.
+#[cfg(target_os = "android")] // Platform exception: B3-review-2026-12-03.md, B3d.
+pub fn initialize_android_tls<'local>(
+    env: &mut jni::Env<'local>,
+    context: jni::objects::JObject<'local>,
+) -> std::result::Result<(), jni::errors::Error> {
+    rustls_platform_verifier::android::init_with_env(env, context)?;
+    TLS_READINESS.0.store(true, Ordering::Release);
+    Ok(())
+}
+
+struct TlsReadiness(AtomicBool);
+
+impl TlsReadiness {
+    fn check(&self, url: &Url) -> Result<()> {
+        // Android's verifier panics if certificate validation starts before JNI initialization.
+        if url.scheme() == "https" && !self.0.load(Ordering::Acquire) {
+            return Err(PortError::TlsError);
+        }
+        Ok(())
+    }
+}
 
 #[derive(Clone, Copy)]
 enum OutboundPolicy {
@@ -51,6 +84,7 @@ fn client_builder(timeout: Duration) -> ClientBuilder {
         .http1_only()
         .tls_backend_rustls()
         .retry(reqwest::retry::never())
+        // Keep process proxies from intercepting local or LAN debug requests.
         .no_proxy()
         .connect_timeout(timeout)
         .read_timeout(timeout)
@@ -138,6 +172,18 @@ mod tests {
     use reqwest::dns::{Name, Resolve, Resolving};
 
     use super::*;
+
+    #[test]
+    fn https_requires_tls_initialization_while_plain_http_can_connect() {
+        let readiness = TlsReadiness(AtomicBool::new(false));
+        let https = Url::parse("https://localhost").unwrap();
+        let http = Url::parse("http://localhost").unwrap();
+
+        assert_eq!(readiness.check(&https), Err(PortError::TlsError));
+        assert_eq!(readiness.check(&http), Ok(()));
+        readiness.0.store(true, Ordering::Release);
+        assert_eq!(readiness.check(&https), Ok(()));
+    }
 
     #[tokio::test]
     async fn dns_resolution_failure_is_network_unavailable() {

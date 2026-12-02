@@ -8,7 +8,7 @@ use reqwest::{header::HeaderValue, redirect::Policy, Response, StatusCode, Url};
 use serde_json::{json, Value};
 use tokio::runtime::Runtime;
 
-use crate::{check_cancel, client_builder, transfer, OutboundPolicy, Phase};
+use crate::{check_cancel, client_builder, transfer, OutboundPolicy, Phase, TLS_READINESS};
 
 /// Async HTTP chat transport exposed as a blocking port.
 pub struct HttpChatClient {
@@ -38,6 +38,7 @@ impl ChatClient for HttpChatClient {
         if !OutboundPolicy::Chat.decide(&url) {
             return Err(PortError::InvalidArgument);
         }
+        TLS_READINESS.check(&url)?;
         url.set_path(&format!("{}/{path}", url.path().trim_end_matches('/')));
         let payload = payload(format, &request)?;
         let client = client_builder(endpoint.timeout)

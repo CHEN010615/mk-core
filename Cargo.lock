@@ -990,10 +990,12 @@ version = "0.1.0"
 name = "mk-llm"
 version = "0.1.0"
 dependencies = [
+ "jni",
  "mk-ports",
  "rcgen",
  "reqwest",
  "rustls",
+ "rustls-platform-verifier",
  "serde_json",
  "tempfile",
  "tokio",

@@ -19,11 +19,20 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y clang-18 libclang-18-dev ninja-build pkg-config
+      - name: Cache Linux PDFium artifacts
+        id: pdfium
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/pdfium/artifact
+          key: pdfium-x86_64-unknown-linux-gnu-${{ hashFiles('crates/pdf/native/**') }}
       - name: Build pinned static PDFium
+        if: steps.pdfium.outputs.cache-hit != 'true'
         run: crates/pdf/native/build.sh x86_64-unknown-linux-gnu "$RUNNER_TEMP/pdfium"
+      - name: Verify PDFium archive
+        run: bash crates/pdf/native/verify-archive.sh x86_64-unknown-linux-gnu "$RUNNER_TEMP/pdfium/artifact" "$RUNNER_TEMP/pdfium-verified"
       - name: Test and lint
         env:
-          MK_PDFIUM_DIR: ${{ runner.temp }}/pdfium/artifact/x86_64-unknown-linux-gnu
+          MK_PDFIUM_DIR: ${{ runner.temp }}/pdfium-verified/x86_64-unknown-linux-gnu
           LIBCLANG_PATH: /usr/lib/llvm-18/lib
         run: |
           cargo test --locked -p mk-pdf
@@ -47,13 +56,23 @@ jobs:
           sudo apt-get install -y clang-18 libclang-18-dev ninja-build pkg-config
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358"
           cargo install cargo-ndk --version 4.1.2 --locked
+      - name: Cache Android PDFium artifacts
+        id: pdfium
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/pdfium/artifact
+          key: pdfium-${{ matrix.target }}-${{ hashFiles('crates/pdf/native/**') }}
       - name: Build pinned static PDFium
+        if: steps.pdfium.outputs.cache-hit != 'true'
         run: crates/pdf/native/build.sh "${{ matrix.target }}" "$RUNNER_TEMP/pdfium"
-      - name: Build Android PDF tests
+      - name: Verify PDFium archive
+        run: bash crates/pdf/native/verify-archive.sh "${{ matrix.target }}" "$RUNNER_TEMP/pdfium/artifact" "$RUNNER_TEMP/pdfium-verified"
+      - name: Build Android PDF tests and measure static linkage
         env:
-          MK_PDFIUM_DIR: ${{ runner.temp }}/pdfium/artifact/${{ matrix.target }}
+          MK_PDFIUM_DIR: ${{ runner.temp }}/pdfium-verified/${{ matrix.target }}
           LIBCLANG_PATH: /usr/lib/llvm-18/lib
         run: |
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
           cargo ndk --platform 34 -t "${{ matrix.abi }}" build --locked -p mk-pdf --release
           cargo ndk --platform 34 -t "${{ matrix.abi }}" test --locked -p mk-pdf --release --no-run
+          bash crates/pdf/tests/android/measure.sh "${{ matrix.abi }}"

@@ -1,0 +1,33 @@
+diff --git a/core/fxcrt/fx_unicode.cpp b/core/fxcrt/fx_unicode.cpp
+--- a/core/fxcrt/fx_unicode.cpp
++++ b/core/fxcrt/fx_unicode.cpp
+@@ -9,6 +9,7 @@
+ #include <stddef.h>
+ 
+ #include <array>
++#include <iterator>
+ #include <optional>
+ 
+ #include "core/fxcrt/check_op.h"
+@@ -29,15 +30,17 @@
+ #define CHARPROP____(mirror, ct, bd, bt) \
+   ((mirror << kMirrorBitPos) |           \
+    (static_cast<uint16_t>(BidiClass::bd) << kBidiClassBitPos)),
+-constexpr auto kTextLayoutCodeProperties = std::to_array<uint16_t>({
++// Bullseye's libstdc++ cannot instantiate std::to_array for 65536 entries.
++constexpr uint16_t kTextLayoutCodeProperties[] = {
+ #include "core/fxcrt/fx_ucddata.inc"  // NOLINT(build/include)
+-});
++};
+ #undef CHARPROP____
+ 
+-static_assert(kTextLayoutCodeProperties.size() == 65536, "missing characters");
++static_assert(std::size(kTextLayoutCodeProperties) == 65536,
++              "missing characters");
+ 
+ std::optional<uint16_t> GetUnicodeProperties(wchar_t wch) {
+   size_t idx = static_cast<size_t>(wch);
+-  if (idx < kTextLayoutCodeProperties.size()) {
++  if (idx < std::size(kTextLayoutCodeProperties)) {
+     return kTextLayoutCodeProperties[idx];
+   }

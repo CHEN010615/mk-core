@@ -1134,6 +1134,10 @@ dependencies = [
 [[package]]
 name = "mk-pdf"
 version = "0.1.0"
+dependencies = [
+ "bindgen",
+ "mk-ports",
+]
 
 [[package]]
 name = "mk-ports"

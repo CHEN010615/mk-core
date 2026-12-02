@@ -1,0 +1,59 @@
+name: pdf
+
+on:
+  push:
+    paths: ["crates/pdf/**", "crates/ports/**", "Cargo.lock", ".github/workflows/pdf.yml"]
+  pull_request:
+    paths: ["crates/pdf/**", "crates/ports/**", "Cargo.lock", ".github/workflows/pdf.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup show active-toolchain
+      - name: Install native build prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-18 libclang-18-dev ninja-build pkg-config
+      - name: Build pinned static PDFium
+        run: crates/pdf/native/build.sh x86_64-unknown-linux-gnu "$RUNNER_TEMP/pdfium"
+      - name: Test and lint
+        env:
+          MK_PDFIUM_DIR: ${{ runner.temp }}/pdfium/artifact/x86_64-unknown-linux-gnu
+          LIBCLANG_PATH: /usr/lib/llvm-18/lib
+        run: |
+          cargo test --locked -p mk-pdf
+          cargo clippy --locked -p mk-pdf --all-targets -- -D warnings
+
+  android:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        include:
+          - target: aarch64-linux-android
+            abi: arm64-v8a
+          - target: x86_64-linux-android
+            abi: x86_64
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup target add ${{ matrix.target }}
+      - name: Install native build prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-18 libclang-18-dev ninja-build pkg-config
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358"
+          cargo install cargo-ndk --version 4.1.2 --locked
+      - name: Build pinned static PDFium
+        run: crates/pdf/native/build.sh "${{ matrix.target }}" "$RUNNER_TEMP/pdfium"
+      - name: Build Android PDF tests
+        env:
+          MK_PDFIUM_DIR: ${{ runner.temp }}/pdfium/artifact/${{ matrix.target }}
+          LIBCLANG_PATH: /usr/lib/llvm-18/lib
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          cargo ndk --platform 34 -t "${{ matrix.abi }}" build --locked -p mk-pdf --release
+          cargo ndk --platform 34 -t "${{ matrix.abi }}" test --locked -p mk-pdf --release --no-run

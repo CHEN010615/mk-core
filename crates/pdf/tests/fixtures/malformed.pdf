@@ -1,0 +1,170 @@
+%PDF-1.4
+%€€€€
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R 7 0 R] /Count 2 /MediaBox [-25 -35 575 765] /CropBox [12 24 550 744] /Rotate 90 /Resources << /Font << /F1 5 0 R >> >> >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>
+endobj
+4 0 obj
+<< /Length 150 >>
+stream
+BT /F1 12 Tf 1 0 0 1 30 700 Tm (A) Tj 1 0 0 1 50 700 Tm (B C) Tj 1 0 0 1 30 665 Tm (DQZ) Tj 1 0 0 1 300 700 Tm (Right) Tj 1 0 0 1 -17 620 Tm (X) Tj ET
+endstream
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type3 /FontBBox [0 -200 600 750] /FontMatrix [.001 0 0 .001 0 0] /CharProcs << /mark 9 0 R /space 10 0 R >> /Encoding << /Type /Encoding /Differences [32 /space /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark /mark ] >> /FirstChar 32 /LastChar 232 /Widths [300 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 ] /ToUnicode 6 0 R >>
+endobj
+6 0 obj
+<< /Length 1394 >>
+stream
+/CIDInit /ProcSet findresource begin
+12 dict begin
+begincmap
+/CMapName /Synthetic def /CMapType 2 def
+1 begincodespacerange
+<00> <FF>
+endcodespacerange
+96 beginbfchar
+<20> <0020>
+<21> <0021>
+<22> <0022>
+<23> <0023>
+<24> <0024>
+<25> <0025>
+<26> <0026>
+<27> <0027>
+<28> <0028>
+<29> <0029>
+<2A> <002A>
+<2B> <002B>
+<2C> <002C>
+<2D> <002D>
+<2E> <002E>
+<2F> <002F>
+<30> <0030>
+<31> <0031>
+<32> <0032>
+<33> <0033>
+<34> <0034>
+<35> <0035>
+<36> <0036>
+<37> <0037>
+<38> <0038>
+<39> <0039>
+<3A> <003A>
+<3B> <003B>
+<3C> <003C>
+<3D> <003D>
+<3E> <003E>
+<3F> <003F>
+<40> <0040>
+<41> <0041>
+<42> <0042>
+<43> <0043>
+<44> <0044>
+<45> <0045>
+<46> <0046>
+<47> <0047>
+<48> <0048>
+<49> <0049>
+<4A> <004A>
+<4B> <004B>
+<4C> <004C>
+<4D> <004D>
+<4E> <004E>
+<4F> <004F>
+<50> <0050>
+<51> <D840>
+<52> <0052>
+<53> <0053>
+<54> <0054>
+<55> <0055>
+<56> <0056>
+<57> <0057>
+<58> <0058>
+<59> <0059>
+<5A> <6F225B57>
+<5B> <005B>
+<5C> <005C>
+<5D> <005D>
+<5E> <005E>
+<5F> <005F>
+<60> <0060>
+<61> <0061>
+<62> <0062>
+<63> <0063>
+<64> <0064>
+<65> <0065>
+<66> <0066>
+<67> <0067>
+<68> <0068>
+<69> <0069>
+<6A> <006A>
+<6B> <006B>
+<6C> <006C>
+<6D> <006D>
+<6E> <006E>
+<6F> <006F>
+<70> <0070>
+<71> <0071>
+<72> <0072>
+<73> <0073>
+<74> <0074>
+<75> <0075>
+<76> <0076>
+<77> <0077>
+<78> <0078>
+<79> <0079>
+<7A> <007A>
+<7B> <007B>
+<7C> <007C>
+<7D> <007D>
+<7E> <007E>
+<E8> <00E8>
+endbfchar
+endcmap CMapName currentdict /CMap defineresource pop end end
+endstream
+endobj
+7 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [-40 -50 550 710] /CropBox [10 20 540 700] /Rotate -90 /Contents 8 0 R >>
+endobj
+8 0 obj
+<< /Length 32 >>
+stream
+BT /F1 12 Tf 30 650 Td (E) Tj ET
+endstream
+endobj
+9 0 obj
+<< /Length 42 >>
+stream
+600 0 0 -200 600 750 d1 100 0 400 700 re f
+endstream
+endobj
+10 0 obj
+<< /Length 16 >>
+stream
+300 0 0 0 0 0 d1
+endstream
+endobj
+xref
+0 11
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000230 00000 n 
+0000000293 00000 n 
+0000000494 00000 n 
+0000002763 00000 n 
+0000004209 00000 n 
+0000004337 00000 n 
+0000004419 00000 n 
+0000004511 00000 n 
+trailer
+<< /Size 11 /Root 1 0 R >>
+startxref
+4578
+%%EOF

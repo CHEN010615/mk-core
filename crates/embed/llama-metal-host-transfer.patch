@@ -1,0 +1,77 @@
+--- a/ggml/src/ggml-metal/ggml-metal-context.m
++++ b/ggml/src/ggml-metal/ggml-metal-context.m
+@@ -372,10 +372,7 @@
+ void ggml_metal_get_tensor_async(ggml_metal_t ctx, const struct ggml_tensor * tensor, void * data, size_t offset, size_t size) {
+     @autoreleasepool {
+         id<MTLDevice> device = ggml_metal_device_get_obj(ctx->dev);
+-        id<MTLBuffer> buf_dst = [device newBufferWithBytesNoCopy:data
+-                                                          length:size
+-                                                         options:MTLResourceStorageModeShared
+-                                                     deallocator:nil];
++        id<MTLBuffer> buf_dst = [device newBufferWithLength:size options:MTLResourceStorageModeShared];
+
+         GGML_ASSERT(buf_dst);
+
+@@ -401,17 +398,15 @@
+         [encoder endEncoding];
+         [cmd_buf commit];
+
+-        [ctx->buf_refs addObject:buf_dst];
++        [cmd_buf waitUntilCompleted];
++
++        if ([cmd_buf status] == MTLCommandBufferStatusCompleted) {
++            memcpy(data, [buf_dst contents], size);
++        } else {
++            GGML_LOG_ERROR("%s: staging readback command failed\n", __func__);
++            ctx->has_error = true;
++        }
+         [buf_dst release];
+-
+-        // do not wait here for completion
+-        //[cmd_buf waitUntilCompleted];
+-
+-        // instead, remember a reference to the command buffer and wait for it later if needed
+-        [ctx->cmd_bufs_ext addObject:cmd_buf];
+-        ctx->cmd_buf_last = cmd_buf;
+-
+-        [cmd_buf retain];
+     }
+ }
+
+--- a/ggml/src/ggml-metal/ggml-metal-device.m
++++ b/ggml/src/ggml-metal/ggml-metal-device.m
+@@ -2417,11 +2417,9 @@
+
+     @autoreleasepool {
+         // src
+-        void * data_ptr = (void *)(uintptr_t) data; // "const cast" the src data
+-        id<MTLBuffer> buf_src = [buf->dev->mtl_device newBufferWithBytesNoCopy:data_ptr
++        id<MTLBuffer> buf_src = [buf->dev->mtl_device newBufferWithBytes:data
+                                                                length:size
+-                                                              options:MTLResourceStorageModeShared
+-                                                          deallocator:nil];
++                                                              options:MTLResourceStorageModeShared];
+
+         GGML_ASSERT(buf_src);
+
+@@ -2477,10 +2475,8 @@
+         bid_src.offs += offset;
+
+         // dst
+-        id<MTLBuffer> buf_dst = [buf->dev->mtl_device newBufferWithBytesNoCopy:data
+-                                                               length:size
+-                                                              options:MTLResourceStorageModeShared
+-                                                          deallocator:nil];
++        id<MTLBuffer> buf_dst = [buf->dev->mtl_device newBufferWithLength:size
++                                                              options:MTLResourceStorageModeShared];
+
+         GGML_ASSERT(buf_dst);
+
+@@ -2501,6 +2497,7 @@
+         [cmd_buf commit];
+         [cmd_buf waitUntilCompleted];
+
++        memcpy(data, [buf_dst contents], size);
+         [buf_dst release];
+     }
+ }

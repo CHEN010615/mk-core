@@ -29,6 +29,8 @@ export MK_PDFIUM_DIR="$(crates/pdf/native/install.sh "$pdf_target" "$pdf_archive
 
 iOS 每个 Rust target 分别使用对应的归档，设置 `IPHONEOS_DEPLOYMENT_TARGET=27.0`，构建时链接系统 libc++、CoreGraphics、CoreFoundation。Android 用 NDK r28c、cargo-ndk 4.1.2 和 API 34 交叉链接，并在最终 `libmkcore.so` 检查依赖和 16 KiB 的 LOAD 对齐。
 
+`pdf.yml` 按目标和 `native/` 源码哈希缓存 `artifact/`。命中时省去源码构建，每次都按 SHA-256 校验压缩包并解压后链接。Android 任务还用相同导出和 release 配置分别链接 `FakePdfExtractor` 与 `PdfiumExtractor`，对两份 `.so` 执行 `llvm-strip --strip-all` 并输出字节差。探针检查 PDFium 静态符号、动态依赖和 16 KiB LOAD 对齐，正式 core 的产物尺寸在 B3f 测量。
+
 ## 测试夹具
 
 在仓库根目录执行 `python3 crates/pdf/tests/fixtures/generate.py`，用标准库重生成各 PDF。夹具包含合成内嵌字形、英文、含代理对和 ToUnicode 多标量映射的中文、分栏、裁剪外文字、继承/显式框、旋转及两种密码行为。`text.golden`、`layout.golden` 保存文字、Unicode 标量偏移及保留到 0.01 pt 的完整字形框基准。使用锁定的原生归档运行 `cargo test --locked -p mk-pdf` 对比基准。

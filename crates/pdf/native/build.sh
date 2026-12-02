@@ -174,10 +174,11 @@ if grep -q '//third_party/libyuv:' "$stage/dependencies.txt"; then
     cp pdfium/third_party/libyuv/LICENSE "$stage/licenses/libyuv.txt"
     cp pdfium/third_party/libyuv/PATENTS "$stage/licenses/libyuv-patents.txt"
 fi
-# Licenses from the Android NDK used by GN; include the consumer runtime's
-# NDK notice in the final app/package as part of core release packaging.
+# Chromium's Linux NDK package retains the sysroot notice. The final Android
+# package also needs the consumer NDK runtime's notice.
 if [[ "$os" == android ]]; then
-    cp pdfium/third_party/android_toolchain/ndk/NOTICE "$stage/licenses/android-ndk.txt"
+    cp pdfium/third_party/android_toolchain/ndk/toolchains/llvm/prebuilt/linux-x86_64/sysroot/NOTICE \
+        "$stage/licenses/android-ndk.txt"
 fi
 
 {

@@ -1,9 +1,9 @@
 use mk_domain::{
-    AdapterError, Config, Core, DocumentQuery, DocumentSort, ErrorCode, FileSource, FolderSource,
-    ImportOutcome, JobEvent, JobState, PageRequest, PauseReason, SourceResolver,
+    AdapterError, Config, Core, DocumentQuery, DocumentSort, FileSource, FolderSource,
+    ImportOutcome, JobEvent, PageRequest, SourceResolver, Status,
 };
 use mk_ports::fake::{FakeIndexStore, FakePage, FakePdf, FakePdfExtractor};
-use mk_ports::{CharBox, IndexStore, PageGeometry, PageText, Rect};
+use mk_ports::{status, CharBox, IndexStore, PageGeometry, PageText, Rect};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -47,7 +47,9 @@ struct Resolver(Mutex<Vec<String>>);
 impl SourceResolver for Resolver {
     fn resolve_file(&self, token: &str) -> Result<Box<dyn FileSource>, AdapterError> {
         if token != "live" {
-            return Err(AdapterError::PermissionDenied);
+            return Err(AdapterError {
+                code: status::FILE_PERMISSION_DENIED,
+            });
         }
         Ok(Box::new(Input::new(
             "reopened.pdf",
@@ -57,7 +59,9 @@ impl SourceResolver for Resolver {
         )))
     }
     fn resolve_folder(&self, _: &str) -> Result<Box<dyn FolderSource>, AdapterError> {
-        Err(AdapterError::NotFound)
+        Err(AdapterError {
+            code: status::NOT_FOUND,
+        })
     }
     fn release(&self, token: &str) {
         self.0.lock().unwrap().push(token.to_owned());
@@ -155,7 +159,7 @@ async fn copies_then_imports_once_and_keeps_pdf_and_scalar_coordinates() {
     let group = core.groups().create_group("  学习  ").await.unwrap();
     assert_eq!(
         core.groups().create_group("学习").await.unwrap_err().code,
-        ErrorCode::NameConflict
+        status::NAME_CONFLICT
     );
     assert_eq!(
         tokio::time::timeout(Duration::from_secs(2), changes.next())
@@ -193,15 +197,15 @@ async fn copies_then_imports_once_and_keeps_pdf_and_scalar_coordinates() {
         .unwrap();
     core.jobs().enter_foreground().await.unwrap();
     let result = finish(&core, &id).await;
-    assert!(
-        matches!(&result[0].outcome, ImportOutcome::Failed { error } if error.code == ErrorCode::NotPdf)
-    );
-    let ImportOutcome::Imported { doc_id } = &result[1].outcome else {
-        panic!("{result:?}")
-    };
-    assert!(
-        matches!(&result[2].outcome, ImportOutcome::Skipped { existing_doc_id, existing_name } if existing_doc_id == doc_id && existing_name == "first")
-    );
+    assert_eq!(result[0].outcome.status.code, status::NOT_PDF);
+    assert_eq!(result[1].outcome.status.code, status::OK);
+    let doc_id = result[1].outcome.doc_id.as_ref().unwrap();
+    assert_eq!(result[2].outcome.status.code, status::ALREADY_EXISTS);
+    assert_eq!(result[2].outcome.existing_doc_id.as_ref(), Some(doc_id));
+    assert_eq!(result[2].outcome.existing_name.as_deref(), Some("first"));
+    assert!(result[0].outcome.doc_id.is_none());
+    assert!(result[1].outcome.existing_doc_id.is_none());
+    assert!(result[2].outcome.doc_id.is_none());
     assert_eq!(
         *closed.lock().unwrap(),
         ["bad.pdf", "first.pdf", "again.pdf"]
@@ -236,6 +240,10 @@ async fn copies_then_imports_once_and_keeps_pdf_and_scalar_coordinates() {
         .unwrap();
     assert_eq!(matching.items[0].id, *doc_id);
     assert_eq!(matching.items[0].page_count, 3);
+    let embedding = &matching.items[0].embedding;
+    assert_eq!(embedding.status.code, status::NOT_STARTED);
+    assert!(embedding.done_chunks.is_none());
+    assert!(embedding.total_chunks.is_none());
     core.groups().delete_group(&group.id).await.unwrap();
     assert!(core.groups().list_groups().await.unwrap()[0].is_default);
     assert_ne!(
@@ -302,14 +310,12 @@ async fn reopened_jobs_wait_for_foreground_and_classify_unavailable_sources() {
     .expect("source closure is dispatched to the blocking pool");
     let core = open(&dir, vec![page("First")], index, resolver.clone()).await;
     assert_eq!(
-        core.jobs().get_job(&id).await.unwrap().state,
-        JobState::Paused {
-            reason: PauseReason::Background
-        }
+        core.jobs().get_job(&id).await.unwrap().state.status.code,
+        status::PAUSED_BACKGROUND
     );
     assert_eq!(
         core.jobs().job_result(&id).await.unwrap_err().code,
-        ErrorCode::JobNotFinished
+        status::JOB_NOT_FINISHED
     );
     let observation = core.jobs().watch_job(&id);
     observation.cancel();
@@ -324,9 +330,9 @@ async fn reopened_jobs_wait_for_foreground_and_classify_unavailable_sources() {
     assert!(observation.next().await.is_none());
     core.jobs().enter_foreground().await.unwrap();
     let items = finish(&core, &id).await;
-    assert_eq!(items[0].outcome, ImportOutcome::Interrupted);
-    assert_eq!(items[1].outcome, ImportOutcome::Interrupted);
-    assert!(matches!(items[2].outcome, ImportOutcome::Imported { .. }));
+    assert_eq!(items[0].outcome.status.code, status::SOURCE_GONE);
+    assert_eq!(items[1].outcome.status.code, status::SOURCE_GONE);
+    assert_eq!(items[2].outcome.status.code, status::OK);
     assert_eq!(*resolver.0.lock().unwrap(), ["old", "live"]);
 }
 
@@ -358,10 +364,10 @@ async fn cancelling_queued_jobs_finishes_sources_and_returns_unprocessed_items()
         .unwrap();
     core.jobs().cancel_job(&id).await.unwrap();
     let items = finish(&core, &id).await;
-    assert_eq!(items[0].outcome, ImportOutcome::NotProcessed);
+    assert_eq!(items[0].outcome.status.code, status::NOT_PROCESSED);
     assert_eq!(
-        core.jobs().get_job(&id).await.unwrap().state,
-        JobState::Cancelled
+        core.jobs().get_job(&id).await.unwrap().state.status.code,
+        status::CANCELLED
     );
     assert_eq!(*closed.lock().unwrap(), ["unused.pdf"]);
     assert_eq!(*resolver.0.lock().unwrap(), ["live"]);
@@ -441,12 +447,9 @@ async fn a_failed_page_never_publishes_a_partial_document_or_dedup_id() {
         .unwrap();
     core.jobs().enter_foreground().await.unwrap();
     let items = finish(&core, &id).await;
-    assert!(
-        matches!(&items[0].outcome, ImportOutcome::Failed { error } if error.code == ErrorCode::PdfCorrupted)
-    );
-    let ImportOutcome::Imported { doc_id } = &items[1].outcome else {
-        panic!("{items:?}")
-    };
+    assert_eq!(items[0].outcome.status.code, status::PDF_CORRUPTED);
+    assert_eq!(items[1].outcome.status.code, status::OK);
+    let doc_id = items[1].outcome.doc_id.as_ref().unwrap();
     assert_eq!(
         core.groups().list_groups().await.unwrap()[0].document_count,
         1
@@ -484,9 +487,7 @@ async fn whitespace_on_every_page_rejects_the_whole_pdf() {
         .unwrap();
     core.jobs().enter_foreground().await.unwrap();
     let items = finish(&core, &id).await;
-    assert!(
-        matches!(&items[0].outcome, ImportOutcome::Failed { error } if error.code == ErrorCode::PdfNoText)
-    );
+    assert_eq!(items[0].outcome.status.code, status::PDF_NO_TEXT);
     assert_eq!(
         core.groups().list_groups().await.unwrap()[0].document_count,
         0
@@ -603,7 +604,15 @@ async fn cancelling_unlisted_folder_retains_its_unprocessed_result() {
         items,
         [mk_domain::ImportItem {
             relative_path: "folder".to_owned(),
-            outcome: ImportOutcome::NotProcessed
+            outcome: ImportOutcome {
+                status: Status {
+                    code: status::NOT_PROCESSED,
+                    retryable: false,
+                },
+                doc_id: None,
+                existing_doc_id: None,
+                existing_name: None,
+            }
         }]
     );
     assert_eq!(*finished.lock().unwrap(), ["folder"]);
@@ -671,24 +680,27 @@ async fn a_failed_running_checkpoint_closes_sources_and_releases_permissions_bef
     metadata_trigger(
         &dir,
         "deny_running",
-        "json_extract(new.payload, '$.info.state') = 'Running'",
+        &format!(
+            "json_extract(new.payload, '$.info.state.status.code') = {}",
+            status::RUNNING
+        ),
     );
     core.jobs().enter_foreground().await.unwrap();
     let items = finish(&core, &id).await;
-    assert_eq!(items[0].outcome, ImportOutcome::NotProcessed);
-    assert!(matches!(
-        core.jobs().get_job(&id).await.unwrap().state,
-        JobState::Failed { .. }
-    ));
+    assert_eq!(items[0].outcome.status.code, status::NOT_PROCESSED);
+    assert_eq!(
+        core.jobs().get_job(&id).await.unwrap().state.status.code,
+        status::INTERNAL
+    );
     assert_eq!(*closed.lock().unwrap(), ["one.pdf"]);
     assert_eq!(*resolver.0.lock().unwrap(), ["live"]);
     core.jobs().enter_background().await.unwrap();
     drop(core);
     let core = open(&dir, vec![page("First")], index, resolver).await;
-    assert!(matches!(
-        core.jobs().get_job(&id).await.unwrap().state,
-        JobState::Failed { .. }
-    ));
+    assert_eq!(
+        core.jobs().get_job(&id).await.unwrap().state.status.code,
+        status::INTERNAL
+    );
 }
 
 #[tokio::test]
@@ -716,10 +728,17 @@ async fn a_failed_success_checkpoint_rolls_back_document_and_pdf() {
         )
         .await
         .unwrap();
-    metadata_trigger(&dir, "deny_imported", "new.payload LIKE '%\"Imported\"%'");
+    metadata_trigger(
+        &dir,
+        "deny_imported",
+        &format!(
+            "json_extract(new.payload, '$.entries[0].phase.Done.status.code') = {}",
+            status::OK
+        ),
+    );
     core.jobs().enter_foreground().await.unwrap();
     let items = finish(&core, &id).await;
-    assert!(matches!(items[0].outcome, ImportOutcome::Failed { .. }));
+    assert_eq!(items[0].outcome.status.code, status::INTERNAL);
     assert_eq!(
         core.groups().list_groups().await.unwrap()[0].document_count,
         0
@@ -812,12 +831,10 @@ async fn checkpoint_writes_cannot_clear_an_accepted_cancel_during_extraction() {
     core.jobs().cancel_job(&id).await.unwrap();
     release.send(()).unwrap();
     let items = finish(&core, &id).await;
-    assert!(
-        matches!(&items[0].outcome, ImportOutcome::Failed { error } if error.code == ErrorCode::Cancelled)
-    );
+    assert_eq!(items[0].outcome.status.code, status::CANCELLED);
     assert_eq!(
-        core.jobs().get_job(&id).await.unwrap().state,
-        JobState::Cancelled
+        core.jobs().get_job(&id).await.unwrap().state.status.code,
+        status::CANCELLED
     );
 }
 
@@ -923,9 +940,8 @@ async fn a_retry_error_does_not_erase_a_partially_completed_deletion() {
         .unwrap();
     core.jobs().enter_foreground().await.unwrap();
     let items = finish(&core, &job).await;
-    let ImportOutcome::Imported { doc_id } = &items[0].outcome else {
-        panic!("{items:?}")
-    };
+    assert_eq!(items[0].outcome.status.code, status::OK);
+    let doc_id = items[0].outcome.doc_id.as_ref().unwrap();
     let path = core.documents().pdf_file_path(doc_id).await.unwrap();
     let db = rusqlite::Connection::open(dir.path().join("metadata.sqlite3")).unwrap();
     db.execute_batch("CREATE TRIGGER deny_delete BEFORE DELETE ON documents BEGIN SELECT RAISE(FAIL, 'injected deletion'); END;").unwrap();
@@ -943,7 +959,7 @@ async fn a_retry_error_does_not_erase_a_partially_completed_deletion() {
             .await
             .unwrap_err()
             .code,
-        ErrorCode::StorageFull
+        status::STORAGE_FULL
     );
     db.execute_batch("DROP TRIGGER deny_delete;").unwrap();
     index.fail_delete.store(false, Ordering::SeqCst);
@@ -956,7 +972,7 @@ async fn a_retry_error_does_not_erase_a_partially_completed_deletion() {
             .await
             .unwrap_err()
             .code,
-        ErrorCode::NotFound
+        status::NOT_FOUND
     );
     assert_eq!(
         core.groups().list_groups().await.unwrap()[0].document_count,
@@ -966,7 +982,7 @@ async fn a_retry_error_does_not_erase_a_partially_completed_deletion() {
 
 #[tokio::test]
 async fn system_background_lanes_drain_independently_and_stop_at_a_checkpoint() {
-    use mk_domain::{BackgroundRunOutcome, BackgroundWork};
+    use mk_domain::BackgroundWork;
     let dir = tempfile::tempdir().unwrap();
     let (entered, extracting) = tokio::sync::oneshot::channel();
     let (release, wait) = std::sync::mpsc::channel();
@@ -1019,8 +1035,10 @@ async fn system_background_lanes_drain_independently_and_stop_at_a_checkpoint() 
         )
         .await
         .unwrap()
-        .unwrap(),
-        BackgroundRunOutcome::Finished,
+        .unwrap()
+        .status
+        .code,
+        status::OK,
     );
     assert_eq!(
         core.jobs()
@@ -1028,7 +1046,7 @@ async fn system_background_lanes_drain_independently_and_stop_at_a_checkpoint() 
             .await
             .unwrap_err()
             .code,
-        ErrorCode::JobConflict
+        status::JOB_CONFLICT
     );
     core.jobs().stop_background_run();
     assert!(
@@ -1042,29 +1060,28 @@ async fn system_background_lanes_drain_independently_and_stop_at_a_checkpoint() 
             .await
             .unwrap()
             .unwrap()
-            .unwrap(),
-        BackgroundRunOutcome::Stopped
+            .unwrap()
+            .status
+            .code,
+        status::PAUSED_BACKGROUND
     );
     let paused = core.jobs().get_job(&id).await.unwrap();
-    assert_eq!(
-        paused.state,
-        JobState::Paused {
-            reason: PauseReason::Background
-        }
-    );
+    assert_eq!(paused.state.status.code, status::PAUSED_BACKGROUND);
     assert_eq!(paused.progress.done, 1);
     core.jobs().enter_foreground().await.unwrap();
     assert!(finish(&core, &id)
         .await
         .iter()
-        .all(|item| matches!(item.outcome, ImportOutcome::Imported { .. })));
+        .all(|item| item.outcome.status.code == status::OK));
 }
 
 struct FolderRecovery;
 
 impl SourceResolver for FolderRecovery {
     fn resolve_file(&self, _: &str) -> Result<Box<dyn FileSource>, AdapterError> {
-        Err(AdapterError::NotFound)
+        Err(AdapterError {
+            code: status::NOT_FOUND,
+        })
     }
     fn resolve_folder(&self, _: &str) -> Result<Box<dyn FolderSource>, AdapterError> {
         Ok(Box::new(ReopenedFolder))
@@ -1089,7 +1106,9 @@ impl FolderSource for ReopenedFolder {
     }
     fn open_file(&mut self, path: &str) -> Result<Box<dyn FileSource>, AdapterError> {
         if path == "revoked.pdf" {
-            return Err(AdapterError::PermissionDenied);
+            return Err(AdapterError {
+                code: status::FILE_PERMISSION_DENIED,
+            });
         }
         Ok(Box::new(Input::new(
             path,
@@ -1133,8 +1152,8 @@ async fn a_revoked_child_in_a_reopened_folder_is_interrupted_even_after_other_ch
         .unwrap();
     core.jobs().enter_foreground().await.unwrap();
     let items = finish(&core, &id).await;
-    assert!(matches!(&items[0].outcome, ImportOutcome::Imported { .. }));
-    assert_eq!(items[1].outcome, ImportOutcome::Interrupted);
+    assert_eq!(items[0].outcome.status.code, status::OK);
+    assert_eq!(items[1].outcome.status.code, status::SOURCE_GONE);
 }
 
 #[tokio::test]
@@ -1171,9 +1190,8 @@ async fn job_observation_does_not_wait_for_index_deletion() {
         .unwrap();
     core.jobs().enter_foreground().await.unwrap();
     let items = finish(&core, &job).await;
-    let ImportOutcome::Imported { doc_id } = &items[0].outcome else {
-        panic!("{items:?}")
-    };
+    assert_eq!(items[0].outcome.status.code, status::OK);
+    let doc_id = items[0].outcome.doc_id.as_ref().unwrap();
     let document = doc_id.clone();
     let service = core.documents();
     let deleted = tokio::spawn(async move { service.delete_documents(&[document]).await });
@@ -1190,9 +1208,7 @@ async fn job_observation_does_not_wait_for_index_deletion() {
         .unwrap();
     assert!(matches!(
         stream.next().await,
-        Some(JobEvent::StateChanged {
-            state: JobState::Completed
-        })
+        Some(JobEvent::StateChanged { state }) if state.status.code == status::OK
     ));
     deleted.await.unwrap().unwrap();
 }
@@ -1220,7 +1236,7 @@ async fn document_cursor_orders_renamed_documents_and_group_counts_follow_moves(
             .await
             .unwrap_err()
             .code,
-        ErrorCode::NotAllowed
+        status::NOT_ALLOWED
     );
     assert_eq!(
         core.groups()
@@ -1228,7 +1244,7 @@ async fn document_cursor_orders_renamed_documents_and_group_counts_follow_moves(
             .await
             .unwrap_err()
             .code,
-        ErrorCode::NotAllowed
+        status::NOT_ALLOWED
     );
     let result = core
         .documents()
@@ -1243,19 +1259,17 @@ async fn document_cursor_orders_renamed_documents_and_group_counts_follow_moves(
         .unwrap();
     core.jobs().enter_foreground().await.unwrap();
     let items = finish(&core, &result).await;
-    let ImportOutcome::Imported { doc_id } = &items[0].outcome else {
-        panic!("{items:?}")
-    };
-    let ImportOutcome::Imported { doc_id: second_id } = &items[1].outcome else {
-        panic!("{items:?}")
-    };
+    assert_eq!(items[0].outcome.status.code, status::OK);
+    let doc_id = items[0].outcome.doc_id.as_ref().unwrap();
+    assert_eq!(items[1].outcome.status.code, status::OK);
+    let second_id = items[1].outcome.doc_id.as_ref().unwrap();
     let docs = core.documents();
     assert_eq!(
         docs.rename_document(doc_id, &"𠀀".repeat(201))
             .await
             .unwrap_err()
             .code,
-        ErrorCode::InvalidArgument
+        status::INVALID_ARGUMENT
     );
     assert_eq!(
         docs.rename_document(doc_id, "  apple   ")
@@ -1317,7 +1331,7 @@ async fn document_cursor_orders_renamed_documents_and_group_counts_follow_moves(
         .await
         .unwrap_err()
         .code,
-        ErrorCode::InvalidArgument
+        status::INVALID_ARGUMENT
     );
 }
 
@@ -1347,7 +1361,7 @@ async fn an_open_metadata_directory_stays_exclusive_and_unknown_schema_is_reject
     .await
     .err()
     .unwrap();
-    assert_eq!(error.code, ErrorCode::StorageLocked);
+    assert_eq!(error.code, status::STORAGE_LOCKED);
     drop(core);
     let db = rusqlite::Connection::open(dir.path().join("metadata.sqlite3")).unwrap();
     db.pragma_update(None, "user_version", 99).unwrap();
@@ -1355,5 +1369,100 @@ async fn an_open_metadata_directory_stays_exclusive_and_unknown_schema_is_reject
         .await
         .err()
         .unwrap();
-    assert_eq!(error.code, ErrorCode::StorageCorrupted);
+    assert_eq!(error.code, status::STORAGE_CORRUPTED);
+}
+
+#[test]
+fn file_source_status_preserves_m1_error_classifications() {
+    for (adapter_code, expected, retryable) in [
+        (status::NOT_FOUND, status::FILE_UNREADABLE, true),
+        (
+            status::FILE_PERMISSION_DENIED,
+            status::FILE_PERMISSION_DENIED,
+            false,
+        ),
+        (
+            status::FILE_NOT_DOWNLOADED,
+            status::FILE_NOT_DOWNLOADED,
+            true,
+        ),
+        (status::SECRET_UNAVAILABLE, status::FILE_UNREADABLE, true),
+        (status::INTERNAL, status::INTERNAL, false),
+    ] {
+        assert_eq!(
+            Status::from(AdapterError { code: adapter_code }),
+            Status {
+                code: expected,
+                retryable
+            }
+        );
+    }
+}
+
+#[tokio::test]
+async fn legacy_import_checkpoint_is_rejected_without_changing_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let metadata = dir.path().join("metadata.sqlite3");
+    let db = rusqlite::Connection::open(&metadata).unwrap();
+    db.execute_batch(
+        "CREATE TABLE jobs (id TEXT PRIMARY KEY, payload TEXT NOT NULL);
+         CREATE TABLE deletions (doc TEXT PRIMARY KEY);
+         PRAGMA user_version = 1;",
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO jobs VALUES (?1, ?2)",
+        rusqlite::params![
+            "job-1",
+            serde_json::json!({
+                "info": {
+                    "id": "job-1",
+                    "kind": { "Import": { "group_id": "default" } },
+                    "state": "Queued",
+                    "progress": { "done": 1, "total": 2, "unit": "Files", "eta_seconds": null },
+                    "created_at": 1,
+                    "finished_at": null
+                },
+                "entries": [
+                    { "path": "saved.pdf", "token": null, "phase": {
+                        "Done": { "Imported": { "doc_id": "doc-1" } }
+                    }},
+                    { "path": "queued.pdf", "token": "live", "phase": "Pending" }
+                ],
+                "folder": null,
+                "cancelled": false,
+                "dismissed": false
+            })
+            .to_string()
+        ],
+    )
+    .unwrap();
+    drop(db);
+    let before = std::fs::read(&metadata).unwrap();
+    std::fs::create_dir(dir.path().join("pdf")).unwrap();
+    let saved = dir.path().join("pdf/doc-1.pdf");
+    std::fs::write(&saved, b"%PDF-saved").unwrap();
+    std::fs::create_dir(dir.path().join("staging")).unwrap();
+    let staged = dir.path().join("staging/job-1-1.part");
+    std::fs::write(&staged, b"%PDF-queued").unwrap();
+
+    let error = Core::open(
+        Config {
+            data_dir: dir.path().to_owned(),
+            max_threads: 1,
+        },
+        Arc::new(FakePdfExtractor::new(FakePdf::Pages(vec![]))),
+        Arc::new(FakeIndexStore::default()),
+        Arc::new(Resolver::default()),
+    )
+    .await
+    .err()
+    .expect("v1 metadata must be rejected");
+
+    assert_eq!(error.code, status::STORAGE_CORRUPTED);
+    assert!(!error.retryable);
+    assert_eq!(error.to_string(), "E50003");
+    assert_eq!(std::fs::read(&metadata).unwrap(), before);
+    assert_eq!(std::fs::read(&saved).unwrap(), b"%PDF-saved");
+    assert_eq!(std::fs::read(&staged).unwrap(), b"%PDF-queued");
 }

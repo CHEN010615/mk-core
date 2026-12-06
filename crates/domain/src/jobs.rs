@@ -1,7 +1,7 @@
 use crate::documents::{remove_file, DocumentService};
 use crate::store::{self, now_ms};
 use crate::{background, split_page, types::*, Shared, State};
-use mk_ports::{ByteSource, CancelToken, DocId, PageGeometry, PortError};
+use mk_ports::{status, ByteSource, CancelToken, DocId, PageGeometry, PortError};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -138,10 +138,7 @@ impl JobService {
             .with(move |_, state| {
                 let job = find_job(state, &id)?;
                 if !job.info.state.terminal() {
-                    return Err(ErrorInfo::new(
-                        ErrorCode::JobNotFinished,
-                        "job has not ended",
-                    ));
+                    return Err(Status::new(status::JOB_NOT_FINISHED));
                 }
                 let items = job
                     .entries
@@ -150,7 +147,7 @@ impl JobService {
                         relative_path: entry.path.clone(),
                         outcome: match &entry.phase {
                             Phase::Done(outcome) => outcome.clone(),
-                            _ => ImportOutcome::NotProcessed,
+                            _ => ImportOutcome::new(Status::new(status::NOT_PROCESSED)),
                         },
                     })
                     .collect();
@@ -165,10 +162,7 @@ impl JobService {
             .with(move |core, state| {
                 let mut job = find_job(state, &id)?.clone();
                 if !job.info.state.terminal() {
-                    return Err(ErrorInfo::new(
-                        ErrorCode::JobNotFinished,
-                        "job has not ended",
-                    ));
+                    return Err(Status::new(status::JOB_NOT_FINISHED));
                 }
                 job.dismissed = true;
                 store::save_job(&state.db, &job)?;
@@ -239,10 +233,7 @@ impl JobService {
             .0
             .with(move |core, state| {
                 if state.background_runs.contains_key(&work) {
-                    return Err(ErrorInfo::new(
-                        ErrorCode::JobConflict,
-                        "queue already has a background run",
-                    ));
+                    return Err(Status::new(status::JOB_CONFLICT));
                 }
                 let stop = Arc::new(AtomicBool::new(false));
                 state.background_runs.insert(work, stop.clone());
@@ -260,10 +251,12 @@ impl JobService {
                 if !state.workers.contains(&work) || (stopped && !state.active.contains_key(&work))
                 {
                     state.background_runs.remove(&work);
-                    return Ok(if stopped {
-                        BackgroundRunOutcome::Stopped
-                    } else {
-                        BackgroundRunOutcome::Finished
+                    return Ok(BackgroundRunOutcome {
+                        status: Status::new(if stopped {
+                            status::PAUSED_BACKGROUND
+                        } else {
+                            status::OK
+                        }),
                     });
                 }
             }
@@ -287,7 +280,7 @@ fn find_job<'a>(state: &'a State, id: &str) -> Result<&'a ImportJob> {
         .jobs
         .get(id)
         .filter(|job| !job.expired(now_ms()))
-        .ok_or_else(|| ErrorInfo::new(ErrorCode::NotFound, "job not found"))
+        .ok_or_else(|| Status::new(status::NOT_FOUND))
 }
 
 fn suspend_ready(core: &Arc<Shared>, state: &mut State, suspend: bool) -> Result<()> {
@@ -298,15 +291,9 @@ fn suspend_ready(core: &Arc<Shared>, state: &mut State, suspend: bool) -> Result
             continue;
         }
         let next = if suspend {
-            JobState::Paused {
-                reason: PauseReason::Background,
-            }
-        } else if job.info.state
-            == (JobState::Paused {
-                reason: PauseReason::Background,
-            })
-        {
-            JobState::Queued
+            JobState::new(status::PAUSED_BACKGROUND)
+        } else if job.info.state.status.code == status::PAUSED_BACKGROUND {
+            JobState::new(status::QUEUED)
         } else {
             continue;
         };
@@ -337,10 +324,7 @@ impl DocumentService {
         group_id: &str,
     ) -> Result<String> {
         if files.is_empty() {
-            return Err(ErrorInfo::new(
-                ErrorCode::InvalidArgument,
-                "no files selected",
-            ));
+            return Err(Status::new(status::INVALID_ARGUMENT));
         }
         let live = LiveSources {
             files: files.into_iter().map(OpenFile).enumerate().collect(),
@@ -399,11 +383,9 @@ async fn submit(core: &Arc<Shared>, live: LiveSources, group: &str) -> Result<St
                 id: id.clone(),
                 kind: JobKind::Import { group_id: group },
                 state: if state.background {
-                    JobState::Paused {
-                        reason: PauseReason::Background,
-                    }
+                    JobState::new(status::PAUSED_BACKGROUND)
                 } else {
-                    JobState::Queued
+                    JobState::new(status::QUEUED)
                 },
                 progress: JobProgress {
                     done: 0,
@@ -496,14 +478,14 @@ fn run_one(core: &Arc<Shared>, lane: BackgroundWork) -> bool {
         let mut started = Ok(());
         if job.cancelled {
             cancel.cancel();
-        } else if job.info.state != JobState::Running {
-            job.info.state = JobState::Running;
+        } else if job.info.state.status.code != status::RUNNING {
+            job.info.state = JobState::new(status::RUNNING);
             started = store::save_job(&state.db, &job);
             if started.is_ok() {
                 state.jobs.insert(id.clone(), job.clone());
                 if let Some(watcher) = state.watchers.get(&id) {
                     watcher.send(JobEvent::StateChanged {
-                        state: JobState::Running,
+                        state: job.info.state.clone(),
                     });
                 }
                 core.change([DataChange::Jobs]);
@@ -526,15 +508,13 @@ fn run_one(core: &Arc<Shared>, lane: BackgroundWork) -> bool {
         let previous = &state.jobs[&id];
         let previous_state = previous.info.state.clone();
         job.cancelled |= previous.cancelled;
-        if job.cancelled && job.info.state == JobState::Completed {
-            job.info.state = JobState::Cancelled;
+        if job.cancelled && job.info.state.status.code == status::OK {
+            job.info.state = JobState::new(status::CANCELLED);
         }
         if job.info.state.terminal() {
             job.info.finished_at = Some(now_ms());
         } else if state.paused(lane) && !job.cancelled {
-            job.info.state = JobState::Paused {
-                reason: PauseReason::Background,
-            };
+            job.info.state = JobState::new(status::PAUSED_BACKGROUND);
         }
         let checkpoint = match &result {
             Err(error) => Err(error.clone()),
@@ -612,7 +592,7 @@ fn cleanup_finished_stage(
     Ok(())
 }
 
-fn fail_job(core: &Arc<Shared>, mut job: ImportJob, live: LiveSources, error: ErrorInfo) {
+fn fail_job(core: &Arc<Shared>, mut job: ImportJob, live: LiveSources, error: Status) {
     drop(live);
     let mut tokens = std::collections::BTreeSet::new();
     for entry in &mut job.entries {
@@ -628,7 +608,7 @@ fn fail_job(core: &Arc<Shared>, mut job: ImportJob, live: LiveSources, error: Er
             release(core, &job.info.id, &token);
         }
     }
-    job.info.state = JobState::Failed { error };
+    job.info.state = JobState { status: error };
     job.info.finished_at = Some(now_ms());
     let cleanup = job
         .entries
@@ -645,9 +625,7 @@ fn fail_job(core: &Arc<Shared>, mut job: ImportJob, live: LiveSources, error: Er
     job.cancelled |= state.jobs[&job.info.id].cancelled;
     if let Err(error) = cleanup.and_then(|()| store::save_job(&state.db, &job)) {
         // Preserve the last durable checkpoint if cleanup or storage still fails.
-        job.info.state = JobState::Failed {
-            error: ErrorInfo::new(error.code, "could not finalize failed import checkpoint"),
-        };
+        job.info.state = JobState { status: error };
     }
     if let Some(watcher) = state.watchers.remove(&job.info.id) {
         watcher.send(JobEvent::StateChanged {
@@ -723,10 +701,14 @@ fn step(
             if let Phase::Staged(staged) = &job.entries[index].phase {
                 discard_unpublished(core, staged)?;
             }
-            return Ok(Some(record(job, index, ImportOutcome::NotProcessed)));
+            return Ok(Some(record(
+                job,
+                index,
+                ImportOutcome::new(Status::new(status::NOT_PROCESSED)),
+            )));
         }
         close_folder(core, job, live);
-        job.info.state = JobState::Cancelled;
+        job.info.state = JobState::new(status::CANCELLED);
         return Ok(None);
     }
 
@@ -735,9 +717,9 @@ fn step(
             let listing = folder_source(core, folder, live).and_then(|source| match source {
                 Some(source) => match source.0.list_entries() {
                     Ok(entries) => Ok(Some(entries)),
-                    Err(AdapterError::NotFound | AdapterError::PermissionDenied) if source.1 => {
-                        Ok(None)
-                    }
+                    Err(AdapterError {
+                        code: status::NOT_FOUND | status::FILE_PERMISSION_DENIED,
+                    }) if source.1 => Ok(None),
                     Err(error) => Err(error),
                 },
                 None => Ok(None),
@@ -762,7 +744,11 @@ fn step(
                         phase: Phase::Pending,
                     });
                     job.info.progress.total = 1;
-                    return Ok(Some(record(job, 0, ImportOutcome::Interrupted)));
+                    return Ok(Some(record(
+                        job,
+                        0,
+                        ImportOutcome::new(Status::new(status::SOURCE_GONE)),
+                    )));
                 }
                 Err(error) => {
                     close_folder(core, job, live);
@@ -797,8 +783,8 @@ fn step(
             }
             result => {
                 let outcome = match result {
-                    Ok(None) => ImportOutcome::Interrupted,
-                    Err(error) => ImportOutcome::Failed { error },
+                    Ok(None) => ImportOutcome::new(Status::new(status::SOURCE_GONE)),
+                    Err(error) => ImportOutcome::new(error),
                     Ok(Some(_)) => unreachable!("completed copy handled above"),
                 };
                 return Ok(Some(record(job, index, outcome)));
@@ -822,12 +808,12 @@ fn step(
             Ok(item) => item,
             Err(error) => {
                 discard_unpublished(core, &staged)?;
-                record(job, index, ImportOutcome::Failed { error })
+                record(job, index, ImportOutcome::new(error))
             }
         };
         return Ok(Some(item));
     }
-    job.info.state = JobState::Completed;
+    job.info.state = JobState::new(status::OK);
     Ok(None)
 }
 
@@ -912,7 +898,9 @@ fn file_source(
         if components.peek().is_none()
             || components.any(|component| !matches!(component, Component::Normal(_)))
         {
-            return Err(AdapterError::Unexpected);
+            return Err(AdapterError {
+                code: status::INTERNAL,
+            });
         }
         return match folder_source(core, folder, live)? {
             Some(folder) if folder.1 => {
@@ -938,7 +926,9 @@ fn resolve<T>(
 ) -> std::result::Result<Option<T>, AdapterError> {
     match result {
         Ok(source) => Ok(Some(source)),
-        Err(AdapterError::NotFound | AdapterError::PermissionDenied) => Ok(None),
+        Err(AdapterError {
+            code: status::NOT_FOUND | status::FILE_PERMISSION_DENIED,
+        }) => Ok(None),
         Err(error) => Err(error),
     }
 }
@@ -966,18 +956,13 @@ fn copy(
         check_cancel(cancel)?;
         let bytes = match source.0.read(READ_SIZE) {
             Ok(bytes) => bytes,
-            Err(AdapterError::NotFound | AdapterError::PermissionDenied)
-                if reopened && size == 0 =>
-            {
-                return Ok(None)
-            }
+            Err(AdapterError {
+                code: status::NOT_FOUND | status::FILE_PERMISSION_DENIED,
+            }) if reopened && size == 0 => return Ok(None),
             Err(error) => return Err(error.into()),
         };
         if bytes.len() > READ_SIZE as usize {
-            return Err(ErrorInfo::new(
-                ErrorCode::FileUnreadable,
-                "adapter exceeded read size",
-            ));
+            return Err(Status::new(status::FILE_UNREADABLE));
         }
         if bytes.is_empty() {
             break;
@@ -988,7 +973,7 @@ fn copy(
         size += bytes.len() as i64;
     }
     if head != b"%PDF-" {
-        return Err(ErrorInfo::new(ErrorCode::NotPdf, "missing PDF signature"));
+        return Err(Status::new(status::NOT_PDF));
     }
     file.sync_all().map_err(disk_error)?;
     Ok(Some((digest.finalize().into(), size)))
@@ -1014,11 +999,15 @@ fn publish(
     check_cancel(cancel)?;
     if let Some(existing) = store::document_by_digest(&core.lock().db, &staged.digest)? {
         let outcome = if existing.id == id {
-            ImportOutcome::Imported { doc_id: id }
+            ImportOutcome {
+                doc_id: Some(id),
+                ..ImportOutcome::new(Status::new(status::OK))
+            }
         } else {
-            ImportOutcome::Skipped {
-                existing_doc_id: existing.id,
-                existing_name: existing.name,
+            ImportOutcome {
+                existing_doc_id: Some(existing.id),
+                existing_name: Some(existing.name),
+                ..ImportOutcome::new(Status::new(status::ALREADY_EXISTS))
             }
         };
         return Ok(record(job, entry, outcome));
@@ -1028,12 +1017,8 @@ fn publish(
         size: staged.size as u64,
     };
     let pdf = core.pdf.open(Arc::new(source))?;
-    let page_count = i32::try_from(pdf.page_count()).map_err(|_| {
-        ErrorInfo::new(
-            ErrorCode::PdfCorrupted,
-            "page count exceeds supported range",
-        )
-    })?;
+    let page_count =
+        i32::try_from(pdf.page_count()).map_err(|_| Status::new(status::PDF_CORRUPTED))?;
     let mut pages: Vec<PageGeometry> = Vec::new();
     let mut chunks = Vec::new();
     let mut offset = 0;
@@ -1045,10 +1030,7 @@ fn publish(
         offset += text.chars.len() as u64;
     }
     if chunks.is_empty() {
-        return Err(ErrorInfo::new(
-            ErrorCode::PdfNoText,
-            "PDF has no text layer",
-        ));
+        return Err(Status::new(status::PDF_NO_TEXT));
     }
     let _publishing = core
         .document_writes
@@ -1070,7 +1052,7 @@ fn publish(
     let group_id = match store::group(&state.db, group_id) {
         Ok(group) => group.id,
         // The group may have been removed after the user queued this import.
-        Err(error) if error.code == ErrorCode::NotFound => store::DEFAULT_GROUP.to_owned(),
+        Err(error) if error.code == status::NOT_FOUND => store::DEFAULT_GROUP.to_owned(),
         Err(error) => return Err(error),
     };
     let name = name.rsplit('/').next().expect("file name segment");
@@ -1087,7 +1069,7 @@ fn publish(
         page_count,
         file_size: staged.size,
         imported_at: now_ms(),
-        embedding: EmbeddingState::NotEmbedded,
+        embedding: EmbeddingState::not_started(),
         library_count: 0,
     };
     let tx = state.db.transaction()?;
@@ -1102,7 +1084,10 @@ fn publish(
     let item = record(
         &mut committed,
         entry,
-        ImportOutcome::Imported { doc_id: id },
+        ImportOutcome {
+            doc_id: Some(id),
+            ..ImportOutcome::new(Status::new(status::OK))
+        },
     );
     store::save_job(&tx, &committed)?;
     tx.commit()?;

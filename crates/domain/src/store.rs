@@ -1,12 +1,13 @@
 use crate::jobs::ImportJob;
 use crate::types::*;
-use mk_ports::{DocId, PageGeometry, Rect};
+use mk_ports::{status, DocId, PageGeometry, Rect};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::fs::{File, OpenOptions};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub(crate) const DEFAULT_GROUP: &str = "default";
+const METADATA_SCHEMA_VERSION: i32 = 2;
 
 pub(crate) fn now_ms() -> i64 {
     SystemTime::now()
@@ -17,10 +18,7 @@ pub(crate) fn now_ms() -> i64 {
 
 pub(crate) fn open(path: &Path) -> Result<(File, Connection)> {
     if !path.is_absolute() {
-        return Err(ErrorInfo::new(
-            ErrorCode::InvalidArgument,
-            "data_dir must be absolute",
-        ));
+        return Err(Status::new(status::INVALID_ARGUMENT));
     }
     std::fs::create_dir_all(path.join("pdf")).map_err(disk_error)?;
     std::fs::create_dir_all(path.join("staging")).map_err(disk_error)?;
@@ -31,47 +29,41 @@ pub(crate) fn open(path: &Path) -> Result<(File, Connection)> {
         .open(path.join("metadata.lock"))
         .map_err(disk_error)?;
     lock.try_lock().map_err(|error| match error {
-        std::fs::TryLockError::WouldBlock => {
-            ErrorInfo::new(ErrorCode::StorageLocked, "data_dir is already open")
-        }
+        std::fs::TryLockError::WouldBlock => Status::new(status::STORAGE_LOCKED),
         std::fs::TryLockError::Error(error) => disk_error(error),
     })?;
     let mut db = Connection::open(path.join("metadata.sqlite3"))?;
-    db.execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;")?;
     let version: i32 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    match version {
-        0 if !db.query_row("SELECT EXISTS (SELECT 1 FROM sqlite_schema)", [], |row| {
-            row.get::<_, bool>(0)
-        })? =>
-        {
-            let tx = db.transaction()?;
-            tx.execute_batch("
-                CREATE TABLE ids (id INTEGER PRIMARY KEY AUTOINCREMENT);
-                CREATE TABLE groups (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE);
-                INSERT INTO groups VALUES ('default', '');
-                CREATE TABLE documents (
-                    id TEXT PRIMARY KEY, digest BLOB NOT NULL UNIQUE, group_id TEXT NOT NULL REFERENCES groups(id),
-                    name TEXT NOT NULL, file_size INTEGER NOT NULL, page_count INTEGER NOT NULL,
-                    imported_at INTEGER NOT NULL, extractor_version INTEGER NOT NULL, chunker_version INTEGER NOT NULL
-                );
-                CREATE TABLE pages (
-                    doc TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
-                    page INTEGER NOT NULL, media TEXT NOT NULL, crop TEXT NOT NULL, rotation INTEGER NOT NULL,
-                    PRIMARY KEY (doc, page)
-                );
-                CREATE TABLE jobs (id TEXT PRIMARY KEY, payload TEXT NOT NULL);
-                CREATE TABLE deletions (doc TEXT PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE);
-                PRAGMA user_version = 1;
-            ")?;
-            tx.commit()?;
-        }
-        1 => {}
-        _ => {
-            return Err(ErrorInfo::new(
-                ErrorCode::StorageCorrupted,
-                "unknown metadata schema",
-            ))
-        }
+    if version != METADATA_SCHEMA_VERSION
+        && (version != 0
+            || db.query_row("SELECT EXISTS (SELECT 1 FROM sqlite_schema)", [], |row| {
+                row.get::<_, bool>(0)
+            })?)
+    {
+        return Err(Status::new(status::STORAGE_CORRUPTED));
+    }
+    db.execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;")?;
+    if version == 0 {
+        let tx = db.transaction()?;
+        tx.execute_batch("
+            CREATE TABLE ids (id INTEGER PRIMARY KEY AUTOINCREMENT);
+            CREATE TABLE groups (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE);
+            INSERT INTO groups VALUES ('default', '');
+            CREATE TABLE documents (
+                id TEXT PRIMARY KEY, digest BLOB NOT NULL UNIQUE, group_id TEXT NOT NULL REFERENCES groups(id),
+                name TEXT NOT NULL, file_size INTEGER NOT NULL, page_count INTEGER NOT NULL,
+                imported_at INTEGER NOT NULL, extractor_version INTEGER NOT NULL, chunker_version INTEGER NOT NULL
+            );
+            CREATE TABLE pages (
+                doc TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+                page INTEGER NOT NULL, media TEXT NOT NULL, crop TEXT NOT NULL, rotation INTEGER NOT NULL,
+                PRIMARY KEY (doc, page)
+            );
+            CREATE TABLE jobs (id TEXT PRIMARY KEY, payload TEXT NOT NULL);
+            CREATE TABLE deletions (doc TEXT PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE);
+        ")?;
+        tx.pragma_update(None, "user_version", METADATA_SCHEMA_VERSION)?;
+        tx.commit()?;
     }
     Ok((lock, db))
 }
@@ -158,10 +150,7 @@ pub(crate) fn documents(
             }
         }
         if !found {
-            return Err(ErrorInfo::new(
-                ErrorCode::InvalidArgument,
-                "invalid document cursor",
-            ));
+            return Err(Status::new(status::INVALID_ARGUMENT));
         }
     }
     let mut items = Vec::new();
@@ -193,7 +182,7 @@ fn read_document(row: &rusqlite::Row<'_>) -> rusqlite::Result<Document> {
         page_count: row.get(3)?,
         file_size: row.get(4)?,
         imported_at: row.get(5)?,
-        embedding: EmbeddingState::NotEmbedded,
+        embedding: EmbeddingState::not_started(),
         library_count: 0,
     })
 }
@@ -234,12 +223,11 @@ pub(crate) fn insert_document(
 
 fn encode_rect(rect: Rect) -> Result<String> {
     serde_json::to_string(&[rect.x, rect.y, rect.width, rect.height])
-        .map_err(|_| ErrorInfo::new(ErrorCode::Internal, "page geometry encoding"))
+        .map_err(|_| Status::new(status::INTERNAL))
 }
 
 pub(crate) fn save_job(db: &Connection, job: &ImportJob) -> Result<()> {
-    let payload = serde_json::to_string(job)
-        .map_err(|_| ErrorInfo::new(ErrorCode::Internal, "import checkpoint encoding"))?;
+    let payload = serde_json::to_string(job).map_err(|_| Status::new(status::INTERNAL))?;
     db.execute(
         "INSERT INTO jobs VALUES (?1, ?2) ON CONFLICT(id) DO UPDATE SET payload = excluded.payload",
         params![job.info.id, payload],
@@ -258,16 +246,13 @@ pub(crate) fn load_jobs(
     let tx = db.transaction()?;
     let mut recovered = std::collections::BTreeMap::new();
     for payload in jobs {
-        let mut job: ImportJob = serde_json::from_str(&payload).map_err(|_| {
-            ErrorInfo::new(ErrorCode::StorageCorrupted, "invalid import checkpoint")
-        })?;
+        let mut job: ImportJob =
+            serde_json::from_str(&payload).map_err(|_| Status::new(status::STORAGE_CORRUPTED))?;
         if job.expired(now_ms()) {
             tx.execute("DELETE FROM jobs WHERE id = ?1", [&job.info.id])?;
         } else {
             if !job.info.state.terminal() {
-                job.info.state = JobState::Paused {
-                    reason: PauseReason::Background,
-                };
+                job.info.state = JobState::new(status::PAUSED_BACKGROUND);
                 save_job(&tx, &job)?;
             }
             recovered.insert(job.info.id.clone(), job);

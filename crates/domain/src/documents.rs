@@ -1,5 +1,5 @@
 use crate::{store, types::*, Shared};
-use mk_ports::{DocId, IndexStore};
+use mk_ports::{status, DocId, IndexStore};
 use rusqlite::{params, Connection};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -21,10 +21,7 @@ impl GroupService {
                     params![id, name],
                 )?;
                 if inserted == 0 {
-                    return Err(ErrorInfo::new(
-                        ErrorCode::NameConflict,
-                        "group name already exists",
-                    ));
+                    return Err(Status::new(status::NAME_CONFLICT));
                 }
                 core.change([DataChange::Groups]);
                 store::group(&state.db, &id)
@@ -44,10 +41,7 @@ impl GroupService {
                     params![name, id],
                 )?;
                 if updated == 0 {
-                    return Err(ErrorInfo::new(
-                        ErrorCode::NameConflict,
-                        "group name already exists",
-                    ));
+                    return Err(Status::new(status::NAME_CONFLICT));
                 }
                 core.change([DataChange::Groups]);
                 store::group(&state.db, &id)
@@ -80,10 +74,7 @@ impl GroupService {
 
 fn require_custom_group(id: &str) -> Result<()> {
     if id == store::DEFAULT_GROUP {
-        return Err(ErrorInfo::new(
-            ErrorCode::NotAllowed,
-            "default group cannot be changed",
-        ));
+        return Err(Status::new(status::NOT_ALLOWED));
     }
     Ok(())
 }
@@ -91,10 +82,7 @@ fn require_custom_group(id: &str) -> Result<()> {
 fn valid_name(name: &str) -> Result<String> {
     let name = name.trim();
     if name.is_empty() || name.chars().count() > 200 {
-        return Err(ErrorInfo::new(
-            ErrorCode::InvalidArgument,
-            "name must contain 1 to 200 characters",
-        ));
+        return Err(Status::new(status::INVALID_ARGUMENT));
     }
     Ok(name.to_owned())
 }
@@ -108,10 +96,7 @@ impl DocumentService {
         page: PageRequest,
     ) -> Result<DocumentPage> {
         if !(1..=200).contains(&page.limit) {
-            return Err(ErrorInfo::new(
-                ErrorCode::InvalidArgument,
-                "page limit must be 1 to 200",
-            ));
+            return Err(Status::new(status::INVALID_ARGUMENT));
         }
         self.0
             .with(move |_, state| store::documents(&state.db, query, page))
@@ -206,10 +191,7 @@ impl DocumentService {
 
 fn document_ids(ids: &[DocId]) -> Result<std::collections::BTreeSet<DocId>> {
     if ids.is_empty() {
-        return Err(ErrorInfo::new(
-            ErrorCode::InvalidArgument,
-            "no documents selected",
-        ));
+        return Err(Status::new(status::INVALID_ARGUMENT));
     }
     Ok(ids.iter().cloned().collect())
 }

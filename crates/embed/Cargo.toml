@@ -8,6 +8,7 @@ metal = []
 
 [dependencies]
 mk-ports = { path = "../ports" }
+unicode-normalization = "=0.1.26"
 
 [build-dependencies]
 bindgen = "=0.73.2"

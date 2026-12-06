@@ -10,6 +10,7 @@ use std::{
 use mk_ports::{
     CancelToken, EmbeddingFailure, EmbeddingProfile, Pooling, PortError, Result, Vector,
 };
+use unicode_normalization::UnicodeNormalization;
 
 use crate::EmbedOptions;
 
@@ -164,9 +165,18 @@ impl Session {
         unsafe { ffi::llama_model_get_vocab(self.model.0.as_ptr()) }
     }
 
-    pub(crate) fn count_tokens(&self, text: &str) -> usize {
+    fn prepare_body(&self, text: &str) -> (String, usize) {
+        // Trim Unicode whitespace from the NFC output. Changing this rule changes stored vectors
+        // (see the 2026-12-07 embedding preprocessing version proposal).
+        let mut body: String = text.nfc().skip_while(|c| c.is_whitespace()).collect();
+        body.truncate(body.trim_end_matches(char::is_whitespace).len());
         // The infallible port treats inputs outside the C ABI's range as over budget.
-        token_count(self.vocab(), text, false).unwrap_or(usize::MAX)
+        let count = token_count(self.vocab(), &body, false).unwrap_or(usize::MAX);
+        (body, count)
+    }
+
+    pub(crate) fn count_tokens(&self, text: &str) -> usize {
+        self.prepare_body(text).1
     }
 
     pub(crate) fn prepare(
@@ -175,15 +185,16 @@ impl Session {
         prefix: &str,
         max_tokens: u32,
     ) -> Result<Vec<ffi::llama_token>> {
-        if self.count_tokens(text) > max_tokens as usize {
+        let (body, count) = self.prepare_body(text);
+        if body.is_empty() || count > max_tokens as usize {
             return Err(PortError::InvalidArgument);
         }
         let mut formatted = String::new();
         formatted
-            .try_reserve_exact(prefix.len() + text.len())
+            .try_reserve_exact(prefix.len() + body.len())
             .map_err(|_| PortError::OutOfMemory)?;
         formatted.push_str(prefix);
-        formatted.push_str(text);
+        formatted.push_str(&body);
         let vocab = self.vocab();
         let length = token_count(vocab, &formatted, true).ok_or(PortError::InvalidArgument)?;
         if length == 0 || length > self.token_limit {
@@ -321,16 +332,60 @@ fn normalize(values: &[f32]) -> Result<Vector> {
     Ok(Vector(normalized))
 }
 
-#[cfg(all(test, not(feature = "metal")))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::num::NonZeroUsize;
 
+    #[test]
+    fn prepared_token_ids_match_for_canonical_and_trimmed_bodies() {
+        let options = EmbedOptions {
+            threads: NonZeroUsize::new(2).unwrap(),
+            batch_size: NonZeroUsize::new(1).unwrap(),
+        };
+        for stories in [true, false] {
+            let (descriptor, path) = crate::test_support::model(stories);
+            let profile = &descriptor.profile;
+            let session = Session::load(path, profile, options).unwrap();
+            for prefix in [&profile.document_prefix, &profile.query_prefix] {
+                for (left, right) in [
+                    ("e\u{301}", "é"),
+                    ("a\u{301}\u{323}", "a\u{323}\u{301}"),
+                    ("\u{a0} alpha \r\n\u{3000}", "alpha"),
+                ] {
+                    let left = session.prepare(left, prefix, profile.max_tokens).unwrap();
+                    let right = session.prepare(right, prefix, profile.max_tokens).unwrap();
+                    assert_eq!(left, right, "{} {prefix:?}", descriptor.name);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn empty_prepared_body_is_rejected_even_with_a_prefix() {
+        let (descriptor, path) = crate::test_support::model(true);
+        let options = EmbedOptions {
+            threads: NonZeroUsize::new(2).unwrap(),
+            batch_size: NonZeroUsize::new(1).unwrap(),
+        };
+        let profile = &descriptor.profile;
+        let session = Session::load(path, profile, options).unwrap();
+        for body in ["", " \t\n\u{a0}\u{3000}"] {
+            assert_eq!(
+                session.prepare(body, &profile.query_prefix, profile.max_tokens),
+                Err(PortError::InvalidArgument)
+            );
+            assert_eq!(session.count_tokens(body), 0);
+        }
+    }
+
+    #[cfg(not(feature = "metal"))]
     unsafe extern "C" fn cancel_while_computing(data: *mut c_void) -> bool {
         unsafe { (&*data.cast::<CancelToken>()).cancel() };
         false
     }
 
+    #[cfg(not(feature = "metal"))]
     #[test]
     fn final_batch_reports_cancelled_when_native_cpu_finishes() {
         let (descriptor, path) = crate::test_support::model(true);

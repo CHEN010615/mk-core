@@ -111,6 +111,7 @@ fn main() {
         query_prefix: String::new(),
         pooling: Pooling::Mean,
         quantization: "synthetic-f32".into(),
+        preprocessing_version: 1,
     };
     let mut text_seed = 0xb3c5_2026_1202;
     let mut vector_seed = 0xb3c5_2026_1203;

@@ -89,7 +89,9 @@ CREATE TABLE profiles (
     query_prefix TEXT NOT NULL,
     pooling INTEGER NOT NULL,
     quantization TEXT NOT NULL,
-    UNIQUE (model_id, model_sha256, dimensions, max_tokens, document_prefix, query_prefix, pooling, quantization)
+    preprocessing_version INTEGER NOT NULL,
+    UNIQUE (model_id, model_sha256, dimensions, max_tokens, document_prefix, query_prefix,
+            pooling, quantization, preprocessing_version)
 ) STRICT;
 
 CREATE TABLE vectors (

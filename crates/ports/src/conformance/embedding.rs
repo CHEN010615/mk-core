@@ -93,7 +93,44 @@ pub fn embedder_suite(
     require(
         embedder.embed_query(over_limit, &cancel) == Err(PortError::InvalidArgument),
         "query input over token limit is rejected",
-    )
+    )?;
+
+    for (body, equivalent, behavior) in [
+        (
+            "alpha",
+            "\talpha \u{2003}",
+            "surrounding whitespace does not change embeddings",
+        ),
+        (
+            "café 가나다",
+            "cafe\u{301} \u{1100}\u{1161}나다",
+            "canonically equivalent bodies produce the same embeddings",
+        ),
+    ] {
+        let batch = embedder.embed_documents(&[body, equivalent], &cancel)?;
+        require(
+            batch.len() == 2
+                && same_vector(&batch[0], &batch[1])
+                && same_vector(
+                    &embedder.embed_query(body, &cancel)?,
+                    &embedder.embed_query(equivalent, &cancel)?,
+                ),
+            behavior,
+        )?;
+        require(
+            embedder.count_tokens(body) == embedder.count_tokens(equivalent),
+            "count_tokens counts the preprocessed body",
+        )?;
+    }
+    for blank in ["", " \t\u{2003}"] {
+        require(
+            embedder.embed_documents(&[texts[0], blank], &cancel)
+                == Err(PortError::InvalidArgument)
+                && embedder.embed_query(blank, &cancel) == Err(PortError::InvalidArgument),
+            "empty preprocessed bodies are rejected",
+        )?;
+    }
+    Ok(())
 }
 
 /// Loads two fixture models without unloading the first handle. Paths refer to local test resources.
@@ -124,5 +161,15 @@ pub fn embedder_factory_suite(
     require(
         b.profile() == second.profile && same_vector(&b.embed_query("alpha", &cancel)?, &b_query),
         "first model use leaves second model unaffected",
+    )?;
+
+    let mut unsupported = first.clone();
+    unsupported.profile.preprocessing_version = u32::MAX;
+    require(
+        matches!(
+            factory.load(&unsupported, first_path),
+            Err(PortError::InvalidArgument)
+        ),
+        "unsupported preprocessing version is rejected",
     )
 }

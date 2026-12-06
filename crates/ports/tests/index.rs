@@ -5,8 +5,8 @@ use std::sync::Mutex;
 use mk_ports::conformance::{index_store_suite, SuiteError};
 use mk_ports::fake::FakeIndexStore;
 use mk_ports::{
-    CancelToken, Chunk, ChunkId, DocId, DocSet, EmbeddingProfile, IndexHit, IndexStore, Result,
-    Vector,
+    CancelToken, Chunk, ChunkId, DocId, DocSet, EmbeddingProfile, IndexHit, IndexStore, PortError,
+    Result, Vector,
 };
 
 #[test]
@@ -14,11 +14,19 @@ fn fake_index_passes_the_store_contract() {
     index_store_suite(|| Ok(Box::new(FakeIndexStore::default()))).unwrap();
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy)]
+enum IndexFault {
+    LexicalScope,
+    LexicalHighlights,
+    ProfileVersion,
+    VectorCount,
+    FailedVectorWrite,
+}
+
 struct BrokenIndex {
     index: FakeIndexStore,
     stored_docs: Mutex<DocSet>,
-    ignore_scope: bool,
+    fault: IndexFault,
 }
 
 impl IndexStore for BrokenIndex {
@@ -38,7 +46,29 @@ impl IndexStore for BrokenIndex {
         profile: &EmbeddingProfile,
         vectors: &[Vector],
     ) -> Result<()> {
-        self.index.put_vectors(doc, profile, vectors)
+        if matches!(self.fault, IndexFault::ProfileVersion) {
+            let profile = EmbeddingProfile {
+                preprocessing_version: 1,
+                ..profile.clone()
+            };
+            return self.index.put_vectors(doc, &profile, vectors);
+        }
+        let result = self.index.put_vectors(doc, profile, vectors);
+        if result == Err(PortError::InvalidArgument) {
+            match self.fault {
+                IndexFault::VectorCount => return Ok(()),
+                IndexFault::FailedVectorWrite => {
+                    // The changed top score stays higher than the second hit's score.
+                    self.index.put_vectors(
+                        doc,
+                        profile,
+                        &[Vector(vec![0.8, 0.6]), vectors[0].clone()],
+                    )?;
+                }
+                _ => {}
+            }
+        }
+        result
     }
 
     fn vector_profiles(&self, doc: &DocId) -> Result<Vec<EmbeddingProfile>> {
@@ -73,14 +103,16 @@ impl IndexStore for BrokenIndex {
         docs: &DocSet,
         cancel: &CancelToken,
     ) -> Result<Vec<IndexHit>> {
-        if self.ignore_scope {
+        if matches!(self.fault, IndexFault::LexicalScope) {
             return self
                 .index
                 .search_lexical(q, k, &self.stored_docs.lock().unwrap(), cancel);
         }
         let mut hits = self.index.search_lexical(q, k, docs, cancel)?;
-        for hit in &mut hits {
-            hit.matches.clear();
+        if matches!(self.fault, IndexFault::LexicalHighlights) {
+            for hit in &mut hits {
+                hit.matches.clear();
+            }
         }
         Ok(hits)
     }
@@ -94,23 +126,46 @@ impl IndexStore for BrokenIndex {
     }
 }
 
-#[test]
-fn index_suite_rejects_lexical_hits_outside_the_requested_documents() {
+fn rejects(fault: IndexFault, violation: &'static str) {
     assert_eq!(
         index_store_suite(|| Ok(Box::new(BrokenIndex {
-            ignore_scope: true,
-            ..BrokenIndex::default()
+            index: FakeIndexStore::default(),
+            stored_docs: Mutex::default(),
+            fault,
         }))),
-        Err(SuiteError::Violation("lexical search document scope")),
+        Err(SuiteError::Violation(violation)),
     );
 }
 
 #[test]
+fn index_suite_rejects_lexical_hits_outside_the_requested_documents() {
+    rejects(IndexFault::LexicalScope, "lexical search document scope");
+}
+
+#[test]
 fn index_suite_rejects_lexical_hits_missing_highlight_ranges() {
-    assert_eq!(
-        index_store_suite(|| Ok(Box::new(BrokenIndex::default()))),
-        Err(SuiteError::Violation(
-            "short CJK matches include original-text highlights"
-        )),
+    rejects(
+        IndexFault::LexicalHighlights,
+        "short CJK matches include original-text highlights",
+    );
+}
+
+#[test]
+fn index_suite_detects_aliasing_preprocessing_versions() {
+    rejects(
+        IndexFault::ProfileVersion,
+        "profiles that differ only by preprocessing version retain separate vectors",
+    );
+}
+
+#[test]
+fn index_suite_detects_bad_vector_count_handling() {
+    rejects(
+        IndexFault::VectorCount,
+        "a mismatched vector count is rejected",
+    );
+    rejects(
+        IndexFault::FailedVectorWrite,
+        "a failed vector write preserves the original vectors",
     );
 }

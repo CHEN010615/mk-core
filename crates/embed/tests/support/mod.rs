@@ -51,6 +51,7 @@ pub(crate) fn model(stories: bool) -> &'static (ModelDescriptor, PathBuf) {
                     query_prefix: "query: ".into(),
                     pooling,
                     quantization: quantization.into(),
+                    preprocessing_version: 1,
                 },
                 name: name.into(),
                 download_urls: vec![url.into()],

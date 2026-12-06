@@ -31,6 +31,7 @@ fn profile() -> EmbeddingProfile {
         query_prefix: "query: ".into(),
         pooling: Pooling::Mean,
         quantization: "q8".into(),
+        preprocessing_version: 1,
     }
 }
 

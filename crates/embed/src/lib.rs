@@ -19,6 +19,9 @@ use mk_ports::{
 
 use native::{check_cancelled, Session};
 
+/// Version of body preprocessing supported by this backend.
+pub const PREPROCESSING_VERSION: u32 = 1;
+
 /// Thread and document batch limits from the device profile.
 #[derive(Clone, Copy, Debug)]
 pub struct EmbedOptions {
@@ -37,6 +40,9 @@ impl LlamaEmbedderFactory {
 
 impl EmbedderFactory for LlamaEmbedderFactory {
     fn load(&self, descriptor: &ModelDescriptor, model_file: &Path) -> Result<Arc<dyn Embedder>> {
+        if descriptor.profile.preprocessing_version != PREPROCESSING_VERSION {
+            return Err(PortError::InvalidArgument);
+        }
         // Domain verifies the full GGUF SHA-256 when publishing the downloaded file.
         let profile = descriptor.profile.clone();
         let session = Session::load(model_file, &profile, self.0)?;

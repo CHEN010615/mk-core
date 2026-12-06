@@ -138,7 +138,8 @@ impl IndexStore for SqliteIndexStore {
     fn vector_profiles(&self, doc: &DocId) -> Result<Vec<EmbeddingProfile>> {
         let reader = self.reader();
         let mut stmt = sql(reader.prepare_cached(
-            "SELECT model_id, model_sha256, dimensions, max_tokens, document_prefix, query_prefix, pooling, quantization
+            "SELECT model_id, model_sha256, dimensions, max_tokens, document_prefix, query_prefix,
+                    pooling, quantization, preprocessing_version
              FROM profiles p WHERE EXISTS (
                  SELECT 1 FROM documents d JOIN chunks c USING(doc_key) JOIN vectors v ON v.chunk_rowid=c.rowid
                  WHERE d.doc_id=?1 AND v.profile_key=p.profile_key
@@ -305,6 +306,7 @@ mod tests {
             query_prefix: String::new(),
             pooling: Pooling::Mean,
             quantization: String::new(),
+            preprocessing_version: 1,
         };
         let doc = DocId("example".into());
         let chunk = Chunk {

@@ -1,12 +1,18 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use unicode_normalization::UnicodeNormalization;
+
 use crate::{
     CancelToken, Embedder, EmbedderFactory, EmbeddingProfile, ModelDescriptor, PortError, Result,
     Vector,
 };
 
 use super::check;
+
+fn preprocess(text: &str) -> String {
+    text.nfc().collect::<String>().trim().to_owned()
+}
 
 pub struct FakeEmbedder(EmbeddingProfile);
 
@@ -16,7 +22,8 @@ impl FakeEmbedder {
     }
 
     fn embed(&self, text: &str, prefix: &str) -> Result<Vector> {
-        if self.count_tokens(text) > self.0.max_tokens as usize {
+        let text = preprocess(text);
+        if text.is_empty() || text.chars().count() > self.0.max_tokens as usize {
             return Err(PortError::InvalidArgument);
         }
         // Fixed arithmetic keeps fixtures reproducible across host toolchains.
@@ -69,7 +76,7 @@ impl Embedder for FakeEmbedder {
 
     // The Fake treats each body Unicode scalar as one token.
     fn count_tokens(&self, text: &str) -> usize {
-        text.chars().count()
+        preprocess(text).chars().count()
     }
 }
 
@@ -78,6 +85,9 @@ pub struct FakeEmbedderFactory;
 
 impl EmbedderFactory for FakeEmbedderFactory {
     fn load(&self, descriptor: &ModelDescriptor, _: &Path) -> Result<Arc<dyn Embedder>> {
+        if descriptor.profile.preprocessing_version != 1 {
+            return Err(PortError::InvalidArgument);
+        }
         Ok(Arc::new(FakeEmbedder::new(descriptor.profile.clone())))
     }
 }

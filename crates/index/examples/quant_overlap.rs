@@ -46,6 +46,7 @@ fn profile(text: &str) -> (EmbeddingProfile, usize, usize) {
             _ => panic!("unknown pooling in manifest: {pooling}"),
         },
         quantization: weight_format.into(),
+        preprocessing_version: 1,
     };
     (
         profile,

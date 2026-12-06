@@ -78,7 +78,7 @@ fn page(text: &str) -> FakePage {
     }
 }
 
-async fn open(path: &Path, index: Arc<FakeIndexStore>, embedding: EmbeddingConfig) -> Core {
+async fn open(path: &Path, index: Arc<dyn IndexStore>, embedding: EmbeddingConfig) -> Core {
     Core::open(
         Config {
             data_dir: path.to_owned(),
@@ -1411,4 +1411,59 @@ async fn rolled_back_document_failure_is_counted_once_when_the_job_fails() {
     assert_eq!(job.state.status.code, status::INTERNAL);
     assert_eq!(job.progress.total, 2);
     assert_eq!(job.progress.done, 0);
+}
+
+#[tokio::test]
+async fn accepting_cancel_during_vector_publication_cannot_be_undone_by_settlement() {
+    let dir = tempfile::tempdir().unwrap();
+    let index = Arc::new(support::TestIndex::default());
+    let (entered, publishing) = tokio::sync::oneshot::channel();
+    let (release, wait) = mpsc::channel();
+    *index.put_gate.lock().unwrap() = Some((entered, wait));
+    let core = open(dir.path(), index.clone(), config(response(GGUF))).await;
+    core.jobs().enter_foreground().await.unwrap();
+    let docs = import(
+        &core,
+        &[("one.pdf", b"%PDF-one"), ("other.pdf", b"%PDF-other")],
+        "default",
+    )
+    .await;
+    let id = core
+        .vector_libraries()
+        .create_library("active", docs.iter().map(select).collect())
+        .await
+        .unwrap()
+        .embed_job
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), publishing)
+        .await
+        .unwrap()
+        .unwrap();
+    let db = rusqlite::Connection::open(dir.path().join("metadata.sqlite3")).unwrap();
+    db.execute_batch("CREATE TABLE observed_cancellation (cancelled INTEGER NOT NULL);
+        CREATE TRIGGER observe_cancellation AFTER UPDATE ON jobs WHEN NEW.id LIKE 'embed-%'
+        BEGIN INSERT INTO observed_cancellation VALUES (json_extract(NEW.payload, '$.cancelled')); END;").unwrap();
+    core.jobs().cancel_job(&id).await.unwrap();
+    release.send(()).unwrap();
+    assert_eq!(
+        result(&core, &id).await,
+        JobResult::Embed {
+            failed_docs: vec![docs[1].clone()]
+        }
+    );
+    assert_eq!(
+        core.jobs().get_job(&id).await.unwrap().state.status.code,
+        status::CANCELLED
+    );
+    assert_eq!(index.vector_profiles(&docs[0]).unwrap().len(), 1);
+    assert!(index.vector_profiles(&docs[1]).unwrap().is_empty());
+    let writes = db
+        .prepare("SELECT cancelled FROM observed_cancellation ORDER BY rowid")
+        .unwrap()
+        .query_map([], |row| row.get::<_, bool>(0))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    assert!(writes.len() >= 2);
+    assert!(writes.iter().all(|cancelled| *cancelled), "{writes:?}");
 }

@@ -52,7 +52,9 @@ pub(crate) fn enqueue(
             .optional()?
         {
             Some((Some(owner), _)) => {
-                existing = Some(owner);
+                if existing.is_none() || !payload(&jobs[&owner]).started {
+                    existing = Some(owner);
+                }
             }
             Some((None, status::OK)) => {}
             _ => unclaimed.push(doc),
@@ -428,6 +430,7 @@ fn settle(
     code: u32,
 ) -> Result<()> {
     let mut committed = job.clone();
+    committed.cancelled |= state.jobs[&job.info.id].cancelled;
     let tx = state.db.transaction()?;
     tx.execute(
         "UPDATE document_embeddings SET job = NULL, code = ?1 WHERE doc = ?2 AND profile = ?3",

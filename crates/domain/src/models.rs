@@ -102,7 +102,8 @@ impl Models {
             let paths = Paths::new(dir, sha);
             match model_file(db, sha)? {
                 Some(file) if file.pending => {
-                    recover_install(db, &paths, sha, &CancelToken::new())?;
+                    let checked = verify_install_intent(&paths, sha, &CancelToken::new())?;
+                    reconcile_install(db, &paths, sha, checked)?;
                 }
                 Some(ModelFile {
                     installed: Some(size),
@@ -366,7 +367,7 @@ pub(crate) fn queue_download(
         Payload::Download(DownloadJob { sha }),
         JobProgress {
             done: downloadable_progress(partial)?,
-            total: entry.download_size as i64,
+            total: downloadable_progress(entry.download_size.max(partial))?,
             unit: ProgressUnit::Bytes,
             eta_seconds: None,
         },
@@ -389,7 +390,10 @@ pub(crate) fn download_step(core: &Arc<Shared>, job: &mut Job, cancel: &CancelTo
     let checkpoint = model_file(&core.lock().db, &sha)?;
     if let Some(file) = &checkpoint {
         let installed = if file.pending {
-            recover_install(&core.lock().db, &path, &sha, cancel)?
+            let checked = verify_install_intent(&path, &sha, cancel)?;
+            let state = core.lock();
+            check_cancel(cancel)?;
+            reconcile_install(&state.db, &path, &sha, checked)?
         } else {
             file.installed
         };
@@ -578,30 +582,38 @@ fn checked_file(path: &Path, sha: &[u8; 32], cancel: &CancelToken) -> Result<i64
     downloadable_progress(file.metadata().map_err(disk_error)?.len())
 }
 
-fn recover_install(
-    db: &Connection,
-    paths: &Paths,
+fn verify_install_intent<'a>(
+    paths: &'a Paths,
     sha: &[u8; 32],
     cancel: &CancelToken,
-) -> Result<Option<i64>> {
+) -> Result<Option<(&'a Path, i64)>> {
     let path = if paths.final_file.try_exists().map_err(disk_error)? {
         &paths.final_file
     } else {
         &paths.partial
     };
     match checked_file(path, sha, cancel) {
-        Ok(size) => {
-            install(db, paths, sha, path, size)?;
-            Ok(Some(size))
-        }
-        Err(error) if error.code == status::MODEL_CHECKSUM_MISMATCH => {
-            remove_file(&paths.partial)?;
-            remove_file(&paths.final_file)?;
-            sync_directory(paths)?;
-            db.execute("DELETE FROM model_files WHERE sha = ?1", [sha.as_slice()])?;
-            Ok(None)
-        }
+        Ok(size) => Ok(Some((path, size))),
+        Err(error) if error.code == status::MODEL_CHECKSUM_MISMATCH => Ok(None),
         Err(error) => Err(error),
+    }
+}
+
+fn reconcile_install(
+    db: &Connection,
+    paths: &Paths,
+    sha: &[u8; 32],
+    checked: Option<(&Path, i64)>,
+) -> Result<Option<i64>> {
+    if let Some((path, size)) = checked {
+        install(db, paths, sha, path, size)?;
+        Ok(Some(size))
+    } else {
+        remove_file(&paths.partial)?;
+        remove_file(&paths.final_file)?;
+        sync_directory(paths)?;
+        db.execute("DELETE FROM model_files WHERE sha = ?1", [sha.as_slice()])?;
+        Ok(None)
     }
 }
 

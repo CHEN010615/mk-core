@@ -1,3 +1,6 @@
+mod index;
+pub use index::TestIndex;
+
 use mk_domain::{EmbeddingConfig, ModelCatalogEntry};
 use mk_ports::{Downloader, EmbedderFactory, EmbeddingProfile, ModelDescriptor, Pooling};
 use sha2::{Digest, Sha256};

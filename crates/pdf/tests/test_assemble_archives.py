@@ -52,6 +52,8 @@ class AssembleArchivesTest(unittest.TestCase):
             "licenses/android-ndk.txt" if "android" in target else "licenses/zlib.txt": "Third-party license",
             "lib/libpdfium.a": "static library fixture",
         }
+        if apple:
+            files["licenses/._bblanchon-build-scripts.txt"] = "AppleDouble metadata"
         with tarfile.open(fileobj=archive, mode="w:gz") as tar:
             for path, content in files.items():
                 data = content.encode()
@@ -90,6 +92,7 @@ class AssembleArchivesTest(unittest.TestCase):
         notes = (self.release / "release-notes.md").read_text()
         self.assertIn(REVISION, notes)
         self.assertIn("`licenses/android-ndk.txt`", notes)
+        self.assertNotIn("licenses/._", notes)
         for target, archive in self.archives.items():
             with self.subTest(target=target):
                 metadata = manifest["archives"][target]
@@ -99,6 +102,7 @@ class AssembleArchivesTest(unittest.TestCase):
                 self.assertEqual(metadata["bytes"], archive.stat().st_size)
                 self.assertEqual(metadata["patches"][CLANG_PATCH], "d" * 64)
                 self.assertIn("LICENSE", metadata["licenses"])
+                self.assertNotIn("licenses/._bblanchon-build-scripts.txt", metadata["licenses"])
                 self.assertIn(f"| `{archive.name}` | `{sha256}` |", notes)
                 self.assertEqual(archive.read_bytes(), (self.release / archive.name).read_bytes())
                 if "-apple-" in target:

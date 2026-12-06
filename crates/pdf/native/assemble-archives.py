@@ -49,10 +49,13 @@ def read_archive(directory, target, tag):
 
         for name in ("args.gn", "lib/libpdfium.a", "LICENSE", "licenses/bblanchon-build-scripts.txt"):
             tar.getmember(f"{target}/{name}")
+        # macOS tar may store AppleDouble metadata alongside the notices.
         licenses = ["LICENSE"] + sorted(
             member.name.removeprefix(f"{target}/")
             for member in tar.getmembers()
-            if member.isfile() and member.name.startswith(f"{target}/licenses/")
+            if member.isfile()
+            and member.name.startswith(f"{target}/licenses/")
+            and not Path(member.name).name.startswith("._")
         )
 
     runner, image_version = (directory / "runner.txt").read_text().splitlines()

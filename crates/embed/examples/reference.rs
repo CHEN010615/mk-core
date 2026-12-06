@@ -105,7 +105,25 @@ fn main() {
     let cancel = CancelToken::new();
 
     let max_tokens = descriptor.profile.max_tokens as usize;
-    let at_limit = vec!["a"; max_tokens].join(" ");
+    let at_limit = if descriptor.profile.pooling == Pooling::LastToken {
+        let decomposed = "e\u{301}";
+        let composed = "é";
+        assert_eq!(
+            embedder.count_tokens(decomposed),
+            embedder.count_tokens(composed)
+        );
+        assert_eq!(
+            embedder.embed_documents(&[decomposed], &cancel).unwrap(),
+            embedder.embed_documents(&[composed], &cancel).unwrap()
+        );
+        assert_eq!(
+            embedder.embed_query(decomposed, &cancel).unwrap(),
+            embedder.embed_query(composed, &cancel).unwrap()
+        );
+        format!("{decomposed}{}", " a".repeat(max_tokens - 1))
+    } else {
+        vec!["a"; max_tokens].join(" ")
+    };
     let over_limit = format!("{at_limit} a");
     assert_eq!(embedder.count_tokens(&at_limit), max_tokens);
     assert_eq!(embedder.count_tokens(&over_limit), max_tokens + 1);

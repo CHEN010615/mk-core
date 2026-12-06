@@ -2,7 +2,7 @@
 
 mod native;
 
-#[cfg(all(test, not(feature = "metal")))]
+#[cfg(test)]
 #[path = "../tests/support/mod.rs"]
 mod test_support;
 

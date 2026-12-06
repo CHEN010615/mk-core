@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     ffi::{c_char, c_void, CString},
     ops::Range,
     path::Path,
@@ -10,6 +11,7 @@ use std::{
 use mk_ports::{
     CancelToken, EmbeddingFailure, EmbeddingProfile, Pooling, PortError, Result, Vector,
 };
+use unicode_normalization::UnicodeNormalization;
 
 use crate::EmbedOptions;
 
@@ -49,6 +51,7 @@ pub(crate) struct Session {
     batch: Batch,
     context: Context,
     model: Model,
+    pooling: Pooling,
     pub(crate) batch_size: usize,
     pub(crate) token_limit: usize,
     pub(crate) submit_limit: usize,
@@ -154,6 +157,7 @@ impl Session {
             batch,
             context,
             model,
+            pooling: profile.pooling,
             batch_size,
             token_limit,
             submit_limit,
@@ -164,9 +168,19 @@ impl Session {
         unsafe { ffi::llama_model_get_vocab(self.model.0.as_ptr()) }
     }
 
-    pub(crate) fn count_tokens(&self, text: &str) -> usize {
+    fn prepare_body<'a>(&self, text: &'a str) -> (Cow<'a, str>, usize) {
+        // shortcut: catalog LastToken selects Qwen's NFC; revisit before adding another tokenizer.
+        let body = match self.pooling {
+            Pooling::LastToken => Cow::Owned(text.nfc().collect()),
+            Pooling::Mean => Cow::Borrowed(text),
+        };
         // The infallible port treats inputs outside the C ABI's range as over budget.
-        token_count(self.vocab(), text, false).unwrap_or(usize::MAX)
+        let count = token_count(self.vocab(), &body, false).unwrap_or(usize::MAX);
+        (body, count)
+    }
+
+    pub(crate) fn count_tokens(&self, text: &str) -> usize {
+        self.prepare_body(text).1
     }
 
     pub(crate) fn prepare(
@@ -175,15 +189,16 @@ impl Session {
         prefix: &str,
         max_tokens: u32,
     ) -> Result<Vec<ffi::llama_token>> {
-        if self.count_tokens(text) > max_tokens as usize {
+        let (body, count) = self.prepare_body(text);
+        if count > max_tokens as usize {
             return Err(PortError::InvalidArgument);
         }
         let mut formatted = String::new();
         formatted
-            .try_reserve_exact(prefix.len() + text.len())
+            .try_reserve_exact(prefix.len() + body.len())
             .map_err(|_| PortError::OutOfMemory)?;
         formatted.push_str(prefix);
-        formatted.push_str(text);
+        formatted.push_str(&body);
         let vocab = self.vocab();
         let length = token_count(vocab, &formatted, true).ok_or(PortError::InvalidArgument)?;
         if length == 0 || length > self.token_limit {
@@ -321,16 +336,34 @@ fn normalize(values: &[f32]) -> Result<Vector> {
     Ok(Vector(normalized))
 }
 
-#[cfg(all(test, not(feature = "metal")))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::num::NonZeroUsize;
 
+    #[test]
+    fn last_token_uses_identical_ids_for_canonical_equivalents() {
+        let (descriptor, path) = crate::test_support::model(true);
+        let options = EmbedOptions {
+            threads: NonZeroUsize::new(2).unwrap(),
+            batch_size: NonZeroUsize::new(1).unwrap(),
+        };
+        let profile = &descriptor.profile;
+        let session = Session::load(path, profile, options).unwrap();
+        for prefix in [&profile.document_prefix, &profile.query_prefix] {
+            let decomposed = session.prepare("e\u{301}", prefix, profile.max_tokens);
+            let composed = session.prepare("é", prefix, profile.max_tokens);
+            assert_eq!(decomposed.unwrap(), composed.unwrap());
+        }
+    }
+
+    #[cfg(not(feature = "metal"))]
     unsafe extern "C" fn cancel_while_computing(data: *mut c_void) -> bool {
         unsafe { (&*data.cast::<CancelToken>()).cancel() };
         false
     }
 
+    #[cfg(not(feature = "metal"))]
     #[test]
     fn final_batch_reports_cancelled_when_native_cpu_finishes() {
         let (descriptor, path) = crate::test_support::model(true);

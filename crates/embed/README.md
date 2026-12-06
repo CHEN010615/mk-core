@@ -9,6 +9,10 @@ cargo clippy --locked -p mk-embed --all-targets -- -D warnings
 
 The tests use the fixed MiniLM and TinyStories fixtures. They download the files on a cold cache and verify both checksums before loading. Set `MK_EMBED_MODELS_DIR` to an absolute path to reuse the files `minilm-q8.gguf` and `stories260k.gguf`.
 
+The current catalog uses `Pooling::LastToken` for Qwen3 and `Pooling::Mean` for E5. `mk-embed` applies NFC to the Qwen body before token counting, budget checks, and document and query tokenization. It appends the normalized body to the verbatim prefix. E5 receives the original body and uses its GGUF tokenizer's character map. Review the normalization selector before adding a model whose tokenizer needs different preprocessing for the same pooling mode.
+
+NFC can expand individual characters such as U+0344. The chunker's 499-scalar NFKD budget still bounds the NFC body because `NFKD(NFC(text)) == NFKD(text)` and compatibility decomposition emits at least one scalar per input scalar. This bounds the Qwen body to 499 NFC scalars and 1,996 UTF-8 bytes, below its 8,160 body-token budget for byte-level BPE. [Unicode normalization](https://www.unicode.org/reports/tr15/)
+
 On iOS, build both targets with Xcode, libclang and the `metal` feature. Metal builds use the system `patch` command to apply the checked-in host transfer fix after verifying the upstream archive. The fix stages single-tensor transfers through Metal-owned buffers because inference can pass sub-page host regions to Metal. The final consumer must link libc++, Foundation, Metal and MetalKit. The shader source is in the static archive.
 
 ```sh
@@ -35,4 +39,4 @@ cargo run --locked --release -p mk-embed --example reference -- \
   qwen "$scratch/qwen.gguf" "$scratch/reference.json"
 ```
 
-Use `e5` in both commands to check the E5 candidate. The Rust example also accepts the model and GGUF path alone to check only the input-length boundary. A digest-verified existing GGUF can be used in either mode.
+Use `e5` in both commands to check the E5 candidate. The Rust example accepts the model and GGUF path alone to check the input-length boundary and, for Qwen, that canonical equivalents produce identical counts and vectors. Add `--features metal` before `--` to run on macOS Metal. A digest-verified existing GGUF can be used in either mode.

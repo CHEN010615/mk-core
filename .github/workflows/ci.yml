@@ -12,6 +12,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # 绑定版本检查要找到和基线分支的合并基点
+          fetch-depth: 0
       - name: 安装 rust-toolchain.toml 锁定的工具链
         run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
@@ -36,3 +39,9 @@ jobs:
       - name: 检查提交的 UniFFI 绑定
         if: ${{ !cancelled() }}
         run: scripts/check-bindings.sh
+      - name: 绑定版本检查的自测
+        if: ${{ !cancelled() }}
+        run: scripts/test-check-bindings-version.sh
+      - name: 绑定变化时版本号必须变化
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        run: scripts/check-bindings-version.sh "origin/${{ github.base_ref }}"

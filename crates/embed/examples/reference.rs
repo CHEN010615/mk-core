@@ -104,27 +104,40 @@ fn main() {
     let embedder = factory.load(&descriptor, &path).unwrap();
     let cancel = CancelToken::new();
 
+    for (left, right) in [
+        ("e\u{301}", "é"),
+        ("a\u{301}\u{323}", "a\u{323}\u{301}"),
+        (" alpha", "alpha"),
+        ("alpha ", "alpha"),
+        ("alpha\n", "alpha"),
+        ("\u{a0}e\u{301}\u{3000}", "é"),
+    ] {
+        assert_eq!(embedder.count_tokens(left), embedder.count_tokens(right));
+        assert_eq!(
+            embedder.embed_documents(&[left], &cancel).unwrap(),
+            embedder.embed_documents(&[right], &cancel).unwrap()
+        );
+        assert_eq!(
+            embedder.embed_query(left, &cancel).unwrap(),
+            embedder.embed_query(right, &cancel).unwrap()
+        );
+    }
+    for blank in ["", " \t\n\u{a0}\u{3000}"] {
+        assert_eq!(embedder.count_tokens(blank), 0);
+        assert_eq!(
+            embedder.embed_documents(&[blank], &cancel),
+            Err(PortError::InvalidArgument)
+        );
+        assert_eq!(
+            embedder.embed_query(blank, &cancel),
+            Err(PortError::InvalidArgument)
+        );
+    }
+
     let max_tokens = descriptor.profile.max_tokens as usize;
-    let at_limit = if descriptor.profile.pooling == Pooling::LastToken {
-        let decomposed = "e\u{301}";
-        let composed = "é";
-        assert_eq!(
-            embedder.count_tokens(decomposed),
-            embedder.count_tokens(composed)
-        );
-        assert_eq!(
-            embedder.embed_documents(&[decomposed], &cancel).unwrap(),
-            embedder.embed_documents(&[composed], &cancel).unwrap()
-        );
-        assert_eq!(
-            embedder.embed_query(decomposed, &cancel).unwrap(),
-            embedder.embed_query(composed, &cancel).unwrap()
-        );
-        format!("{decomposed}{}", " a".repeat(max_tokens - 1))
-    } else {
-        vec!["a"; max_tokens].join(" ")
-    };
-    let over_limit = format!("{at_limit} a");
+    let filler = " a".repeat(max_tokens - embedder.count_tokens("é"));
+    let at_limit = format!(" e\u{301}{filler} \n");
+    let over_limit = format!(" e\u{301}{filler} a \n");
     assert_eq!(embedder.count_tokens(&at_limit), max_tokens);
     assert_eq!(embedder.count_tokens(&over_limit), max_tokens + 1);
     let start = Instant::now();

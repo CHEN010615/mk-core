@@ -1,5 +1,4 @@
 use std::{
-    borrow::Cow,
     ffi::{c_char, c_void, CString},
     ops::Range,
     path::Path,
@@ -51,7 +50,6 @@ pub(crate) struct Session {
     batch: Batch,
     context: Context,
     model: Model,
-    pooling: Pooling,
     pub(crate) batch_size: usize,
     pub(crate) token_limit: usize,
     pub(crate) submit_limit: usize,
@@ -157,7 +155,6 @@ impl Session {
             batch,
             context,
             model,
-            pooling: profile.pooling,
             batch_size,
             token_limit,
             submit_limit,
@@ -168,12 +165,11 @@ impl Session {
         unsafe { ffi::llama_model_get_vocab(self.model.0.as_ptr()) }
     }
 
-    fn prepare_body<'a>(&self, text: &'a str) -> (Cow<'a, str>, usize) {
-        // shortcut: catalog LastToken selects Qwen's NFC; revisit before adding another tokenizer.
-        let body = match self.pooling {
-            Pooling::LastToken => Cow::Owned(text.nfc().collect()),
-            Pooling::Mean => Cow::Borrowed(text),
-        };
+    fn prepare_body(&self, text: &str) -> (String, usize) {
+        // Trim Unicode whitespace from the NFC output. Changing this rule changes stored vectors
+        // (see the 2026-12-07 embedding preprocessing version proposal).
+        let mut body: String = text.nfc().skip_while(|c| c.is_whitespace()).collect();
+        body.truncate(body.trim_end_matches(char::is_whitespace).len());
         // The infallible port treats inputs outside the C ABI's range as over budget.
         let count = token_count(self.vocab(), &body, false).unwrap_or(usize::MAX);
         (body, count)
@@ -190,7 +186,7 @@ impl Session {
         max_tokens: u32,
     ) -> Result<Vec<ffi::llama_token>> {
         let (body, count) = self.prepare_body(text);
-        if count > max_tokens as usize {
+        if body.is_empty() || count > max_tokens as usize {
             return Err(PortError::InvalidArgument);
         }
         let mut formatted = String::new();
@@ -342,7 +338,31 @@ mod tests {
     use std::num::NonZeroUsize;
 
     #[test]
-    fn last_token_uses_identical_ids_for_canonical_equivalents() {
+    fn prepared_token_ids_match_for_canonical_and_trimmed_bodies() {
+        let options = EmbedOptions {
+            threads: NonZeroUsize::new(2).unwrap(),
+            batch_size: NonZeroUsize::new(1).unwrap(),
+        };
+        for stories in [true, false] {
+            let (descriptor, path) = crate::test_support::model(stories);
+            let profile = &descriptor.profile;
+            let session = Session::load(path, profile, options).unwrap();
+            for prefix in [&profile.document_prefix, &profile.query_prefix] {
+                for (left, right) in [
+                    ("e\u{301}", "é"),
+                    ("a\u{301}\u{323}", "a\u{323}\u{301}"),
+                    ("\u{a0} alpha \r\n\u{3000}", "alpha"),
+                ] {
+                    let left = session.prepare(left, prefix, profile.max_tokens).unwrap();
+                    let right = session.prepare(right, prefix, profile.max_tokens).unwrap();
+                    assert_eq!(left, right, "{} {prefix:?}", descriptor.name);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn empty_prepared_body_is_rejected_even_with_a_prefix() {
         let (descriptor, path) = crate::test_support::model(true);
         let options = EmbedOptions {
             threads: NonZeroUsize::new(2).unwrap(),
@@ -350,10 +370,12 @@ mod tests {
         };
         let profile = &descriptor.profile;
         let session = Session::load(path, profile, options).unwrap();
-        for prefix in [&profile.document_prefix, &profile.query_prefix] {
-            let decomposed = session.prepare("e\u{301}", prefix, profile.max_tokens);
-            let composed = session.prepare("é", prefix, profile.max_tokens);
-            assert_eq!(decomposed.unwrap(), composed.unwrap());
+        for body in ["", " \t\n\u{a0}\u{3000}"] {
+            assert_eq!(
+                session.prepare(body, &profile.query_prefix, profile.max_tokens),
+                Err(PortError::InvalidArgument)
+            );
+            assert_eq!(session.count_tokens(body), 0);
         }
     }
 

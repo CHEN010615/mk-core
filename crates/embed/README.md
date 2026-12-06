@@ -9,7 +9,7 @@ cargo clippy --locked -p mk-embed --all-targets -- -D warnings
 
 The tests use the fixed MiniLM and TinyStories fixtures. They download the files on a cold cache and verify both checksums before loading. Set `MK_EMBED_MODELS_DIR` to an absolute path to reuse the files `minilm-q8.gguf` and `stories260k.gguf`.
 
-The current catalog uses `Pooling::LastToken` for Qwen3 and `Pooling::Mean` for E5. `mk-embed` applies NFC to the Qwen body before token counting, budget checks, and document and query tokenization. It appends the normalized body to the verbatim prefix. E5 receives the original body and uses its GGUF tokenizer's character map. Review the normalization selector before adding a model whose tokenizer needs different preprocessing for the same pooling mode.
+For every model, `mk-embed` normalizes the body to NFC, then trims leading and trailing `char::is_whitespace` characters. Token counting, budget checks, and document and query embedding use that same body. Embedding appends it to the verbatim prefix. An empty prepared body counts as zero tokens and returns `InvalidArgument` when embedded. Changing this rule changes stored vectors. Versioning is tracked in the integration repo proposal `2026-12-07-embedding-preprocessing-version`.
 
 NFC can expand individual characters such as U+0344. The chunker's 499-scalar NFKD budget still bounds the NFC body because `NFKD(NFC(text)) == NFKD(text)` and compatibility decomposition emits at least one scalar per input scalar. This bounds the Qwen body to 499 NFC scalars and 1,996 UTF-8 bytes, below its 8,160 body-token budget for byte-level BPE. [Unicode normalization](https://www.unicode.org/reports/tr15/)
 
@@ -39,4 +39,4 @@ cargo run --locked --release -p mk-embed --example reference -- \
   qwen "$scratch/qwen.gguf" "$scratch/reference.json"
 ```
 
-Use `e5` in both commands to check the E5 candidate. The Rust example accepts the model and GGUF path alone to check the input-length boundary and, for Qwen, that canonical equivalents produce identical counts and vectors. Add `--features metal` before `--` to run on macOS Metal. A digest-verified existing GGUF can be used in either mode.
+Use `e5` in both commands to check the E5 candidate. With only the model and GGUF path, the Rust example checks canonical equivalents, surrounding whitespace, empty bodies, and the body token limit. Add `--features metal` before `--` to run on macOS Metal. A digest-verified existing GGUF can be used in either mode.

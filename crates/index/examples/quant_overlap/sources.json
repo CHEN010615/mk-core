@@ -1,0 +1,52 @@
+{
+  "corpora": {
+    "zh": {
+      "title": "紅樓夢 (Dream of the Red Chamber)",
+      "url": "https://www.gutenberg.org/cache/epub/24264/pg24264.txt",
+      "file": "gutenberg-24264.txt",
+      "sha256": "ff1526996bf4b81807651921a85e5c1c0f1d1d123c9fa4553057ba6a3ec72011"
+    },
+    "en": {
+      "title": "Moby-Dick; or, The Whale",
+      "url": "https://www.gutenberg.org/cache/epub/15/pg15.txt",
+      "file": "gutenberg-15.txt",
+      "sha256": "cca79713fb2eb809daa7da6538018a0190a57d661b59f3a2b68ce4e137bbf8fc"
+    }
+  },
+  "e5_gguf_candidate": {
+    "model_id": "multilingual-e5-small-public-candidate",
+    "url": "https://huggingface.co/janusz-bit/multilingual-e5-small-gguf/resolve/57c0a8f1481a66ca991375e4f87311c9e4bd0cc5/multilingual-e5-small-q8_0.gguf",
+    "sha256": "3a98dd889ee152d923991c60df2fad21e39f7441a5ee302a0a050d5137993b60",
+    "weight_format": "Q8_0",
+    "mk_embed_revision": "0fda6989d10f30032517d0a07797a012014b57c5",
+    "llama_cpp_revision": "58bd04a058809625c626f84ca2b0158481fa8006"
+  },
+  "models": {
+    "qwen": {
+      "model_id": "qwen3-embedding-0.6b",
+      "repo": "Qwen/Qwen3-Embedding-0.6B",
+      "revision": "97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3",
+      "sha256": "0437e45c94563b09e13cb7a64478fc406947a93cb34a7e05870fc8dcd48e23fd",
+      "dimensions": 1024,
+      "context": 8192,
+      "max_tokens": 8160,
+      "pooling": "last",
+      "weight_format": "bf16",
+      "document_prefix": "",
+      "query_prefix": "Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery:"
+    },
+    "e5": {
+      "model_id": "multilingual-e5-small",
+      "repo": "intfloat/multilingual-e5-small",
+      "revision": "614241f622f53c4eeff9890bdc4f31cfecc418b3",
+      "sha256": "1a55775f53449dac10a2bcbc312469fac40b96d53198c407081a831f81c98477",
+      "dimensions": 384,
+      "context": 512,
+      "max_tokens": 500,
+      "pooling": "mean",
+      "weight_format": "f32",
+      "document_prefix": "passage: ",
+      "query_prefix": "query: "
+    }
+  }
+}

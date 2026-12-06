@@ -13,7 +13,7 @@ pub use streams::{ChangeStream, JobStream};
 pub use types::*;
 
 use jobs::{ImportJob, LiveSources};
-use mk_ports::{CancelToken, IndexStore, PdfExtractor};
+use mk_ports::{status, CancelToken, IndexStore, PdfExtractor};
 use rusqlite::Connection;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
@@ -43,10 +43,7 @@ impl Core {
         resolver: Arc<dyn SourceResolver>,
     ) -> Result<Self> {
         if config.max_threads == 0 || config.max_threads > Semaphore::MAX_PERMITS {
-            return Err(ErrorInfo::new(
-                ErrorCode::InvalidArgument,
-                "invalid blocking thread limit",
-            ));
+            return Err(Status::new(status::INVALID_ARGUMENT));
         }
         let runtime = Handle::current();
         background(move || {

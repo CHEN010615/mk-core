@@ -1,127 +1,90 @@
-use mk_ports::{DocId, PortError};
+use mk_ports::{status, DocId, PortError};
 use serde::{Deserialize, Serialize};
 
-pub type Result<T> = std::result::Result<T, ErrorInfo>;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ErrorCode {
-    InvalidArgument,
-    NotFound,
-    NameConflict,
-    NotAllowed,
-    Cancelled,
-    FileUnreadable,
-    FilePermissionDenied,
-    FileNotDownloaded,
-    NotPdf,
-    PdfNoText,
-    PdfEncrypted,
-    PdfCorrupted,
-    StorageFull,
-    StorageLocked,
-    StorageCorrupted,
-    OutOfMemory,
-    JobNotFinished,
-    JobConflict,
-    Internal,
-}
+pub type Result<T> = std::result::Result<T, Status>;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ErrorInfo {
-    pub code: ErrorCode,
+pub struct Status {
+    pub code: u32,
     pub retryable: bool,
-    pub detail: String,
 }
 
-impl ErrorInfo {
-    pub(crate) fn new(code: ErrorCode, detail: &'static str) -> Self {
+impl Status {
+    pub(crate) fn new(code: u32) -> Self {
         Self {
             code,
-            retryable: matches!(
-                code,
-                ErrorCode::FileUnreadable
-                    | ErrorCode::FileNotDownloaded
-                    | ErrorCode::StorageFull
-                    | ErrorCode::OutOfMemory
-                    | ErrorCode::JobNotFinished
-            ),
-            detail: detail.to_owned(),
+            retryable: status::retryable(code),
         }
     }
 }
 
-impl std::fmt::Display for ErrorInfo {
+impl std::fmt::Display for Status {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{:?}: {}", self.code, self.detail)
+        write!(f, "E{}", self.code)
     }
 }
 
-impl std::error::Error for ErrorInfo {}
+impl std::error::Error for Status {}
 
-impl From<rusqlite::Error> for ErrorInfo {
+impl From<rusqlite::Error> for Status {
     fn from(error: rusqlite::Error) -> Self {
         use rusqlite::ErrorCode as Sqlite;
         let code = match error {
             rusqlite::Error::SqliteFailure(error, _) => match error.code {
-                Sqlite::DiskFull => ErrorCode::StorageFull,
-                Sqlite::OutOfMemory => ErrorCode::OutOfMemory,
-                Sqlite::DatabaseCorrupt | Sqlite::NotADatabase => ErrorCode::StorageCorrupted,
-                _ => ErrorCode::Internal,
+                Sqlite::DiskFull => status::STORAGE_FULL,
+                Sqlite::OutOfMemory => status::OUT_OF_MEMORY,
+                Sqlite::DatabaseCorrupt | Sqlite::NotADatabase => status::STORAGE_CORRUPTED,
+                _ => status::INTERNAL,
             },
-            rusqlite::Error::QueryReturnedNoRows => ErrorCode::NotFound,
-            _ => ErrorCode::Internal,
+            rusqlite::Error::QueryReturnedNoRows => status::NOT_FOUND,
+            _ => status::INTERNAL,
         };
-        Self::new(code, "metadata database")
+        Self::new(code)
     }
 }
 
-impl From<PortError> for ErrorInfo {
+impl From<PortError> for Status {
     fn from(error: PortError) -> Self {
+        // Errors outside the M1 processing contract are internal to the domain.
         let code = match error {
-            PortError::Cancelled => ErrorCode::Cancelled,
-            PortError::Io(_) => ErrorCode::FileUnreadable,
-            PortError::InvalidArgument => ErrorCode::InvalidArgument,
-            PortError::StorageFull => ErrorCode::StorageFull,
-            PortError::OutOfMemory => ErrorCode::OutOfMemory,
-            PortError::StorageCorrupted => ErrorCode::StorageCorrupted,
-            PortError::PdfEncrypted => ErrorCode::PdfEncrypted,
-            PortError::PdfCorrupted => ErrorCode::PdfCorrupted,
-            _ => ErrorCode::Internal,
+            PortError::Cancelled
+            | PortError::Io(_)
+            | PortError::InvalidArgument
+            | PortError::StorageFull
+            | PortError::OutOfMemory
+            | PortError::StorageCorrupted
+            | PortError::PdfEncrypted
+            | PortError::PdfCorrupted => error.code(),
+            _ => status::INTERNAL,
         };
-        Self::new(code, "document processing")
+        Self::new(code)
     }
 }
 
-pub(crate) fn disk_error(error: std::io::Error) -> ErrorInfo {
+pub(crate) fn disk_error(error: std::io::Error) -> Status {
     let code = if error.kind() == std::io::ErrorKind::StorageFull {
-        ErrorCode::StorageFull
+        status::STORAGE_FULL
     } else {
-        ErrorCode::Internal
+        status::INTERNAL
     };
-    ErrorInfo::new(code, "private storage")
+    Status::new(code)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AdapterError {
-    NotFound,
-    PermissionDenied,
-    NotDownloaded,
-    Io,
-    Unavailable,
-    Unexpected,
+pub struct AdapterError {
+    pub code: u32,
 }
 
-impl From<AdapterError> for ErrorInfo {
+impl From<AdapterError> for Status {
     fn from(error: AdapterError) -> Self {
-        let code = match error {
-            AdapterError::PermissionDenied => ErrorCode::FilePermissionDenied,
-            AdapterError::NotDownloaded => ErrorCode::FileNotDownloaded,
-            AdapterError::NotFound | AdapterError::Io | AdapterError::Unavailable => {
-                ErrorCode::FileUnreadable
+        let code = match error.code {
+            status::FILE_PERMISSION_DENIED | status::FILE_NOT_DOWNLOADED => error.code,
+            status::NOT_FOUND | status::FILE_UNREADABLE | status::SECRET_UNAVAILABLE => {
+                status::FILE_UNREADABLE
             }
-            AdapterError::Unexpected => ErrorCode::Internal,
+            _ => status::INTERNAL,
         };
-        Self::new(code, "file source")
+        Self::new(code)
     }
 }
 
@@ -180,9 +143,21 @@ pub struct Document {
     pub library_count: i32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EmbeddingState {
-    NotEmbedded,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmbeddingState {
+    pub status: Status,
+    pub done_chunks: Option<i32>,
+    pub total_chunks: Option<i32>,
+}
+
+impl EmbeddingState {
+    pub(crate) fn not_started() -> Self {
+        Self {
+            status: Status::new(status::NOT_STARTED),
+            done_chunks: None,
+            total_chunks: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -219,12 +194,6 @@ pub enum DataChange {
     Jobs,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum PauseReason {
-    Background,
-    Preempted,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum JobKind {
     Import { group_id: String },
@@ -234,21 +203,19 @@ pub enum JobKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum JobState {
-    Queued,
-    Running,
-    Paused { reason: PauseReason },
-    Completed,
-    Failed { error: ErrorInfo },
-    Cancelled,
+pub struct JobState {
+    pub status: Status,
 }
 
 impl JobState {
+    pub(crate) fn new(code: u32) -> Self {
+        Self {
+            status: Status::new(code),
+        }
+    }
+
     pub(crate) fn terminal(&self) -> bool {
-        matches!(
-            self,
-            Self::Completed | Self::Failed { .. } | Self::Cancelled
-        )
+        matches!(self.status.code / 10_000, 2 | 4 | 5)
     }
 }
 
@@ -277,26 +244,40 @@ pub struct JobInfo {
     pub finished_at: Option<i64>,
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(remote = "DocId")]
-struct StoredDocId(String);
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ImportOutcome {
-    Imported {
-        #[serde(with = "StoredDocId")]
-        doc_id: DocId,
-    },
-    Skipped {
-        #[serde(with = "StoredDocId")]
-        existing_doc_id: DocId,
-        existing_name: String,
-    },
-    Failed {
-        error: ErrorInfo,
-    },
-    Interrupted,
-    NotProcessed,
+pub struct ImportOutcome {
+    pub status: Status,
+    #[serde(with = "optional_doc_id")]
+    pub doc_id: Option<DocId>,
+    #[serde(with = "optional_doc_id")]
+    pub existing_doc_id: Option<DocId>,
+    pub existing_name: Option<String>,
+}
+
+impl ImportOutcome {
+    pub(crate) fn new(status: Status) -> Self {
+        Self {
+            status,
+            doc_id: None,
+            existing_doc_id: None,
+            existing_name: None,
+        }
+    }
+}
+
+mod optional_doc_id {
+    use super::DocId;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(id: &Option<DocId>, serializer: S) -> Result<S::Ok, S::Error> {
+        id.as_ref().map(|id| id.0.as_str()).serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<DocId>, D::Error> {
+        Option::<String>::deserialize(deserializer).map(|id| id.map(DocId))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -331,10 +312,9 @@ impl JobKind {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BackgroundRunOutcome {
-    Finished,
-    Stopped,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackgroundRunOutcome {
+    pub status: Status,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

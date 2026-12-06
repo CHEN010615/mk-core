@@ -12,7 +12,7 @@
 
          GGML_ASSERT(buf_dst);
 
-@@ -401,17 +398,15 @@
+@@ -401,17 +398,14 @@
          [encoder endEncoding];
          [cmd_buf commit];
 
@@ -22,7 +22,6 @@
 +        if ([cmd_buf status] == MTLCommandBufferStatusCompleted) {
 +            memcpy(data, [buf_dst contents], size);
 +        } else {
-+            GGML_LOG_ERROR("%s: staging readback command failed\n", __func__);
 +            ctx->has_error = true;
 +        }
          [buf_dst release];

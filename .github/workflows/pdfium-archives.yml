@@ -1,0 +1,153 @@
+name: pdfium-archives
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (pdfium-<chromium number>-<build number>, e.g. pdfium-8193-1)
+        required: true
+        type: string
+      dry_run:
+        description: Build and upload Actions artifacts without creating a Release
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Validate release tag
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^pdfium-[1-9][0-9]*-[1-9][0-9]*$ ]]; then
+            echo 'Expected a tag like pdfium-8193-1' >&2
+            exit 1
+          fi
+
+  build:
+    needs: validate
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-ios
+            runner: xcode-27
+          - target: aarch64-apple-ios-sim
+            runner: xcode-27
+          - target: aarch64-apple-darwin
+            runner: xcode-27
+          - target: aarch64-linux-android
+            runner: ubuntu-24.04
+          - target: x86_64-linux-android
+            runner: ubuntu-24.04
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-24.04
+    env:
+      TARGET: ${{ matrix.target }}
+      RUNNER_LABEL: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Select Xcode 27.1
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+          IPHONEOS_DEPLOYMENT_TARGET: '27.0'
+        run: |
+          test "$(xcodebuild -version)" = $'Xcode 27.1\nBuild version 27A9275'
+          printf 'DEVELOPER_DIR=%s\nIPHONEOS_DEPLOYMENT_TARGET=%s\n' \
+            "$DEVELOPER_DIR" "$IPHONEOS_DEPLOYMENT_TARGET" >> "$GITHUB_ENV"
+      - name: Install Linux build prerequisites
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-18 ninja-build pkg-config
+      - name: Build static PDFium
+        run: crates/pdf/native/build.sh "$TARGET" "$RUNNER_TEMP/pdfium"
+      - name: Stage archive and build provenance
+        shell: bash
+        run: |
+          upload="$RUNNER_TEMP/pdfium-upload"
+          mkdir "$upload"
+          cp "$RUNNER_TEMP/pdfium/artifact/pdfium-$TARGET.tgz"{,.sha256} "$upload/"
+          printf '%s\n%s\n' "$RUNNER_LABEL" "${ImageVersion:?}" > "$upload/runner.txt"
+          {
+            shasum -a 256 crates/pdf/native/inherited-boxes.patch
+            if [[ "$TARGET" == x86_64-unknown-linux-gnu ]]; then
+              shasum -a 256 crates/pdf/native/linux-unicode-table.patch
+            fi
+            cd "$RUNNER_TEMP/pdfium"
+            shasum -a 256 packaging/patches/clang_rt.patch
+            if [[ "$TARGET" == aarch64-apple-ios* ]]; then
+              shasum -a 256 packaging/patches/ios/pdfium.patch
+            fi
+          } > "$upload/patches.sha256"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pdfium-build-${{ matrix.target }}
+          path: ${{ runner.temp }}/pdfium-upload/
+          if-no-files-found: error
+          compression-level: 0
+
+  assemble:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: pdfium-build-*
+          path: ${{ runner.temp }}/pdfium-downloads
+      - name: Verify archive set and generate release metadata
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          python3 crates/pdf/native/assemble-archives.py "$RELEASE_TAG" \
+            "$RUNNER_TEMP/pdfium-downloads" "$RUNNER_TEMP/pdfium-release"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pdfium-release-${{ inputs.tag }}
+          path: ${{ runner.temp }}/pdfium-release/
+          if-no-files-found: error
+          compression-level: 0
+
+  draft-release:
+    if: ${{ !inputs.dry_run }}
+    needs: assemble
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: pdfium-release-${{ inputs.tag }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: pdfium-release-${{ inputs.tag }}
+          path: ${{ runner.temp }}/pdfium-release
+      - name: Create draft Release
+        working-directory: ${{ runner.temp }}/pdfium-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          tags=$(gh api --paginate "repos/$GH_REPO/tags?per_page=100" --jq '.[].name')
+          releases=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[].tag_name')
+          if grep -Fxq "$RELEASE_TAG" <<< "$tags" || grep -Fxq "$RELEASE_TAG" <<< "$releases"; then
+            echo "Git tag or Release already exists for $RELEASE_TAG" >&2
+            exit 1
+          fi
+          gh release create "$RELEASE_TAG" --draft --latest=false --target "$GITHUB_SHA" \
+            --title "$RELEASE_TAG" --notes-file release-notes.md \
+            pdfium-*.tgz pdfium-*.tgz.sha256 pdfium-archives.json

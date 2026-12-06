@@ -37,7 +37,9 @@ def old_rows(model):
 def native_ids(probe, gguf, rows, prefixes, nfc=False):
     payload = bytearray()
     for row in rows:
-        text = unicodedata.normalize("NFC", row["text"]) if nfc else row["text"]
+        text = row.get("prepared_text", row["text"])
+        if nfc:
+            text = unicodedata.normalize("NFC", text)
         for mode, prefix in zip(MODES, prefixes, strict=True):
             raw = (prefix + text).encode("utf-8")
             payload.extend(f"{int(mode != 'body')} {len(raw)}\n".encode("ascii"))
@@ -52,13 +54,20 @@ def native_ids(probe, gguf, rows, prefixes, nfc=False):
 def prepare(args):
     corpus = json.loads(args.corpus.read_text(encoding="utf-8"))
     rows = [*corpus, *old_rows(args.model)]
-    if args.model == "e5":
+    if args.model == "e5" and not args.prepare_body:
         for row in corpus:
             suffix = TAILS[row["tail"]]
             if suffix:
                 rows.append(dict(id=row["id"] + "-trimmed", layer="tail-control", text=row["text"][:-len(suffix)]))
-    else:
+    elif args.model == "qwen":
         rows.append(dict(id="nfc-0344-budget", layer="nfc-control", text="\u0344" * 249 + "甲"))
+
+    if args.prepare_body:
+        result = subprocess.run([args.prepare_body.resolve()], text=True, encoding="utf-8",
+                                input=json.dumps([row["text"] for row in rows]),
+                                stdout=subprocess.PIPE, check=True)
+        for row, body in zip(rows, json.loads(result.stdout), strict=True):
+            row["prepared_text"] = body
 
     model_name, revision, doc, query = MODELS[args.model]
     prefixes = ("", doc, query)
@@ -66,19 +75,22 @@ def prepare(args):
     last = args.model == "qwen"
     tokenizer = AutoTokenizer.from_pretrained(args.checkpoint, local_files_only=True,
                                               padding_side="left" if last else "right")
-    baseline_ids = native_ids(args.probe, args.gguf, rows, prefixes)
-    previous = json.loads(args.legacy_fixture.read_text(encoding="utf-8"))
-    assert previous["model"] == args.model
-    old_vectors = {row["text"]: row for row in previous["records"]}
+    gguf_ids = native_ids(args.probe, args.gguf, rows, prefixes)
+    old_vectors = {}
+    if not args.prepare_body:
+        previous = json.loads(args.legacy_fixture.read_text(encoding="utf-8"))
+        assert previous["model"] == args.model
+        old_vectors = {row["text"]: row for row in previous["records"]}
 
     new_vectors = []
-    for row, actual in zip(rows, baseline_ids, strict=True):
-        text = row["text"]
+    for row, actual in zip(rows, gguf_ids, strict=True):
+        text = row.get("prepared_text", row["text"])
         ids = {mode: tokenizer(prefix + text, add_special_tokens=mode != "body", truncation=False,
                                verbose=False)["input_ids"]
                for mode, prefix in zip(MODES, prefixes, strict=True)}
         row.update(hf_ids=ids, gguf_ids=actual)
-        row["measure"] = (len(actual["body"]) <= limit and len(ids["body"]) <= limit
+        row["measure"] = ((text != "" or not args.prepare_body)
+                          and len(actual["body"]) <= limit and len(ids["body"]) <= limit
                           and all(0 < len(seq[mode]) <= context for seq in (ids, actual) for mode in MODES[1:]))
         if row["layer"].startswith("pdf-"):
             assert row["measure"], row["id"]
@@ -96,16 +108,17 @@ def prepare(args):
         long = [row for row in ordered if len(row["hf_ids"][mode]) > 512]
         short = ordered[:len(ordered) - len(long)]
         for batch in [short, *([row] for row in long)]:
-            vectors = embed(model, tokenizer, [prefix + row["text"] for row in batch], last)
+            vectors = embed(model, tokenizer, [prefix + row.get("prepared_text", row["text"]) for row in batch], last)
             for row, vector in zip(batch, vectors, strict=True):
                 row[mode] = vector
 
     profile = dict(model_id="qwen3-embedding-0.6b" if last else "multilingual-e5-small",
                    sha256=list(bytes.fromhex(HASHES[args.model])), dimensions=1024 if last else 384,
                    max_tokens=limit, document_prefix=doc, query_prefix=query, last=last)
-    args.output.write_text(json.dumps(dict(model=args.model, source=model_name, revision=revision,
-                                           profile=profile, rows=rows), ensure_ascii=False, allow_nan=False) + "\n",
-                           encoding="utf-8")
+    fixture = dict(model=args.model, source=model_name, revision=revision, profile=profile, rows=rows)
+    if args.prepare_body:
+        fixture["preprocessing"] = "nfc-rust-whitespace"
+    args.output.write_text(json.dumps(fixture, ensure_ascii=False, allow_nan=False) + "\n", encoding="utf-8")
     print(f"{args.model}: {len(rows)} inputs, {sum(row['measure'] for row in rows)} vector pairs")
 
 
@@ -114,6 +127,8 @@ def main():
     parser.add_argument("model", choices=LIMITS)
     for name in ("checkpoint", "gguf", "probe", "corpus", "legacy_fixture", "output"):
         parser.add_argument(name, type=Path)
+    parser.add_argument("--prepare-body", type=Path, metavar="B5_PREPARE_BODY",
+                        help="use the Rust helper to NFC and trim each body; leave the prefix unchanged")
     prepare(parser.parse_args())
 
 

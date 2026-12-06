@@ -33,6 +33,23 @@ def without_space_id(tail, trimmed):
     return tail[-2:-1] == [6] and tail[:-2] + tail[-1:] == trimmed
 
 
+def qwen_length_analysis(groups):
+    analysis = {}
+    for language in ("zh", "en", "mixed"):
+        cases = sorted(groups.get(f"pdf-{language}", []),
+                       key=lambda row: (len(row["hf_ids"]["body"]), row["id"]))
+        midpoint = len(cases) // 2
+        for name, rows in (("all", cases), ("shorter", cases[:midpoint]), ("longer", cases[midpoint:])):
+            if not rows:
+                continue
+            lengths = {mode: [len(row["hf_ids"][mode]) for row in rows] for mode in MODES}
+            analysis.setdefault(language, {})[name] = dict(
+                tokens={mode: [min(values), max(values)] for mode, values in lengths.items()},
+                cosine={mode: summarize(rows, mode) for mode in MODES[1:]},
+            )
+    return analysis
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("reference", "actual", "output"):
@@ -43,8 +60,10 @@ def main():
     ref = json.loads(args.reference.read_text(encoding="utf-8"))
     actual = json.loads(args.actual.read_text(encoding="utf-8"))
     rows = ref["rows"]
+    preprocessing = ref.get("preprocessing", "raw")
     if args.nfc_probe:
-        assert ref["model"] == "qwen"
+        assert ref["model"] == "qwen" and preprocessing == "raw"
+        preprocessing = "historical-qwen-nfc-probe"
         prefixes = ("", ref["profile"]["document_prefix"], ref["profile"]["query_prefix"])
         for row, ids in zip(rows, native_ids(*args.nfc_probe, rows, prefixes, nfc=True), strict=True):
             row["gguf_ids"] = ids
@@ -52,6 +71,8 @@ def main():
     for row, measured in zip(rows, actual, strict=True):
         assert row["id"] == measured["id"]
         assert len(row["gguf_ids"]["body"]) == measured["body_tokens"], row["id"]
+        if not row["measure"]:
+            assert all(measured[mode] is None for mode in MODES[1:]), row["id"]
         row["status"] = "embedded" if row["measure"] else "InvalidArgument (document and query)"
         row["cosine"] = ({mode: cosine(row[mode], measured[mode]) for mode in MODES[1:]}
                          if row["measure"] else None)
@@ -66,7 +87,7 @@ def main():
         }, cosine={mode: summarize(cases, mode) for mode in (*MODES[1:], "both")})
 
     tail_stats = {}
-    if ref["model"] == "e5":
+    if ref["model"] == "e5" and preprocessing == "raw":
         by_id = {row["id"]: (row, native) for row, native in zip(rows, actual, strict=True)}
         for tail in ("space", "newline", "space-newline"):
             pairs = [(row, *by_id[row["id"] + "-trimmed"], by_id[row["id"]][1])
@@ -86,14 +107,20 @@ def main():
             }
 
     edge_fields = ("id", "text", "hf_ids", "gguf_ids", "cosine", "status")
-    edges = [{key: row[key] for key in edge_fields} for row in rows if row["layer"] in ("legacy-edge", "nfc-control")]
+    if preprocessing == "nfc-rust-whitespace":
+        edge_fields += ("prepared_text",)
+    edges = [{key: row[key] for key in edge_fields}
+             for row in rows if row["layer"] in ("legacy-edge", "nfc-control")]
     failures = [{"id": row["id"], "mode": mode, "cosine": score,
                  "same_ids": row["hf_ids"][mode] == row["gguf_ids"][mode]}
                 for row in groups["pdf-all"] for mode, score in row["cosine"].items() if score < 0.999]
-    report = dict(model=ref["model"], groups=summary, tail=tail_stats, pdf_failures=failures,
+    report = dict(model=ref["model"], preprocessing=preprocessing,
+                  groups=summary, tail=tail_stats, pdf_failures=failures,
                   pdf_failed_inputs=len({row["id"] for row in failures}), edges=edges)
+    if ref["model"] == "qwen":
+        report["pdf_length_analysis"] = qwen_length_analysis(groups)
     args.output.write_text(json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8")
-    print(ref["model"], "nfc" if args.nfc_probe else "raw")
+    print(ref["model"], preprocessing)
     for group, values in summary.items():
         print(group, values)
     print("normal-text failures by mode:", dict(Counter(item["mode"] for item in failures)))

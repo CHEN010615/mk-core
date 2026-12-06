@@ -18,6 +18,7 @@ fn profile(model_id: &str, dimensions: usize) -> EmbeddingProfile {
         query_prefix: "query: ".to_owned(),
         pooling: Pooling::Mean,
         quantization: "fixture".to_owned(),
+        preprocessing_version: 1,
     }
 }
 
@@ -250,6 +251,89 @@ fn embedder_suite_rejects_accepting_documents_over_the_token_limit() {
     );
 }
 
+#[derive(Clone, Copy)]
+enum PreprocessingFault {
+    Whitespace,
+    Nfc,
+    EmptyBody,
+    RawTokenCount,
+}
+
+struct IncorrectPreprocessing(FakeEmbedder, PreprocessingFault);
+
+impl IncorrectPreprocessing {
+    fn body<'a>(&self, text: &'a str) -> &'a str {
+        match self.1 {
+            PreprocessingFault::Whitespace
+                if text.ends_with('\u{2003}') && !text.trim().is_empty() =>
+            {
+                "retained trailing space"
+            }
+            PreprocessingFault::Nfc if text.contains('\u{301}') => "retained decomposed body",
+            PreprocessingFault::EmptyBody if !text.is_empty() && text.trim().is_empty() => {
+                "accepted empty body"
+            }
+            _ => text,
+        }
+    }
+}
+
+impl Embedder for IncorrectPreprocessing {
+    fn profile(&self) -> EmbeddingProfile {
+        self.0.profile()
+    }
+
+    fn embed_documents(&self, texts: &[&str], cancel: &CancelToken) -> Result<Vec<Vector>> {
+        let texts: Vec<_> = texts.iter().map(|text| self.body(text)).collect();
+        self.0.embed_documents(&texts, cancel)
+    }
+
+    fn embed_query(&self, text: &str, cancel: &CancelToken) -> Result<Vector> {
+        self.0.embed_query(self.body(text), cancel)
+    }
+
+    fn count_tokens(&self, text: &str) -> usize {
+        match self.1 {
+            PreprocessingFault::RawTokenCount => text.chars().count(),
+            _ => self.0.count_tokens(self.body(text)),
+        }
+    }
+}
+
+#[test]
+fn embedder_suite_detects_wrong_preprocessing() {
+    for (fault, violation) in [
+        (
+            PreprocessingFault::Whitespace,
+            "surrounding whitespace does not change embeddings",
+        ),
+        (
+            PreprocessingFault::Nfc,
+            "canonically equivalent bodies produce the same embeddings",
+        ),
+        (
+            PreprocessingFault::EmptyBody,
+            "empty preprocessed bodies are rejected",
+        ),
+        (
+            PreprocessingFault::RawTokenCount,
+            "count_tokens counts the preprocessed body",
+        ),
+    ] {
+        assert_eq!(
+            embedder_suite(
+                || Ok(Box::new(IncorrectPreprocessing(
+                    FakeEmbedder::new(profile("one", 5)),
+                    fault
+                ))),
+                &"x".repeat(512),
+                &"x".repeat(513),
+            ),
+            Err(SuiteError::Violation(violation))
+        );
+    }
+}
+
 fn descriptor(model_id: &str, dimensions: usize) -> ModelDescriptor {
     ModelDescriptor {
         profile: profile(model_id, dimensions),
@@ -290,6 +374,31 @@ fn factory_suite_rejects_returning_the_first_model_for_a_new_profile() {
     );
 }
 
+struct IgnoringPreprocessingVersion;
+
+impl EmbedderFactory for IgnoringPreprocessingVersion {
+    fn load(&self, descriptor: &ModelDescriptor, _: &Path) -> Result<Arc<dyn Embedder>> {
+        Ok(Arc::new(FakeEmbedder::new(EmbeddingProfile {
+            preprocessing_version: 1,
+            ..descriptor.profile.clone()
+        })))
+    }
+}
+
+#[test]
+fn factory_suite_rejects_accepting_an_unsupported_preprocessing_version() {
+    let a = descriptor("one", 5);
+    let b = descriptor("two", 7);
+    assert_eq!(
+        embedder_factory_suite(
+            || Ok(Box::new(IgnoringPreprocessingVersion)),
+            [(&a, Path::new("one.gguf")), (&b, Path::new("two.gguf"))],
+        ),
+        Err(SuiteError::Violation(
+            "unsupported preprocessing version is rejected"
+        ))
+    );
+}
 fn chat_client(case: ChatCase) -> FakeChatClient {
     let delta = |text: &str| {
         Ok(ChatEvent::Delta {

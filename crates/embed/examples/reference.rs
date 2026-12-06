@@ -61,6 +61,7 @@ fn descriptor(model: &str) -> ModelDescriptor {
             query_prefix: query_prefix.into(),
             pooling,
             quantization: "Q8_0".into(),
+            preprocessing_version: 1,
         },
         name: name.into(),
         download_urls: vec![url.into()],

@@ -34,6 +34,7 @@ fn main() {
             query_prefix: "query: ".into(),
             pooling: Pooling::Mean,
             quantization: "Q8_0".into(),
+            preprocessing_version: 1,
         },
         name: "multilingual-e5-small public candidate".into(),
         download_urls: Vec::new(),

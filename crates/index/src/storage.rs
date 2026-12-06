@@ -233,14 +233,16 @@ fn profile_params(p: &EmbeddingProfile) -> impl Params + '_ {
         &p.query_prefix,
         pool,
         &p.quantization,
+        p.preprocessing_version,
     )
 }
 
 pub(crate) fn profile_key(db: &Connection, p: &EmbeddingProfile) -> Result<Option<i64>> {
     let mut stmt = sql(db.prepare_cached(
         "SELECT profile_key FROM profiles WHERE
-         (model_id, model_sha256, dimensions, max_tokens, document_prefix, query_prefix, pooling, quantization)
-         = (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+         (model_id, model_sha256, dimensions, max_tokens, document_prefix, query_prefix,
+          pooling, quantization, preprocessing_version)
+         = (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
     ))?;
     sql(stmt
         .query_row(profile_params(p), |row| row.get(0))
@@ -253,8 +255,8 @@ pub(crate) fn insert_profile(db: &Connection, p: &EmbeddingProfile) -> Result<i6
     }
     let mut stmt = sql(db.prepare_cached(
         "INSERT INTO profiles(model_id, model_sha256, dimensions, max_tokens, document_prefix,
-                              query_prefix, pooling, quantization)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) RETURNING profile_key",
+                              query_prefix, pooling, quantization, preprocessing_version)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) RETURNING profile_key",
     ))?;
     sql(stmt.query_row(profile_params(p), |row| row.get(0)))
 }
@@ -275,6 +277,7 @@ pub(crate) fn read_profile(row: &Row<'_>) -> rusqlite::Result<EmbeddingProfile> 
         query_prefix: row.get(5)?,
         pooling,
         quantization: row.get(7)?,
+        preprocessing_version: row.get(8)?,
     })
 }
 

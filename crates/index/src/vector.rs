@@ -403,6 +403,7 @@ mod tests {
             query_prefix: String::new(),
             pooling: Pooling::Mean,
             quantization: String::new(),
+            preprocessing_version: 1,
         };
         let mut cache = VectorCache::from_plan(1, &profile, Vec::new());
         let doc = DocId("one".into());

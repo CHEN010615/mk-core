@@ -108,6 +108,11 @@ pub struct EmbeddingProfile {
     pub pooling: Pooling,
     /// Model weight encoding from the catalog.
     pub quantization: String,
+    /// Version of the preprocessing applied to the body before tokenization.
+    /// Version 1 uses Unicode NFC (unicode-normalization 0.1.26), then trims leading
+    /// and trailing `char::is_whitespace`. Prefixes are prepended unchanged.
+    /// Vectors produced under different versions are not comparable.
+    pub preprocessing_version: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

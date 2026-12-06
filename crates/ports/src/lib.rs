@@ -51,9 +51,11 @@ pub trait PdfDocument: Send {
     fn extract_page(&self, page: u32, cancel: &CancelToken) -> Result<PageText>;
 }
 
-/// Accepts body text and prepends the profile's document or query prefix as appropriate.
-/// Both embedding methods reject bodies above [`EmbeddingProfile::max_tokens`]
-/// with [`PortError::InvalidArgument`] without truncating them.
+/// Accepts raw body text. The embedder preprocesses it according to
+/// [`EmbeddingProfile::preprocessing_version`] before prepending the document or query
+/// prefix unchanged.
+/// Both embedding methods return [`PortError::InvalidArgument`] if the preprocessed
+/// body is empty or exceeds [`EmbeddingProfile::max_tokens`], without truncation.
 pub trait Embedder: Send + Sync {
     fn profile(&self) -> EmbeddingProfile;
 
@@ -61,12 +63,14 @@ pub trait Embedder: Send + Sync {
     fn embed_documents(&self, texts: &[&str], cancel: &CancelToken) -> Result<Vec<Vector>>;
     fn embed_query(&self, text: &str, cancel: &CancelToken) -> Result<Vector>;
 
-    /// Counts body tokens only, excluding prefixes and special tokens.
+    /// Counts tokens in the preprocessed body, excluding prefixes and special tokens.
     fn count_tokens(&self, text: &str) -> usize;
 }
 
 pub trait EmbedderFactory: Send + Sync {
     /// Loading another model leaves previously loaded handles usable.
+    /// Returns [`PortError::InvalidArgument`] if `descriptor.profile.preprocessing_version`
+    /// is unsupported.
     fn load(&self, descriptor: &ModelDescriptor, model_file: &Path) -> Result<Arc<dyn Embedder>>;
 }
 
@@ -80,13 +84,17 @@ pub trait IndexStore: Send + Sync {
     /// [`PortError::InvalidArgument`].
     fn document_chunks(&self, doc: &DocId) -> Result<Vec<Chunk>>;
 
-    /// Vectors correspond to the document's chunks in their stored order.
+    /// Atomically replaces all vectors for this document and profile. Vectors correspond
+    /// to chunks in their stored order. A mismatched count or dimension returns
+    /// [`PortError::InvalidArgument`]. An error preserves the existing vectors.
+    /// Repeating the same write leaves the same result.
     fn put_vectors(
         &self,
         doc: &DocId,
         profile: &EmbeddingProfile,
         vectors: &[Vector],
     ) -> Result<()>;
+    /// Lists only profiles with a complete vector set for the document.
     fn vector_profiles(&self, doc: &DocId) -> Result<Vec<EmbeddingProfile>>;
     fn delete_vectors(&self, profile: &EmbeddingProfile) -> Result<()>;
     fn delete_document(&self, doc: &DocId) -> Result<()>;

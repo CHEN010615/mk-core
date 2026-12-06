@@ -9,5 +9,5 @@ testing = ["dep:tempfile", "dep:unicode-normalization", "dep:unicode-script"]
 [dependencies]
 tempfile = { version = "3", optional = true }
 thiserror = "2"
-unicode-normalization = { version = "0.1", optional = true }
+unicode-normalization = { version = "=0.1.26", optional = true }
 unicode-script = { version = "0.5", optional = true }

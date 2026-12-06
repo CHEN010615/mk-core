@@ -47,6 +47,7 @@ pub fn index_store_suite(make: impl Fn() -> Result<Box<dyn IndexStore>>) -> Suit
         query_prefix: "query: ".into(),
         pooling: Pooling::Mean,
         quantization: "fixture".into(),
+        preprocessing_version: 1,
     };
     let mut new = old.clone();
     new.model_sha256[0] ^= 1;
@@ -112,6 +113,43 @@ pub fn index_store_suite(make: impl Fn() -> Result<Box<dyn IndexStore>>) -> Suit
     require(
         profiles.len() == 2 && profiles.contains(&old) && profiles.contains(&new),
         "both profiles available for the same document",
+    )?;
+
+    let reprocessed = EmbeddingProfile {
+        preprocessing_version: 2,
+        ..old.clone()
+    };
+    index.put_vectors(&alpha, &reprocessed, &[lower.clone(), query.clone()])?;
+    let profiles = index.vector_profiles(&alpha)?;
+    require(
+        profiles.len() == 3
+            && profiles.contains(&old)
+            && profiles.contains(&new)
+            && profiles.contains(&reprocessed)
+            && index
+                .search_vector(&old, &query, 1, &only_alpha, &cancel)?
+                .iter()
+                .map(|hit| &hit.chunk)
+                .eq([&a1])
+            && index
+                .search_vector(&reprocessed, &query, 1, &only_alpha, &cancel)?
+                .iter()
+                .map(|hit| &hit.chunk)
+                .eq([&a0]),
+        "profiles that differ only by preprocessing version retain separate vectors",
+    )?;
+    index.delete_vectors(&reprocessed)?;
+
+    let before = index.search_vector(&old, &query, 10, &only_alpha, &cancel)?;
+    require(
+        index.put_vectors(&alpha, &old, std::slice::from_ref(&lower))
+            == Err(PortError::InvalidArgument),
+        "a mismatched vector count is rejected",
+    )?;
+    require(
+        index.vector_profiles(&alpha)?.contains(&old)
+            && index.search_vector(&old, &query, 10, &only_alpha, &cancel)? == before,
+        "a failed vector write preserves the original vectors",
     )?;
 
     index.delete_vectors(&old)?;

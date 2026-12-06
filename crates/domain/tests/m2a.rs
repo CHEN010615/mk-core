@@ -96,6 +96,29 @@ async fn open(path: &Path, index: Arc<dyn IndexStore>, embedding: EmbeddingConfi
     .unwrap()
 }
 
+async fn before_restart<T, F>(
+    dir: &tempfile::TempDir,
+    index: &Arc<FakeIndexStore>,
+    scenario: impl FnOnce(std::path::PathBuf, Arc<FakeIndexStore>) -> F + Send + 'static,
+) -> T
+where
+    T: Send + 'static,
+    F: std::future::Future<Output = T>,
+{
+    let path = dir.path().to_owned();
+    let index = index.clone();
+    // Dropping the runtime joins its blocking workers, as process exit would.
+    tokio::task::spawn_blocking(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(scenario(path, index))
+    })
+    .await
+    .unwrap()
+}
+
 fn response(bytes: &[u8]) -> FakeDownload {
     FakeDownload::Response {
         chunks: vec![Ok(bytes.to_vec())],
@@ -281,71 +304,74 @@ async fn group_snapshot_and_cross_library_demand_share_one_atomic_queue() {
 async fn download_failure_is_preserved_and_retry_resumes_with_new_ids() {
     let dir = tempfile::tempdir().unwrap();
     let index = Arc::new(FakeIndexStore::default());
-    let core = open(
-        dir.path(),
-        index.clone(),
-        config(FakeDownload::Response {
-            chunks: vec![Ok(GGUF[..5].to_vec()), Err(PortError::NetworkInterrupted)],
-            supports_range: true,
-            total: Some(GGUF.len() as u64),
-        }),
-    )
+    let (library, download, embed) = before_restart(&dir, &index, move |path, index| async move {
+        let core = open(
+            &path,
+            index.clone(),
+            config(FakeDownload::Response {
+                chunks: vec![Ok(GGUF[..5].to_vec()), Err(PortError::NetworkInterrupted)],
+                supports_range: true,
+                total: Some(GGUF.len() as u64),
+            }),
+        )
+        .await;
+        core.jobs().enter_foreground().await.unwrap();
+        let doc = import(&core, &[("one.pdf", b"%PDF-one")], "default")
+            .await
+            .remove(0);
+        let first = core
+            .vector_libraries()
+            .create_library("lib", vec![select(&doc)])
+            .await
+            .unwrap();
+        let download = first.download_job.unwrap();
+        let embed = first.embed_job.unwrap();
+        let _ = result(&core, &embed).await;
+        assert_eq!(
+            core.jobs()
+                .get_job(&download)
+                .await
+                .unwrap()
+                .state
+                .status
+                .code,
+            status::NETWORK_INTERRUPTED
+        );
+        assert_eq!(
+            core.jobs().get_job(&embed).await.unwrap().state.status.code,
+            status::MODEL_DOWNLOAD_FAILED
+        );
+        assert_eq!(
+            core.documents()
+                .get_document(&doc)
+                .await
+                .unwrap()
+                .embedding
+                .status
+                .code,
+            status::MODEL_DOWNLOAD_FAILED
+        );
+        assert_eq!(
+            core.vector_libraries()
+                .get_library(&first.library.id)
+                .await
+                .unwrap()
+                .summary
+                .status
+                .failed_docs,
+            Some(1)
+        );
+        core.jobs().enter_background().await.unwrap();
+        (first.library.id, download, embed)
+    })
     .await;
-    core.jobs().enter_foreground().await.unwrap();
-    let doc = import(&core, &[("one.pdf", b"%PDF-one")], "default")
-        .await
-        .remove(0);
-    let first = core
-        .vector_libraries()
-        .create_library("lib", vec![select(&doc)])
-        .await
-        .unwrap();
-    let download = first.download_job.unwrap();
-    let embed = first.embed_job.unwrap();
-    let _ = result(&core, &embed).await;
-    assert_eq!(
-        core.jobs()
-            .get_job(&download)
-            .await
-            .unwrap()
-            .state
-            .status
-            .code,
-        status::NETWORK_INTERRUPTED
-    );
-    assert_eq!(
-        core.jobs().get_job(&embed).await.unwrap().state.status.code,
-        status::MODEL_DOWNLOAD_FAILED
-    );
-    assert_eq!(
-        core.documents()
-            .get_document(&doc)
-            .await
-            .unwrap()
-            .embedding
-            .status
-            .code,
-        status::MODEL_DOWNLOAD_FAILED
-    );
-    assert_eq!(
-        core.vector_libraries()
-            .get_library(&first.library.id)
-            .await
-            .unwrap()
-            .summary
-            .status
-            .failed_docs,
-        Some(1)
-    );
-    core.jobs().enter_background().await.unwrap();
-    drop(core);
 
     let mut settings = config(response(GGUF));
     settings.available_space = Arc::new(|_| Ok((GGUF.len() - 5) as u64));
     let core = open(dir.path(), index, settings).await;
     let second = core
         .vector_libraries()
-        .retry_failed(&first.library.id)
+        .retry_failed(&library)
         .await
         .unwrap();
     let active = core.embedding_models().download_current().await.unwrap();
@@ -354,7 +380,7 @@ async fn download_failure_is_preserved_and_retry_resumes_with_new_ids() {
     assert_ne!(second.embed_job.as_deref(), Some(embed.as_str()));
     let retry = core
         .vector_libraries()
-        .retry_failed(&first.library.id)
+        .retry_failed(&library)
         .await
         .unwrap();
     assert!(retry.embed_job.is_none() && retry.download_job.is_none());
@@ -462,41 +488,39 @@ async fn checksum_failure_discards_partial_and_preload_requires_installed_bytes(
     let dir = tempfile::tempdir().unwrap();
     let index = Arc::new(FakeIndexStore::default());
     let factory = Arc::new(Probe::default());
-    let mut settings = config(response(b"wrong model bytes"));
-    settings.factory = factory.clone();
-    let core = open(dir.path(), index.clone(), settings).await;
-    core.embedding_models().preload().await.unwrap();
-    let id = core
-        .embedding_models()
-        .download_current()
-        .await
-        .unwrap()
-        .unwrap();
-    core.jobs().enter_foreground().await.unwrap();
-    let _ = result(&core, &id).await;
-    assert_eq!(
-        core.jobs().get_job(&id).await.unwrap().state.status.code,
-        status::MODEL_CHECKSUM_MISMATCH
-    );
-    assert_eq!(
-        std::fs::read_dir(dir.path().join("models"))
-            .unwrap()
-            .count(),
-        0
-    );
-    assert_eq!(
-        core.embedding_models()
-            .current_model()
+    let first_factory = factory.clone();
+    before_restart(&dir, &index, move |path, index| async move {
+        let mut settings = config(response(b"wrong model bytes"));
+        settings.factory = first_factory.clone();
+        let core = open(&path, index.clone(), settings).await;
+        core.embedding_models().preload().await.unwrap();
+        let id = core
+            .embedding_models()
+            .download_current()
             .await
             .unwrap()
-            .download
-            .status
-            .code,
-        status::NOT_STARTED
-    );
-    assert_eq!(*factory.loads.lock().unwrap(), 0);
-    core.jobs().enter_background().await.unwrap();
-    drop(core);
+            .unwrap();
+        core.jobs().enter_foreground().await.unwrap();
+        let _ = result(&core, &id).await;
+        assert_eq!(
+            core.jobs().get_job(&id).await.unwrap().state.status.code,
+            status::MODEL_CHECKSUM_MISMATCH
+        );
+        assert_eq!(std::fs::read_dir(path.join("models")).unwrap().count(), 0);
+        assert_eq!(
+            core.embedding_models()
+                .current_model()
+                .await
+                .unwrap()
+                .download
+                .status
+                .code,
+            status::NOT_STARTED
+        );
+        assert_eq!(*first_factory.loads.lock().unwrap(), 0);
+        core.jobs().enter_background().await.unwrap();
+    })
+    .await;
     let mut settings = config(response(GGUF));
     settings.factory = factory.clone();
     let core = open(dir.path(), index, settings).await;
@@ -638,33 +662,37 @@ async fn in_flight_batch_is_durable_before_pause_and_reopen_resumes_same_job() {
     let dir = tempfile::tempdir().unwrap();
     let index = Arc::new(FakeIndexStore::default());
     let factory = Arc::new(Probe::default());
-    let mut settings = config(response(GGUF));
-    settings.factory = factory.clone();
-    let core = open(dir.path(), index.clone(), settings).await;
-    core.jobs().enter_foreground().await.unwrap();
-    let docs = import(
-        &core,
-        &[("one.pdf", b"%PDF-one"), ("other.pdf", b"%PDF-other")],
-        "default",
-    )
+    let first_factory = factory.clone();
+    let (id, docs) = before_restart(&dir, &index, move |path, index| async move {
+        let mut settings = config(response(GGUF));
+        settings.factory = first_factory.clone();
+        let core = open(&path, index.clone(), settings).await;
+        core.jobs().enter_foreground().await.unwrap();
+        let docs = import(
+            &core,
+            &[("one.pdf", b"%PDF-one"), ("other.pdf", b"%PDF-other")],
+            "default",
+        )
+        .await;
+        let (waiting, release) = first_factory.gate();
+        let id = core
+            .vector_libraries()
+            .create_library("active", vec![select(&docs[0])])
+            .await
+            .unwrap()
+            .embed_job
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), waiting)
+            .await
+            .unwrap()
+            .unwrap();
+        pause_during_batch(&core, &id, &docs[1], release, Ok(())).await;
+        assert_eq!(core.jobs().get_job(&id).await.unwrap().progress.done, 1);
+        assert!(index.vector_profiles(&docs[0]).unwrap().is_empty());
+        assert_eq!(*first_factory.calls.lock().unwrap(), ["first"]);
+        (id, docs)
+    })
     .await;
-    let (waiting, release) = factory.gate();
-    let id = core
-        .vector_libraries()
-        .create_library("active", vec![select(&docs[0])])
-        .await
-        .unwrap()
-        .embed_job
-        .unwrap();
-    tokio::time::timeout(Duration::from_secs(5), waiting)
-        .await
-        .unwrap()
-        .unwrap();
-    pause_during_batch(&core, &id, &docs[1], release, Ok(())).await;
-    assert_eq!(core.jobs().get_job(&id).await.unwrap().progress.done, 1);
-    assert!(index.vector_profiles(&docs[0]).unwrap().is_empty());
-    assert_eq!(*factory.calls.lock().unwrap(), ["first"]);
-    drop(core);
 
     let mut settings = config(response(GGUF));
     settings.factory = factory.clone();
@@ -950,37 +978,40 @@ impl mk_ports::Downloader for PausableDownload {
 async fn background_cancels_transport_and_reopens_download_from_durable_bytes() {
     let dir = tempfile::tempdir().unwrap();
     let index = Arc::new(FakeIndexStore::default());
-    let (arrived, waiting) = tokio::sync::oneshot::channel();
-    let settings = embedding(
-        Arc::new(FakeEmbedderFactory),
-        Arc::new(PausableDownload(Mutex::new(Some(arrived)))),
-    );
-    let core = open(dir.path(), index.clone(), settings).await;
-    let id = core
-        .embedding_models()
-        .download_current()
-        .await
-        .unwrap()
-        .unwrap();
-    core.jobs().enter_foreground().await.unwrap();
-    tokio::time::timeout(Duration::from_secs(5), waiting)
-        .await
-        .unwrap()
-        .unwrap();
-    let progress = core
-        .embedding_models()
-        .current_model()
-        .await
-        .unwrap()
-        .download;
-    assert_eq!(progress.done_bytes, Some(5));
-    assert_eq!(progress.total_bytes, Some(GGUF.len() as i64));
-    core.jobs().enter_background().await.unwrap();
-    assert_eq!(
-        core.jobs().get_job(&id).await.unwrap().state.status.code,
-        status::PAUSED_BACKGROUND
-    );
-    drop(core);
+    let id = before_restart(&dir, &index, move |path, index| async move {
+        let (arrived, waiting) = tokio::sync::oneshot::channel();
+        let settings = embedding(
+            Arc::new(FakeEmbedderFactory),
+            Arc::new(PausableDownload(Mutex::new(Some(arrived)))),
+        );
+        let core = open(&path, index.clone(), settings).await;
+        let id = core
+            .embedding_models()
+            .download_current()
+            .await
+            .unwrap()
+            .unwrap();
+        core.jobs().enter_foreground().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), waiting)
+            .await
+            .unwrap()
+            .unwrap();
+        let progress = core
+            .embedding_models()
+            .current_model()
+            .await
+            .unwrap()
+            .download;
+        assert_eq!(progress.done_bytes, Some(5));
+        assert_eq!(progress.total_bytes, Some(GGUF.len() as i64));
+        core.jobs().enter_background().await.unwrap();
+        assert_eq!(
+            core.jobs().get_job(&id).await.unwrap().state.status.code,
+            status::PAUSED_BACKGROUND
+        );
+        id
+    })
+    .await;
     // File writes can survive a process exit before the metadata progress is persisted.
     let db = rusqlite::Connection::open(dir.path().join("metadata.sqlite3")).unwrap();
     db.execute(
@@ -1092,24 +1123,28 @@ async fn reopened_publication_confirms_existing_complete_vectors_without_reembed
     let dir = tempfile::tempdir().unwrap();
     let index = Arc::new(FakeIndexStore::default());
     let factory = Arc::new(Probe::default());
-    let mut settings = config(response(GGUF));
-    settings.factory = factory.clone();
-    let core = open(dir.path(), index.clone(), settings).await;
-    core.jobs().enter_foreground().await.unwrap();
-    let doc = import(&core, &[("one.pdf", b"%PDF-one")], "default")
-        .await
-        .remove(0);
-    let id = core
-        .vector_libraries()
-        .create_library("lib", vec![select(&doc)])
-        .await
-        .unwrap()
-        .embed_job
-        .unwrap();
-    let _ = result(&core, &id).await;
-    assert_eq!(index.vector_profiles(&doc).unwrap().len(), 1);
-    core.jobs().enter_background().await.unwrap();
-    drop(core);
+    let first_factory = factory.clone();
+    let (id, doc) = before_restart(&dir, &index, move |path, index| async move {
+        let mut settings = config(response(GGUF));
+        settings.factory = first_factory.clone();
+        let core = open(&path, index.clone(), settings).await;
+        core.jobs().enter_foreground().await.unwrap();
+        let doc = import(&core, &[("one.pdf", b"%PDF-one")], "default")
+            .await
+            .remove(0);
+        let id = core
+            .vector_libraries()
+            .create_library("lib", vec![select(&doc)])
+            .await
+            .unwrap()
+            .embed_job
+            .unwrap();
+        let _ = result(&core, &id).await;
+        assert_eq!(index.vector_profiles(&doc).unwrap().len(), 1);
+        core.jobs().enter_background().await.unwrap();
+        (id, doc)
+    })
+    .await;
 
     // Restore a metadata checkpoint from just before the index write was acknowledged.
     let db = rusqlite::Connection::open(dir.path().join("metadata.sqlite3")).unwrap();
@@ -1153,17 +1188,19 @@ async fn reopened_publication_confirms_existing_complete_vectors_without_reembed
 async fn startup_confirms_installation_after_the_final_rename() {
     let dir = tempfile::tempdir().unwrap();
     let index = Arc::new(FakeIndexStore::default());
-    let core = open(dir.path(), index.clone(), config(response(GGUF))).await;
-    let id = core
-        .embedding_models()
-        .download_current()
-        .await
-        .unwrap()
-        .unwrap();
-    core.jobs().enter_foreground().await.unwrap();
-    let _ = result(&core, &id).await;
-    core.jobs().enter_background().await.unwrap();
-    drop(core);
+    before_restart(&dir, &index, move |path, index| async move {
+        let core = open(&path, index.clone(), config(response(GGUF))).await;
+        let id = core
+            .embedding_models()
+            .download_current()
+            .await
+            .unwrap()
+            .unwrap();
+        core.jobs().enter_foreground().await.unwrap();
+        let _ = result(&core, &id).await;
+        core.jobs().enter_background().await.unwrap();
+    })
+    .await;
     let db = rusqlite::Connection::open(dir.path().join("metadata.sqlite3")).unwrap();
     db.execute(
         "UPDATE model_files SET pending = 1, installed_bytes = NULL",
@@ -1273,34 +1310,37 @@ async fn full_partial_file_is_verified_without_resuming_at_eof() {
         assert_eq!(bytes.len(), GGUF.len());
         let dir = tempfile::tempdir().unwrap();
         let index = Arc::new(FakeIndexStore::default());
-        let (arrived, waiting) = tokio::sync::oneshot::channel();
-        let downloader = Arc::new(CompletedTransfer {
-            bytes,
-            arrived: Mutex::new(Some(arrived)),
-        });
-        let core = open(
-            dir.path(),
-            index.clone(),
-            embedding(Arc::new(FakeEmbedderFactory), downloader),
-        )
+        let id = before_restart(&dir, &index, move |path, index| async move {
+            let (arrived, waiting) = tokio::sync::oneshot::channel();
+            let downloader = Arc::new(CompletedTransfer {
+                bytes,
+                arrived: Mutex::new(Some(arrived)),
+            });
+            let core = open(
+                &path,
+                index.clone(),
+                embedding(Arc::new(FakeEmbedderFactory), downloader),
+            )
+            .await;
+            let id = core
+                .embedding_models()
+                .download_current()
+                .await
+                .unwrap()
+                .unwrap();
+            core.jobs().enter_foreground().await.unwrap();
+            tokio::time::timeout(Duration::from_secs(5), waiting)
+                .await
+                .unwrap()
+                .unwrap();
+            core.jobs().enter_background().await.unwrap();
+            assert_eq!(
+                core.jobs().get_job(&id).await.unwrap().state.status.code,
+                status::PAUSED_BACKGROUND
+            );
+            id
+        })
         .await;
-        let id = core
-            .embedding_models()
-            .download_current()
-            .await
-            .unwrap()
-            .unwrap();
-        core.jobs().enter_foreground().await.unwrap();
-        tokio::time::timeout(Duration::from_secs(5), waiting)
-            .await
-            .unwrap()
-            .unwrap();
-        core.jobs().enter_background().await.unwrap();
-        assert_eq!(
-            core.jobs().get_job(&id).await.unwrap().state.status.code,
-            status::PAUSED_BACKGROUND
-        );
-        drop(core);
 
         // The transport would reject a request for bytes starting at EOF (HTTP 416).
         let core = open(

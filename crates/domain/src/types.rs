@@ -45,7 +45,6 @@ impl From<rusqlite::Error> for Status {
 
 impl From<PortError> for Status {
     fn from(error: PortError) -> Self {
-        // Errors outside the M1 processing contract are internal to the domain.
         let code = match error {
             PortError::Cancelled
             | PortError::Io(_)
@@ -54,7 +53,15 @@ impl From<PortError> for Status {
             | PortError::OutOfMemory
             | PortError::StorageCorrupted
             | PortError::PdfEncrypted
-            | PortError::PdfCorrupted => error.code(),
+            | PortError::PdfCorrupted
+            | PortError::ModelNotDownloaded
+            | PortError::ModelDownloadFailed
+            | PortError::ModelChecksumMismatch
+            | PortError::EmbeddingFailed(_)
+            | PortError::NetworkUnavailable
+            | PortError::NetworkTimeout
+            | PortError::NetworkInterrupted
+            | PortError::TlsError => error.code(),
             _ => status::INTERNAL,
         };
         Self::new(code)
@@ -192,6 +199,8 @@ pub enum DataChange {
     Documents,
     Groups,
     Jobs,
+    Libraries,
+    EmbeddingModels,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -289,6 +298,8 @@ pub struct ImportItem {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JobResult {
     Import { items: Vec<ImportItem> },
+    Embed { failed_docs: Vec<DocId> },
+    DownloadModel,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -322,4 +333,67 @@ pub enum JobEvent {
     StateChanged { state: JobState },
     ProgressChanged { progress: JobProgress },
     ImportItemDone { item: ImportItem },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LibrarySummary {
+    pub id: String,
+    pub name: String,
+    pub member_count: i32,
+    pub status: LibraryStatus,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LibraryStatus {
+    pub status: Status,
+    pub done_docs: Option<i32>,
+    pub total_docs: Option<i32>,
+    pub failed_docs: Option<i32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LibraryMember {
+    pub doc_id: DocId,
+    pub name: String,
+    pub embedding: EmbeddingState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LibraryDetail {
+    pub summary: LibrarySummary,
+    pub members: Vec<LibraryMember>,
+}
+
+#[derive(Debug, Clone)]
+pub enum MemberSelection {
+    Document { id: DocId },
+    Group { id: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MembershipChange {
+    pub library: LibrarySummary,
+    pub download_job: Option<String>,
+    pub embed_job: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmbeddingModelInfo {
+    pub id: String,
+    pub name: String,
+    pub dimensions: i32,
+    pub download_size: i64,
+    pub languages: Vec<String>,
+    pub is_default: bool,
+    pub is_current: bool,
+    pub download: DownloadState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DownloadState {
+    pub status: Status,
+    pub done_bytes: Option<i64>,
+    pub total_bytes: Option<i64>,
 }

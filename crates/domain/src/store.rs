@@ -1,13 +1,14 @@
-use crate::jobs::ImportJob;
+use crate::jobs::{Job, Payload};
 use crate::types::*;
 use mk_ports::{status, DocId, PageGeometry, Rect};
 use rusqlite::{params, Connection, OptionalExtension};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, OpenOptions};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub(crate) const DEFAULT_GROUP: &str = "default";
-const METADATA_SCHEMA_VERSION: i32 = 2;
+const METADATA_SCHEMA_VERSION: i32 = 3;
 
 pub(crate) fn now_ms() -> i64 {
     SystemTime::now()
@@ -52,7 +53,8 @@ pub(crate) fn open(path: &Path) -> Result<(File, Connection)> {
             CREATE TABLE documents (
                 id TEXT PRIMARY KEY, digest BLOB NOT NULL UNIQUE, group_id TEXT NOT NULL REFERENCES groups(id),
                 name TEXT NOT NULL, file_size INTEGER NOT NULL, page_count INTEGER NOT NULL,
-                imported_at INTEGER NOT NULL, extractor_version INTEGER NOT NULL, chunker_version INTEGER NOT NULL
+                imported_at INTEGER NOT NULL, extractor_version INTEGER NOT NULL, chunker_version INTEGER NOT NULL,
+                index_format_version INTEGER NOT NULL, chunk_count INTEGER NOT NULL CHECK(chunk_count > 0)
             );
             CREATE TABLE pages (
                 doc TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
@@ -61,6 +63,40 @@ pub(crate) fn open(path: &Path) -> Result<(File, Connection)> {
             );
             CREATE TABLE jobs (id TEXT PRIMARY KEY, payload TEXT NOT NULL);
             CREATE TABLE deletions (doc TEXT PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE);
+            CREATE VIEW live_documents AS
+                SELECT * FROM documents d WHERE NOT EXISTS (SELECT 1 FROM deletions WHERE doc = d.id);
+            CREATE TABLE current_model (singleton INTEGER PRIMARY KEY CHECK(singleton = 1), profile TEXT NOT NULL);
+            CREATE TABLE model_files (
+                sha BLOB PRIMARY KEY, source INTEGER NOT NULL, pending INTEGER NOT NULL CHECK(pending IN (0, 1)),
+                installed_bytes INTEGER CHECK(installed_bytes >= 0)
+            );
+            CREATE TABLE libraries (
+                id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+            );
+            CREATE TABLE library_members (
+                library_id TEXT NOT NULL REFERENCES libraries(id) ON DELETE CASCADE,
+                doc TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+                PRIMARY KEY (library_id, doc)
+            );
+            CREATE INDEX library_members_by_doc ON library_members (doc);
+            CREATE TABLE document_embeddings (
+                doc TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE, profile TEXT NOT NULL,
+                job TEXT REFERENCES jobs(id), position INTEGER NOT NULL, code INTEGER NOT NULL,
+                done INTEGER NOT NULL CHECK(done >= 0), total INTEGER NOT NULL CHECK(total > 0 AND done <= total),
+                PRIMARY KEY (doc, profile)
+            );
+            CREATE INDEX document_embeddings_by_job ON document_embeddings (job, position);
+            CREATE TABLE embedding_batches (
+                doc TEXT NOT NULL, profile TEXT NOT NULL, first_chunk INTEGER NOT NULL, vectors BLOB NOT NULL,
+                PRIMARY KEY (doc, profile, first_chunk),
+                FOREIGN KEY (doc, profile) REFERENCES document_embeddings(doc, profile) ON DELETE CASCADE
+            );
+            CREATE VIEW document_info AS
+                SELECT d.*, e.code, e.done, e.total,
+                    (SELECT COUNT(*) FROM library_members m WHERE m.doc = d.id) AS libraries
+                FROM live_documents d CROSS JOIN current_model c
+                LEFT JOIN document_embeddings e ON e.doc = d.id AND e.profile = c.profile;
+
         ")?;
         tx.pragma_update(None, "user_version", METADATA_SCHEMA_VERSION)?;
         tx.commit()?;
@@ -78,7 +114,7 @@ pub(crate) fn next_id(db: &Connection, prefix: &str) -> Result<String> {
 
 pub(crate) fn group(db: &Connection, id: &str) -> Result<DocGroup> {
     Ok(db.query_row(
-        "SELECT g.id, g.name, (SELECT COUNT(*) FROM documents d WHERE d.group_id = g.id) FROM groups g WHERE g.id = ?1",
+        "SELECT g.id, g.name, (SELECT COUNT(*) FROM live_documents d WHERE d.group_id = g.id) FROM groups g WHERE g.id = ?1",
         [id],
         read_group,
     )?)
@@ -87,7 +123,7 @@ pub(crate) fn group(db: &Connection, id: &str) -> Result<DocGroup> {
 pub(crate) fn groups(db: &Connection) -> Result<Vec<DocGroup>> {
     let mut query = db.prepare(
         "
-        SELECT g.id, g.name, (SELECT COUNT(*) FROM documents d WHERE d.group_id = g.id)
+        SELECT g.id, g.name, (SELECT COUNT(*) FROM live_documents d WHERE d.group_id = g.id)
         FROM groups g ORDER BY g.id != 'default', g.name, g.id
     ",
     )?;
@@ -107,7 +143,7 @@ fn read_group(row: &rusqlite::Row<'_>) -> rusqlite::Result<DocGroup> {
 
 pub(crate) fn document(db: &Connection, id: &DocId) -> Result<Document> {
     Ok(db.query_row(
-        "SELECT id, name, group_id, page_count, file_size, imported_at FROM documents WHERE id = ?1",
+        "SELECT id, name, group_id, page_count, file_size, imported_at, code, done, total, libraries FROM document_info WHERE id = ?1",
         [&id.0],
         read_document,
     )?)
@@ -115,7 +151,7 @@ pub(crate) fn document(db: &Connection, id: &DocId) -> Result<Document> {
 
 pub(crate) fn document_by_digest(db: &Connection, digest: &[u8; 32]) -> Result<Option<Document>> {
     Ok(db.query_row(
-        "SELECT id, name, group_id, page_count, file_size, imported_at FROM documents WHERE digest = ?1",
+        "SELECT id, name, group_id, page_count, file_size, imported_at, code, done, total, libraries FROM document_info WHERE digest = ?1",
         [digest.as_slice()],
         read_document,
     ).optional()?)
@@ -134,8 +170,8 @@ pub(crate) fn documents(
         DocumentSort::NameDesc => "name DESC, id",
     };
     let sql = format!(
-        "SELECT id, name, group_id, page_count, file_size, imported_at
-        FROM documents WHERE (?1 IS NULL OR group_id = ?1) ORDER BY {order}"
+        "SELECT id, name, group_id, page_count, file_size, imported_at, code, done, total, libraries
+        FROM document_info WHERE (?1 IS NULL OR group_id = ?1) ORDER BY {order}"
     );
     let mut statement = db.prepare(&sql)?;
     let needle = query.name_contains.map(|name| name.to_lowercase());
@@ -182,8 +218,27 @@ fn read_document(row: &rusqlite::Row<'_>) -> rusqlite::Result<Document> {
         page_count: row.get(3)?,
         file_size: row.get(4)?,
         imported_at: row.get(5)?,
-        embedding: EmbeddingState::not_started(),
-        library_count: 0,
+        embedding: read_embedding(row, 6)?,
+        library_count: row.get(9)?,
+    })
+}
+
+pub(crate) fn read_embedding(
+    row: &rusqlite::Row<'_>,
+    offset: usize,
+) -> rusqlite::Result<EmbeddingState> {
+    let Some(code) = row.get::<_, Option<u32>>(offset)? else {
+        return Ok(EmbeddingState::not_started());
+    };
+    let (done_chunks, total_chunks) = if code == status::RUNNING {
+        (Some(row.get(offset + 1)?), Some(row.get(offset + 2)?))
+    } else {
+        (None, None)
+    };
+    Ok(EmbeddingState {
+        status: Status::new(code),
+        done_chunks,
+        total_chunks,
     })
 }
 
@@ -191,11 +246,12 @@ pub(crate) fn insert_document(
     db: &Connection,
     doc: &Document,
     digest: &[u8; 32],
-    extractor_version: u32,
+    versions: (u32, u32),
+    chunk_count: i32,
     pages: &[PageGeometry],
 ) -> Result<()> {
     db.execute(
-        "INSERT INTO documents VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        "INSERT INTO documents VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         params![
             doc.id.0,
             digest.as_slice(),
@@ -204,8 +260,10 @@ pub(crate) fn insert_document(
             doc.file_size,
             doc.page_count,
             doc.imported_at,
-            extractor_version,
-            crate::CHUNKER_VERSION
+            versions.0,
+            crate::CHUNKER_VERSION,
+            versions.1,
+            chunk_count
         ],
     )?;
     let mut store_page = db.prepare("INSERT INTO pages VALUES (?1, ?2, ?3, ?4, ?5)")?;
@@ -226,7 +284,7 @@ fn encode_rect(rect: Rect) -> Result<String> {
         .map_err(|_| Status::new(status::INTERNAL))
 }
 
-pub(crate) fn save_job(db: &Connection, job: &ImportJob) -> Result<()> {
+pub(crate) fn save_job(db: &Connection, job: &Job) -> Result<()> {
     let payload = serde_json::to_string(job).map_err(|_| Status::new(status::INTERNAL))?;
     db.execute(
         "INSERT INTO jobs VALUES (?1, ?2) ON CONFLICT(id) DO UPDATE SET payload = excluded.payload",
@@ -237,32 +295,51 @@ pub(crate) fn save_job(db: &Connection, job: &ImportJob) -> Result<()> {
 
 pub(crate) fn load_jobs(
     db: &mut Connection,
-) -> Result<std::collections::BTreeMap<String, ImportJob>> {
-    let jobs = {
-        let mut query = db.prepare("SELECT payload FROM jobs ORDER BY id")?;
-        let payloads = query.query_map([], |row| row.get::<_, String>(0))?;
-        payloads
-            .map(|payload| {
-                let job: ImportJob = serde_json::from_str(&payload?)
-                    .map_err(|_| Status::new(status::STORAGE_CORRUPTED))?;
-                job.validate_checkpoint()?;
-                Ok(job)
-            })
-            .collect::<Result<Vec<_>>>()?
+    dir: &Path,
+    models: &crate::models::Models,
+) -> Result<BTreeMap<String, Job>> {
+    let mut jobs = {
+        let mut query = db.prepare("SELECT id, payload FROM jobs ORDER BY id")?;
+        let rows = query.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        rows.map(|row| {
+            let (id, payload) = row?;
+            let job: Job = serde_json::from_str(&payload)
+                .map_err(|_| Status::new(status::STORAGE_CORRUPTED))?;
+            job.validate_checkpoint(&id)?;
+            Ok((id, job))
+        })
+        .collect::<Result<BTreeMap<_, _>>>()?
     };
+    crate::embedding::recover(db, &models.profile, &jobs)?;
+    let dependencies: BTreeSet<_> = jobs
+        .values()
+        .filter_map(|job| match &job.payload {
+            Payload::Embed(embed) if !job.info.state.terminal() => embed.download.clone(),
+            _ => None,
+        })
+        .collect();
+    let now = now_ms();
     let tx = db.transaction()?;
-    let mut recovered = std::collections::BTreeMap::new();
-    for mut job in jobs {
-        if job.expired(now_ms()) {
-            tx.execute("DELETE FROM jobs WHERE id = ?1", [&job.info.id])?;
-        } else {
-            if !job.info.state.terminal() {
-                job.info.state = JobState::new(status::PAUSED_BACKGROUND);
-                save_job(&tx, &job)?;
+    let mut expired = Vec::new();
+    for (id, job) in &mut jobs {
+        if job.expired(now) && !dependencies.contains(id) {
+            tx.execute("DELETE FROM jobs WHERE id = ?1", [id])?;
+            expired.push(id.clone());
+        } else if !job.info.state.terminal() {
+            match &job.payload {
+                Payload::Embed(_) => crate::embedding::update_progress(&tx, job)?,
+                Payload::Download(_) => models.recover_progress(&tx, dir, job)?,
+                Payload::Import(_) => {}
             }
-            recovered.insert(job.info.id.clone(), job);
+            job.info.state = JobState::new(status::PAUSED_BACKGROUND);
+            save_job(&tx, job)?;
         }
     }
     tx.commit()?;
-    Ok(recovered)
+    for id in expired {
+        jobs.remove(&id);
+    }
+    Ok(jobs)
 }

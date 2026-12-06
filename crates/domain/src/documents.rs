@@ -79,7 +79,7 @@ fn require_custom_group(id: &str) -> Result<()> {
     Ok(())
 }
 
-fn valid_name(name: &str) -> Result<String> {
+pub(crate) fn valid_name(name: &str) -> Result<String> {
     let name = name.trim();
     if name.is_empty() || name.chars().count() > 200 {
         return Err(Status::new(status::INVALID_ARGUMENT));
@@ -120,8 +120,12 @@ impl DocumentService {
                     "UPDATE documents SET name = ?1 WHERE id = ?2",
                     params![name, id.0],
                 )?;
+                let document = store::document(&state.db, &id)?;
+                if document.library_count > 0 {
+                    core.change([DataChange::Libraries]);
+                }
                 core.change([DataChange::Documents]);
-                store::document(&state.db, &id)
+                Ok(document)
             })
             .await
     }
@@ -158,20 +162,36 @@ impl DocumentService {
             {
                 let state = core.lock();
                 for id in &ids {
-                    store::document(&state.db, id)?;
+                    state
+                        .db
+                        .query_row("SELECT 1 FROM documents WHERE id = ?1", [&id.0], |_| Ok(()))?;
                 }
             }
             for id in ids {
-                core.lock()
-                    .db
-                    .execute("INSERT OR IGNORE INTO deletions VALUES (?1)", [&id.0])?;
+                {
+                    let mut state = core.lock();
+                    let tx = state.db.transaction()?;
+                    tx.execute("INSERT OR IGNORE INTO deletions VALUES (?1)", [&id.0])?;
+                    tx.execute(
+                        "UPDATE libraries SET updated_at = ?1 WHERE id IN
+                        (SELECT library_id FROM library_members WHERE doc = ?2)",
+                        params![store::now_ms(), id.0],
+                    )?;
+                    tx.execute("DELETE FROM library_members WHERE doc = ?1", [&id.0])?;
+                    tx.execute("DELETE FROM document_embeddings WHERE doc = ?1", [&id.0])?;
+                    tx.commit()?;
+                }
+                core.change([
+                    DataChange::Documents,
+                    DataChange::Groups,
+                    DataChange::Libraries,
+                ]);
                 // An index error can follow partial deletion; keep the intent for retry or recovery.
                 core.index.delete_document(&id)?;
                 remove_file(&core.pdf_path(&id))?;
                 core.lock()
                     .db
                     .execute("DELETE FROM documents WHERE id = ?1", [&id.0])?;
-                core.change([DataChange::Documents, DataChange::Groups]);
             }
             Ok(())
         })

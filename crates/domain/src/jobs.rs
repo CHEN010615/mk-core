@@ -1,6 +1,6 @@
 use crate::documents::{remove_file, DocumentService};
 use crate::store::{self, now_ms};
-use crate::{background, split_page, types::*, Shared, State};
+use crate::{background, embedding, models, split_page, types::*, Shared, State};
 use mk_ports::{status, ByteSource, CancelToken, DocId, PageGeometry, PortError};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -15,31 +15,116 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct ImportJob {
+pub(crate) struct Job {
     pub info: JobInfo,
-    entries: Vec<Entry>,
-    folder: Option<Folder>,
-    cancelled: bool,
+    pub(crate) payload: Payload,
+    pub(crate) cancelled: bool,
     dismissed: bool,
 }
 
-impl ImportJob {
-    pub(crate) fn validate_checkpoint(&self) -> Result<()> {
-        let state = &self.info.state.status;
-        let valid_state = matches!(
-            state.code,
-            status::QUEUED
-                | status::RUNNING
-                | status::PAUSED_BACKGROUND
-                | status::PAUSED_PREEMPTED
-                | status::OK
-        ) || is_import_failure(state.code);
-        if !valid_state
-            || state.retryable != status::retryable(state.code)
-            || self.entries.iter().any(|entry| match &entry.phase {
-                Phase::Done(outcome) => !valid_checkpoint_outcome(outcome),
-                Phase::Pending | Phase::Staged(_) => false,
-            })
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum Payload {
+    Import(ImportJob),
+    Embed(crate::embedding::EmbedJob),
+    Download(crate::models::DownloadJob),
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ImportJob {
+    entries: Vec<Entry>,
+    folder: Option<Folder>,
+}
+
+impl Job {
+    fn import(&self) -> &ImportJob {
+        let Payload::Import(import) = &self.payload else {
+            unreachable!("import job payload")
+        };
+        import
+    }
+
+    fn import_mut(&mut self) -> &mut ImportJob {
+        let Payload::Import(import) = &mut self.payload else {
+            unreachable!("import job payload")
+        };
+        import
+    }
+
+    pub(crate) fn new(
+        id: String,
+        kind: JobKind,
+        payload: Payload,
+        progress: JobProgress,
+        paused: bool,
+    ) -> Self {
+        Self {
+            info: JobInfo {
+                id,
+                kind,
+                state: JobState::new(if paused {
+                    status::PAUSED_BACKGROUND
+                } else {
+                    status::QUEUED
+                }),
+                progress,
+                created_at: now_ms(),
+                finished_at: None,
+            },
+            payload,
+            cancelled: false,
+            dismissed: false,
+        }
+    }
+
+    pub(crate) fn finish(&mut self, code: u32) {
+        self.info.state = JobState::new(code);
+        self.info.finished_at = Some(now_ms());
+    }
+
+    pub(crate) fn validate_checkpoint(&self, id: &str) -> Result<()> {
+        let (prefix, kind_matches) = match (&self.payload, &self.info.kind, self.info.progress.unit)
+        {
+            (Payload::Import(_), JobKind::Import { .. }, ProgressUnit::Files) => ("import", true),
+            (Payload::Embed(_), JobKind::Embed, ProgressUnit::Chunks) => ("embed", true),
+            (Payload::Download(_), JobKind::DownloadModel { .. }, ProgressUnit::Bytes) => {
+                ("download", true)
+            }
+            _ => ("", false),
+        };
+        let state = &self.info.state;
+        let valid_code = match &self.payload {
+            Payload::Import(import) => {
+                let valid_state = matches!(
+                    state.status.code,
+                    status::QUEUED
+                        | status::RUNNING
+                        | status::PAUSED_BACKGROUND
+                        | status::PAUSED_PREEMPTED
+                        | status::OK
+                ) || is_import_failure(state.status.code);
+                valid_state
+                    && import.entries.iter().all(|entry| match &entry.phase {
+                        Phase::Done(outcome) => valid_checkpoint_outcome(outcome),
+                        Phase::Pending | Phase::Staged(_) => true,
+                    })
+            }
+            _ => {
+                matches!(
+                    state.status.code,
+                    status::QUEUED | status::RUNNING | status::PAUSED_BACKGROUND | status::OK
+                ) || crate::embedding::model_failure(state.status.code)
+            }
+        };
+        let valid_id = id.split_once('-').is_some_and(|(kind, suffix)| {
+            kind == prefix && suffix.len() == 19 && suffix.bytes().all(|byte| byte.is_ascii_digit())
+        });
+        if !kind_matches
+            || !valid_id
+            || self.info.id != id
+            || !valid_code
+            || state.status.retryable != status::retryable(state.status.code)
+            || state.terminal() != self.info.finished_at.is_some()
+            || !(0..=self.info.progress.total).contains(&self.info.progress.done)
         {
             return Err(Status::new(status::STORAGE_CORRUPTED));
         }
@@ -208,18 +293,25 @@ impl JobService {
                 if !job.info.state.terminal() {
                     return Err(Status::new(status::JOB_NOT_FINISHED));
                 }
-                let items = job
-                    .entries
-                    .iter()
-                    .map(|entry| ImportItem {
-                        relative_path: entry.path.clone(),
-                        outcome: match &entry.phase {
-                            Phase::Done(outcome) => outcome.clone(),
-                            _ => ImportOutcome::new(Status::new(status::NOT_PROCESSED)),
-                        },
-                    })
-                    .collect();
-                Ok(JobResult::Import { items })
+                Ok(match &job.payload {
+                    Payload::Import(import) => JobResult::Import {
+                        items: import
+                            .entries
+                            .iter()
+                            .map(|entry| ImportItem {
+                                relative_path: entry.path.clone(),
+                                outcome: match &entry.phase {
+                                    Phase::Done(outcome) => outcome.clone(),
+                                    _ => ImportOutcome::new(Status::new(status::NOT_PROCESSED)),
+                                },
+                            })
+                            .collect(),
+                    },
+                    Payload::Embed(embed) => JobResult::Embed {
+                        failed_docs: embed.failed().iter().cloned().map(DocId).collect(),
+                    },
+                    Payload::Download(_) => JobResult::DownloadModel,
+                })
             })
             .await
     }
@@ -268,6 +360,7 @@ impl JobService {
         self.0
             .with(|core, state| {
                 state.background = true;
+                stop_paused_download(state);
                 suspend_ready(core, state, true)
             })
             .await?;
@@ -276,7 +369,13 @@ impl JobService {
             tokio::pin!(idle);
             idle.as_mut().enable();
             if self.0.lock().active.is_empty() {
-                return Ok(());
+                let core = self.0.clone();
+                return background(move || {
+                    core.lock().embedding_chunks = None;
+                    core.models.unload();
+                    Ok(())
+                })
+                .await;
             }
             idle.await;
         }
@@ -333,9 +432,11 @@ impl JobService {
     }
 
     pub fn stop_background_run(&self) {
-        for stop in self.0.lock().background_runs.values() {
+        let state = self.0.lock();
+        for stop in state.background_runs.values() {
             stop.store(true, Ordering::Release);
         }
+        stop_paused_download(&state);
         self.0.idle.notify_waiters();
     }
 
@@ -343,7 +444,17 @@ impl JobService {
     pub fn suspend_streams(&self) {}
 }
 
-fn find_job<'a>(state: &'a State, id: &str) -> Result<&'a ImportJob> {
+fn stop_paused_download(state: &State) {
+    if let Some((id, cancel)) = state.active.get(&BackgroundWork::Embed) {
+        if state.paused(BackgroundWork::Embed)
+            && matches!(state.jobs[id].payload, Payload::Download(_))
+        {
+            cancel.cancel();
+        }
+    }
+}
+
+fn find_job<'a>(state: &'a State, id: &str) -> Result<&'a Job> {
     state
         .jobs
         .get(id)
@@ -446,38 +557,30 @@ async fn submit(core: &Arc<Shared>, live: LiveSources, group: &str) -> Result<St
             listed: false,
         });
         let mut state = core.lock();
-        let job = ImportJob {
-            info: JobInfo {
-                id: id.clone(),
-                kind: JobKind::Import { group_id: group },
-                state: if state.background {
-                    JobState::new(status::PAUSED_BACKGROUND)
-                } else {
-                    JobState::new(status::QUEUED)
-                },
-                progress: JobProgress {
-                    done: 0,
-                    total: entries.len() as i64,
-                    unit: ProgressUnit::Files,
-                    eta_seconds: None,
-                },
-                created_at: now_ms(),
-                finished_at: None,
+        let total = entries.len() as i64;
+        let job = Job::new(
+            id.clone(),
+            JobKind::Import { group_id: group },
+            Payload::Import(ImportJob { entries, folder }),
+            JobProgress {
+                done: 0,
+                total,
+                unit: ProgressUnit::Files,
+                eta_seconds: None,
             },
-            entries,
-            folder,
-            cancelled: false,
-            dismissed: false,
-        };
+            state.background,
+        );
         if let Err(error) = store::save_job(&state.db, &job) {
             drop(state);
             drop(live);
             let tokens: std::collections::BTreeSet<_> = job
+                .import()
                 .entries
                 .iter()
                 .filter_map(|entry| entry.token.as_deref())
                 .chain(
-                    job.folder
+                    job.import()
+                        .folder
                         .iter()
                         .filter_map(|folder| folder.token.as_deref()),
                 )
@@ -496,13 +599,15 @@ async fn submit(core: &Arc<Shared>, live: LiveSources, group: &str) -> Result<St
     .await
 }
 
-fn runnable(job: &ImportJob, state: &State, lane: BackgroundWork) -> bool {
+fn runnable(job: &Job, state: &State, lane: BackgroundWork) -> bool {
     job.info.kind.queue() == lane
         && !job.info.state.terminal()
-        && (!state.paused(lane) || job.cancelled)
+        && (job.cancelled
+            || embedding::dependency_failed(job, &state.jobs)
+            || (!state.paused(lane) && embedding::ready(job, &state.jobs)))
 }
 
-fn kick(core: &Arc<Shared>, state: &mut State, lane: BackgroundWork) {
+pub(crate) fn kick(core: &Arc<Shared>, state: &mut State, lane: BackgroundWork) {
     if state.workers.contains(&lane) || !state.jobs.values().any(|job| runnable(job, state, lane)) {
         return;
     }
@@ -535,7 +640,8 @@ fn run_one(core: &Arc<Shared>, lane: BackgroundWork) -> bool {
         let Some((id, job)) = state
             .jobs
             .iter()
-            .find(|(_, job)| runnable(job, &state, lane))
+            .filter(|(_, job)| runnable(job, &state, lane))
+            .min_by_key(|(id, _)| id.rsplit_once('-').expect("monotonic job ID").1)
         else {
             state.workers.remove(&lane);
             core.idle.notify_waiters();
@@ -546,8 +652,13 @@ fn run_one(core: &Arc<Shared>, lane: BackgroundWork) -> bool {
         let mut started = Ok(());
         if job.cancelled {
             cancel.cancel();
-        } else if job.info.state.status.code != status::RUNNING {
+        } else if job.info.state.status.code != status::RUNNING
+            && !embedding::dependency_failed(&job, &state.jobs)
+        {
             job.info.state = JobState::new(status::RUNNING);
+            if let Payload::Embed(embed) = &mut job.payload {
+                embed.started = true;
+            }
             started = store::save_job(&state.db, &job);
             if started.is_ok() {
                 state.jobs.insert(id.clone(), job.clone());
@@ -557,6 +668,9 @@ fn run_one(core: &Arc<Shared>, lane: BackgroundWork) -> bool {
                     });
                 }
                 core.change([DataChange::Jobs]);
+                if matches!(job.payload, Payload::Download(_)) {
+                    core.change([DataChange::EmbeddingModels]);
+                }
             }
         }
         state.active.insert(lane, (id.clone(), cancel.clone()));
@@ -570,7 +684,18 @@ fn run_one(core: &Arc<Shared>, lane: BackgroundWork) -> bool {
 
     let id = job.info.id.clone();
     let progress_before = job.info.progress.clone();
-    let result = started.and_then(|()| step(core, &mut job, &mut live, &cancel));
+    if lane == BackgroundWork::Embed {
+        let result = started.and_then(|()| match &job.payload {
+            Payload::Embed(_) => embedding::step(core, &mut job, &cancel),
+            Payload::Download(_) => models::download_step(core, &mut job, &cancel),
+            Payload::Import(_) => unreachable!("embedding lane handles model jobs"),
+        });
+        finish_model_step(core, job, result, &progress_before);
+        core.lock().active.remove(&lane);
+        core.idle.notify_waiters();
+        return true;
+    }
+    let result = started.and_then(|()| import_step(core, &mut job, &mut live, &cancel));
     let (previous_state, checkpoint) = {
         let mut state = core.lock();
         let previous = &state.jobs[&id];
@@ -616,18 +741,8 @@ fn run_one(core: &Arc<Shared>, lane: BackgroundWork) -> bool {
                 watcher.send(JobEvent::ImportItemDone { item });
             }
         }
-        if progress_before != job.info.progress
-            && state
-                .last_progress
-                .get(&id)
-                .is_none_or(|last| last.elapsed() >= Duration::from_millis(250))
-        {
-            state.last_progress.insert(id.clone(), Instant::now());
-            if let Some(watcher) = state.watchers.get(&id) {
-                watcher.send(JobEvent::ProgressChanged {
-                    progress: job.info.progress.clone(),
-                });
-            }
+        if progress_before != job.info.progress {
+            progress_event(&mut state, &job.info);
         }
         if previous_state != job.info.state {
             if let Some(watcher) = state.watchers.get(&id) {
@@ -649,6 +764,95 @@ fn run_one(core: &Arc<Shared>, lane: BackgroundWork) -> bool {
     true
 }
 
+fn progress_event(state: &mut State, info: &JobInfo) {
+    if state
+        .last_progress
+        .get(&info.id)
+        .is_none_or(|last| last.elapsed() >= Duration::from_millis(250))
+    {
+        state.last_progress.insert(info.id.clone(), Instant::now());
+        if let Some(watcher) = state.watchers.get(&info.id) {
+            watcher.send(JobEvent::ProgressChanged {
+                progress: info.progress.clone(),
+            });
+        }
+    }
+}
+
+pub(crate) fn transfer_progress(core: &Arc<Shared>, info: &JobInfo) {
+    let mut state = core.lock();
+    let job = state.jobs.get_mut(&info.id).expect("active download");
+    if job.info.progress != info.progress {
+        job.info.progress = info.progress.clone();
+        progress_event(&mut state, info);
+    }
+}
+
+fn finish_model_step(
+    core: &Arc<Shared>,
+    mut job: Job,
+    result: Result<()>,
+    progress_before: &JobProgress,
+) {
+    let id = job.info.id.clone();
+    let mut state = core.lock();
+    let previous = &state.jobs[&id];
+    let previous_state = previous.info.state.clone();
+    job.cancelled |= previous.cancelled;
+    let paused = state.paused(BackgroundWork::Embed);
+    let failed = match result {
+        Ok(()) if job.info.state.status.code == status::OK => None,
+        _ if job.cancelled => Some(status::CANCELLED),
+        Err(error) if !(paused && error.code == status::CANCELLED) => Some(error.code),
+        _ => None,
+    };
+    let download = matches!(job.payload, Payload::Download(_));
+    if paused && failed.is_none() && !job.info.state.terminal() {
+        job.info.state = JobState::new(status::PAUSED_BACKGROUND);
+    }
+    let updated = (|| -> Result<()> {
+        let tx = state.db.transaction()?;
+        if let Some(code) = failed {
+            if !download {
+                embedding::fail(&tx, &mut job, code)?;
+            }
+            job.finish(code);
+        }
+        store::save_job(&tx, &job)?;
+        tx.commit()?;
+        Ok(())
+    })();
+    if let Err(error) = updated {
+        // A failed metadata write leaves the prior durable checkpoint for reopening.
+        job.finish(error.code);
+    }
+    if progress_before != &job.info.progress {
+        progress_event(&mut state, &job.info);
+    }
+    if job.info.state != previous_state {
+        if let Some(watcher) = state.watchers.get(&id) {
+            watcher.send(JobEvent::StateChanged {
+                state: job.info.state.clone(),
+            });
+        }
+        core.change([DataChange::Jobs]);
+        if download {
+            core.change([DataChange::EmbeddingModels]);
+        }
+    }
+    if job.info.state.terminal() {
+        if !download {
+            state.embedding_chunks = None;
+            core.change([DataChange::Documents, DataChange::Libraries]);
+        }
+        state.last_progress.remove(&id);
+        if let Some(watcher) = state.watchers.remove(&id) {
+            watcher.close();
+        }
+    }
+    state.jobs.insert(id, job);
+}
+
 fn cleanup_finished_stage(
     core: &Shared,
     job: &str,
@@ -660,13 +864,18 @@ fn cleanup_finished_stage(
     Ok(())
 }
 
-fn fail_job(core: &Arc<Shared>, mut job: ImportJob, live: LiveSources, error: Status) {
+fn fail_job(core: &Arc<Shared>, mut job: Job, live: LiveSources, error: Status) {
     drop(live);
     let mut tokens = std::collections::BTreeSet::new();
-    for entry in &mut job.entries {
+    for entry in &mut job.import_mut().entries {
         tokens.extend(entry.token.take());
     }
-    tokens.extend(job.folder.as_mut().and_then(|folder| folder.token.take()));
+    tokens.extend(
+        job.import_mut()
+            .folder
+            .as_mut()
+            .and_then(|folder| folder.token.take()),
+    );
     {
         let _permissions = core
             .permission_writes
@@ -679,6 +888,7 @@ fn fail_job(core: &Arc<Shared>, mut job: ImportJob, live: LiveSources, error: St
     job.info.state = JobState { status: error };
     job.info.finished_at = Some(now_ms());
     let cleanup = job
+        .import()
         .entries
         .iter()
         .enumerate()
@@ -706,10 +916,13 @@ fn fail_job(core: &Arc<Shared>, mut job: ImportJob, live: LiveSources, error: St
     core.change([DataChange::Jobs]);
 }
 
-pub(crate) fn reap_staging(dir: &Path, jobs: &BTreeMap<String, ImportJob>) -> Result<()> {
+pub(crate) fn reap_staging(dir: &Path, jobs: &BTreeMap<String, Job>) -> Result<()> {
     let mut keep = std::collections::BTreeSet::new();
-    for job in jobs.values().filter(|job| !job.info.state.terminal()) {
-        for (index, entry) in job.entries.iter().enumerate() {
+    for job in jobs
+        .values()
+        .filter(|job| !job.info.state.terminal() && matches!(job.payload, Payload::Import(_)))
+    {
+        for (index, entry) in job.import().entries.iter().enumerate() {
             if matches!(entry.phase, Phase::Staged(_)) {
                 keep.insert(stage_name(&job.info.id, index));
             }
@@ -730,19 +943,20 @@ pub(crate) fn reap_staging(dir: &Path, jobs: &BTreeMap<String, ImportJob>) -> Re
     Ok(())
 }
 
-fn step(
+fn import_step(
     core: &Arc<Shared>,
-    job: &mut ImportJob,
+    job: &mut Job,
     live: &mut LiveSources,
     cancel: &CancelToken,
 ) -> Result<Option<(usize, ImportItem)>> {
     let id = job.info.id.clone();
     if let Some(index) = job
+        .import()
         .entries
         .iter()
         .position(|entry| entry.token.is_some() && !matches!(entry.phase, Phase::Pending))
     {
-        let token = job.entries[index]
+        let token = job.import_mut().entries[index]
             .token
             .take()
             .expect("entry has a release checkpoint");
@@ -751,22 +965,29 @@ fn step(
     }
 
     if job.cancelled {
-        if let Some(folder) = job.folder.as_mut().filter(|folder| !folder.listed) {
+        if let Some(folder) = job
+            .import_mut()
+            .folder
+            .as_mut()
+            .filter(|folder| !folder.listed)
+        {
             folder.listed = true;
+            let path = folder.name.clone();
             job.info.progress.total = 1;
-            job.entries.push(Entry {
-                path: folder.name.clone(),
+            job.import_mut().entries.push(Entry {
+                path,
                 token: None,
                 phase: Phase::Pending,
             });
         }
         if let Some(index) = job
+            .import()
             .entries
             .iter()
             .position(|entry| !matches!(entry.phase, Phase::Done(_)))
         {
             drop(live.files.remove(&index));
-            if let Phase::Staged(staged) = &job.entries[index].phase {
+            if let Phase::Staged(staged) = &job.import().entries[index].phase {
                 discard_unpublished(core, staged)?;
             }
             return Ok(Some(record(
@@ -780,7 +1001,7 @@ fn step(
         return Ok(None);
     }
 
-    if let Some(folder) = &mut job.folder {
+    if let Some(folder) = &mut job.import_mut().folder {
         if !folder.listed {
             let listing = folder_source(core, folder, live).and_then(|source| match source {
                 Some(source) => match source.0.list_entries() {
@@ -795,7 +1016,7 @@ fn step(
             folder.listed = true;
             match listing {
                 Ok(Some(entries)) => {
-                    job.entries = entries
+                    job.import_mut().entries = entries
                         .into_iter()
                         .map(|entry| Entry {
                             path: entry.relative_path,
@@ -803,11 +1024,12 @@ fn step(
                             phase: Phase::Pending,
                         })
                         .collect();
-                    job.info.progress.total = job.entries.len() as i64;
+                    job.info.progress.total = job.import().entries.len() as i64;
                 }
                 Ok(None) => {
-                    job.entries.push(Entry {
-                        path: folder.name.clone(),
+                    let path = folder.name.clone();
+                    job.import_mut().entries.push(Entry {
+                        path,
                         token: None,
                         phase: Phase::Pending,
                     });
@@ -828,6 +1050,7 @@ fn step(
     }
 
     if let Some(index) = job
+        .import()
         .entries
         .iter()
         .position(|entry| matches!(entry.phase, Phase::Pending))
@@ -842,7 +1065,7 @@ fn step(
         match copied {
             Ok(Some((digest, size))) => {
                 let doc_id = store::next_id(&core.lock().db, "doc")?;
-                job.entries[index].phase = Phase::Staged(Staged {
+                job.import_mut().entries[index].phase = Phase::Staged(Staged {
                     digest,
                     size,
                     doc_id,
@@ -862,16 +1085,17 @@ fn step(
 
     close_folder(core, job, live);
     if let Some(index) = job
+        .import()
         .entries
         .iter()
         .position(|entry| matches!(entry.phase, Phase::Staged(_)))
     {
-        let Phase::Staged(staged) = &job.entries[index].phase else {
+        let Phase::Staged(staged) = &job.import().entries[index].phase else {
             unreachable!("selected staged file")
         };
         let path = stage_path(core, &id, index);
         let staged = staged.clone();
-        let name = job.entries[index].path.clone();
+        let name = job.import().entries[index].path.clone();
         let item = match publish(core, job, index, &staged, &path, &name, cancel) {
             Ok(item) => item,
             Err(error) => {
@@ -885,10 +1109,10 @@ fn step(
     Ok(None)
 }
 
-fn record(job: &mut ImportJob, index: usize, outcome: ImportOutcome) -> (usize, ImportItem) {
-    let entry = &mut job.entries[index];
-    entry.phase = Phase::Done(outcome.clone());
+fn record(job: &mut Job, index: usize, outcome: ImportOutcome) -> (usize, ImportItem) {
     job.info.progress.done += 1;
+    let entry = &mut job.import_mut().entries[index];
+    entry.phase = Phase::Done(outcome.clone());
     (
         index,
         ImportItem {
@@ -900,28 +1124,31 @@ fn record(job: &mut ImportJob, index: usize, outcome: ImportOutcome) -> (usize, 
 
 // The caller serializes permission acquisition and release using permission_writes.
 fn release(core: &Shared, own: &str, token: &str) {
-    let retained = core
-        .lock()
-        .jobs
-        .iter()
-        .any(|(id, job)| id != own && !job.info.state.terminal() && has_token(job, token));
+    let retained = core.lock().jobs.iter().any(|(id, job)| {
+        id != own
+            && !job.info.state.terminal()
+            && matches!(job.payload, Payload::Import(_))
+            && has_token(job, token)
+    });
     if !retained {
         core.resolver.release(token);
     }
 }
 
-fn has_token(job: &ImportJob, token: &str) -> bool {
-    job.entries
+fn has_token(job: &Job, token: &str) -> bool {
+    job.import()
+        .entries
         .iter()
         .any(|entry| entry.token.as_deref() == Some(token))
         || job
+            .import()
             .folder
             .as_ref()
             .and_then(|folder| folder.token.as_deref())
             == Some(token)
 }
 
-fn release_if_last(core: &Shared, job: &ImportJob, token: &str) {
+fn release_if_last(core: &Shared, job: &Job, token: &str) {
     if !has_token(job, token) {
         let _permissions = core
             .permission_writes
@@ -931,10 +1158,15 @@ fn release_if_last(core: &Shared, job: &ImportJob, token: &str) {
     }
 }
 
-fn close_folder(core: &Shared, job: &mut ImportJob, live: &mut LiveSources) {
+fn close_folder(core: &Shared, job: &mut Job, live: &mut LiveSources) {
     drop(live.folder.take());
     live.folder_unavailable = false;
-    if let Some(token) = job.folder.as_mut().and_then(|folder| folder.token.take()) {
+    if let Some(token) = job
+        .import_mut()
+        .folder
+        .as_mut()
+        .and_then(|folder| folder.token.take())
+    {
         release_if_last(core, job, &token);
     }
 }
@@ -956,12 +1188,12 @@ fn folder_source<'a>(
 
 fn file_source(
     core: &Shared,
-    job: &ImportJob,
+    job: &Job,
     live: &mut LiveSources,
     index: usize,
 ) -> std::result::Result<Option<(OpenFile, bool)>, AdapterError> {
-    let entry = &job.entries[index];
-    if let Some(folder) = &job.folder {
+    let entry = &job.import().entries[index];
+    if let Some(folder) = &job.import().folder {
         let mut components = Path::new(&entry.path).components().peekable();
         if components.peek().is_none()
             || components.any(|component| !matches!(component, Component::Normal(_)))
@@ -1047,7 +1279,7 @@ fn copy(
     Ok(Some((digest.finalize().into(), size)))
 }
 
-fn check_cancel(cancel: &CancelToken) -> Result<()> {
+pub(crate) fn check_cancel(cancel: &CancelToken) -> Result<()> {
     if cancel.is_cancelled() {
         return Err(PortError::Cancelled.into());
     }
@@ -1056,7 +1288,7 @@ fn check_cancel(cancel: &CancelToken) -> Result<()> {
 
 fn publish(
     core: &Arc<Shared>,
-    job: &mut ImportJob,
+    job: &mut Job,
     entry: usize,
     staged: &Staged,
     path: &Path,
@@ -1145,7 +1377,8 @@ fn publish(
         &tx,
         &document,
         &staged.digest,
-        core.pdf.extractor_version(),
+        (core.pdf.extractor_version(), core.index.format_version()),
+        i32::try_from(chunks.len()).map_err(|_| Status::new(status::PDF_CORRUPTED))?,
         &pages,
     )?;
     let mut committed = job.clone();

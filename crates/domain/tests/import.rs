@@ -1,8 +1,12 @@
+mod support;
+
 use mk_domain::{
     AdapterError, Config, Core, DocumentQuery, DocumentSort, FileSource, FolderSource,
     ImportOutcome, JobEvent, PageRequest, SourceResolver, Status,
 };
-use mk_ports::fake::{FakeIndexStore, FakePage, FakePdf, FakePdfExtractor};
+use mk_ports::fake::{
+    FakeDownloader, FakeEmbedderFactory, FakeIndexStore, FakePage, FakePdf, FakePdfExtractor,
+};
 use mk_ports::{status, CharBox, IndexStore, PageGeometry, PageText, Rect};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -113,6 +117,13 @@ impl FileSource for Input {
     }
 }
 
+fn unused_embedding() -> mk_domain::EmbeddingConfig {
+    support::embedding(
+        Arc::new(FakeEmbedderFactory),
+        Arc::new(FakeDownloader::new([])),
+    )
+}
+
 async fn open(
     dir: &tempfile::TempDir,
     pages: Vec<FakePage>,
@@ -123,6 +134,7 @@ async fn open(
         Config {
             data_dir: dir.path().to_owned(),
             max_threads: 2,
+            embedding: unused_embedding(),
         },
         Arc::new(FakePdfExtractor::new(FakePdf::Pages(pages))),
         index,
@@ -139,7 +151,9 @@ async fn finish(core: &Core, id: &str) -> Vec<mk_domain::ImportItem> {
     })
     .await
     .expect("job must finish");
-    let mk_domain::JobResult::Import { items } = core.jobs().job_result(id).await.unwrap();
+    let mk_domain::JobResult::Import { items } = core.jobs().job_result(id).await.unwrap() else {
+        panic!("expected import result");
+    };
     items
 }
 
@@ -420,6 +434,7 @@ async fn a_failed_page_never_publishes_a_partial_document_or_dedup_id() {
         Config {
             data_dir: dir.path().to_owned(),
             max_threads: 2,
+            embedding: unused_embedding(),
         },
         Arc::new(FailsOnePage(false.into())),
         index.clone(),
@@ -736,7 +751,7 @@ async fn a_failed_success_checkpoint_rolls_back_document_and_pdf() {
         &dir,
         "deny_imported",
         &format!(
-            "json_extract(new.payload, '$.entries[0].phase.Done.status.code') = {}",
+            "json_extract(new.payload, '$.payload.Import.entries[0].phase.Done.status.code') = {}",
             status::OK
         ),
     );
@@ -805,6 +820,7 @@ async fn checkpoint_writes_cannot_clear_an_accepted_cancel_during_extraction() {
         Config {
             data_dir: dir.path().to_owned(),
             max_threads: 2,
+            embedding: unused_embedding(),
         },
         Arc::new(GatedPdf(Mutex::new(Some((entered, wait))))),
         Arc::new(FakeIndexStore::default()),
@@ -924,6 +940,7 @@ async fn a_retry_error_does_not_erase_a_partially_completed_deletion() {
     let config = || Config {
         data_dir: dir.path().to_owned(),
         max_threads: 2,
+        embedding: unused_embedding(),
     };
     let core = Core::open(config(), pdf.clone(), index.clone(), resolver.clone())
         .await
@@ -994,6 +1011,7 @@ async fn system_background_lanes_drain_independently_and_stop_at_a_checkpoint() 
         Config {
             data_dir: dir.path().to_owned(),
             max_threads: 2,
+            embedding: unused_embedding(),
         },
         Arc::new(GatedPdf(Mutex::new(Some((entered, wait))))),
         Arc::new(FakeIndexStore::default()),
@@ -1135,6 +1153,7 @@ async fn a_revoked_child_in_a_reopened_folder_is_interrupted_even_after_other_ch
     let config = || Config {
         data_dir: dir.path().to_owned(),
         max_threads: 2,
+        embedding: unused_embedding(),
     };
     let core = Core::open(
         config(),
@@ -1171,6 +1190,7 @@ async fn job_observation_does_not_wait_for_index_deletion() {
         Config {
             data_dir: dir.path().to_owned(),
             max_threads: 2,
+            embedding: unused_embedding(),
         },
         Arc::new(FakePdfExtractor::new(FakePdf::Pages(vec![page("body")]))),
         index,
@@ -1347,6 +1367,7 @@ async fn an_open_metadata_directory_stays_exclusive_and_unknown_schema_is_reject
     let config = || Config {
         data_dir: dir.path().to_owned(),
         max_threads: 1,
+        embedding: unused_embedding(),
     };
     let core = Core::open(
         config(),
@@ -1454,6 +1475,7 @@ async fn legacy_import_checkpoint_is_rejected_without_changing_data() {
         Config {
             data_dir: dir.path().to_owned(),
             max_threads: 1,
+            embedding: unused_embedding(),
         },
         Arc::new(FakePdfExtractor::new(FakePdf::Pages(vec![]))),
         Arc::new(FakeIndexStore::default()),
@@ -1472,7 +1494,7 @@ async fn legacy_import_checkpoint_is_rejected_without_changing_data() {
 }
 
 #[tokio::test]
-async fn invalid_v2_import_checkpoints_are_rejected_without_recovery_writes() {
+async fn invalid_import_checkpoints_are_rejected_without_recovery_writes() {
     use serde_json::{json, Value};
 
     let outcome = |code, retryable| {
@@ -1570,8 +1592,11 @@ async fn invalid_v2_import_checkpoints_are_rejected_without_recovery_writes() {
                     "progress": {"done": i64::from(phase.get("Done").is_some()), "total": 1, "unit": "Files", "eta_seconds": null},
                     "created_at": 1, "finished_at": finished_at
                 },
-                "entries": [{"path": "one.pdf", "token": null, "phase": phase}],
-                "folder": null, "cancelled": false, "dismissed": false
+                "payload": {"Import": {
+                    "entries": [{"path": "one.pdf", "token": null, "phase": phase}],
+                    "folder": null
+                }},
+                "cancelled": false, "dismissed": false
             })
             .to_string()
         };
@@ -1595,7 +1620,7 @@ async fn invalid_v2_import_checkpoints_are_rejected_without_recovery_writes() {
         let version: i32 = db
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 2);
+        assert_eq!(version, 3);
         for (id, payload) in &original {
             db.execute(
                 "INSERT INTO jobs VALUES (?1, ?2)",
@@ -1611,6 +1636,7 @@ async fn invalid_v2_import_checkpoints_are_rejected_without_recovery_writes() {
             Config {
                 data_dir: dir.path().to_owned(),
                 max_threads: 1,
+                embedding: unused_embedding(),
             },
             Arc::new(FakePdfExtractor::new(FakePdf::Pages(vec![]))),
             Arc::new(FakeIndexStore::default()),

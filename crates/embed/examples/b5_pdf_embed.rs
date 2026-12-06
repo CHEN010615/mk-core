@@ -2,7 +2,7 @@
 
 use std::{env, fs, io, num::NonZeroUsize, path::PathBuf, time::Instant};
 
-use mk_embed::{EmbedOptions, LlamaEmbedderFactory};
+use mk_embed::{EmbedOptions, LlamaEmbedderFactory, PREPROCESSING_VERSION};
 use mk_ports::{
     CancelToken, EmbedderFactory, EmbeddingProfile, ModelDescriptor, Pooling, PortError,
 };
@@ -69,6 +69,7 @@ fn main() {
                 Pooling::Mean
             },
             quantization: "Q8_0".into(),
+            preprocessing_version: PREPROCESSING_VERSION,
         },
     };
     let load = Instant::now();

@@ -12,27 +12,40 @@ permissions:
 jobs:
   linux:
     runs-on: ubuntu-24.04
+    env:
+      PDFIUM_TARGET: x86_64-unknown-linux-gnu
     steps:
       - uses: actions/checkout@v5
       - run: rustup show active-toolchain
       - name: Install native build prerequisites
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang-18 libclang-18-dev ninja-build pkg-config
-      - name: Cache Linux PDFium artifacts
-        id: pdfium
-        uses: actions/cache@v4
+          sudo apt-get install -y clang-18 libclang-18-dev
+      - &read_archive
+        name: Read PDFium archive
+        id: archive
+        run: |
+          manifest=crates/pdf/native/archives.json
+          url=$(jq -er --arg target "$PDFIUM_TARGET" '.[$target].url' "$manifest")
+          sha256=$(jq -er --arg target "$PDFIUM_TARGET" '.[$target].sha256' "$manifest")
+          printf 'url=%s\nsha256=%s\n' "$url" "$sha256" >> "$GITHUB_OUTPUT"
+      - &cache_archive
+        name: Cache installed PDFium
+        uses: actions/cache@v5
         with:
-          path: ${{ runner.temp }}/pdfium/artifact
-          key: pdfium-x86_64-unknown-linux-gnu-${{ hashFiles('crates/pdf/native/**') }}
-      - name: Build pinned static PDFium
-        if: steps.pdfium.outputs.cache-hit != 'true'
-        run: crates/pdf/native/build.sh x86_64-unknown-linux-gnu "$RUNNER_TEMP/pdfium"
-      - name: Verify PDFium archive
-        run: bash crates/pdf/native/verify-archive.sh x86_64-unknown-linux-gnu "$RUNNER_TEMP/pdfium/artifact" "$RUNNER_TEMP/pdfium-verified"
+          path: ${{ runner.temp }}/pdfium/${{ steps.archive.outputs.sha256 }}
+          key: pdfium-install-${{ steps.archive.outputs.sha256 }}
+      - &install_archive
+        name: Install published PDFium
+        env:
+          PDFIUM_URL: ${{ steps.archive.outputs.url }}
+          PDFIUM_SHA256: ${{ steps.archive.outputs.sha256 }}
+        run: |
+          pdfium_dir=$(time crates/pdf/native/install.sh "$PDFIUM_TARGET" "$PDFIUM_URL" \
+            "$PDFIUM_SHA256" "$RUNNER_TEMP/pdfium")
+          printf 'MK_PDFIUM_DIR=%s\n' "$pdfium_dir" >> "$GITHUB_ENV"
       - name: Test and lint
         env:
-          MK_PDFIUM_DIR: ${{ runner.temp }}/pdfium-verified/x86_64-unknown-linux-gnu
           LIBCLANG_PATH: /usr/lib/llvm-18/lib
         run: |
           cargo test --locked -p mk-pdf
@@ -47,29 +60,22 @@ jobs:
             abi: arm64-v8a
           - target: x86_64-linux-android
             abi: x86_64
+    env:
+      PDFIUM_TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@v5
       - run: rustup target add ${{ matrix.target }}
       - name: Install native build prerequisites
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang-18 libclang-18-dev ninja-build pkg-config
+          sudo apt-get install -y clang-18 libclang-18-dev
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358"
           cargo install cargo-ndk --version 4.1.2 --locked
-      - name: Cache Android PDFium artifacts
-        id: pdfium
-        uses: actions/cache@v4
-        with:
-          path: ${{ runner.temp }}/pdfium/artifact
-          key: pdfium-${{ matrix.target }}-${{ hashFiles('crates/pdf/native/**') }}
-      - name: Build pinned static PDFium
-        if: steps.pdfium.outputs.cache-hit != 'true'
-        run: crates/pdf/native/build.sh "${{ matrix.target }}" "$RUNNER_TEMP/pdfium"
-      - name: Verify PDFium archive
-        run: bash crates/pdf/native/verify-archive.sh "${{ matrix.target }}" "$RUNNER_TEMP/pdfium/artifact" "$RUNNER_TEMP/pdfium-verified"
+      - *read_archive
+      - *cache_archive
+      - *install_archive
       - name: Build Android PDF tests and measure static linkage
         env:
-          MK_PDFIUM_DIR: ${{ runner.temp }}/pdfium-verified/${{ matrix.target }}
           LIBCLANG_PATH: /usr/lib/llvm-18/lib
         run: |
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"

@@ -1,0 +1,26 @@
+{
+  "aarch64-apple-ios": {
+    "url": "https://github.com/CHEN010615/mk-core/releases/download/pdfium-8193-1/pdfium-aarch64-apple-ios.tgz",
+    "sha256": "3457388b270c7095c264dc51b3d63506ce6155205d3ecabe298c5759a40e3c58"
+  },
+  "aarch64-apple-ios-sim": {
+    "url": "https://github.com/CHEN010615/mk-core/releases/download/pdfium-8193-1/pdfium-aarch64-apple-ios-sim.tgz",
+    "sha256": "6faef5e8407c165871404df3fb53d498e46bdb85158cef322310d9f3d6a740b0"
+  },
+  "aarch64-apple-darwin": {
+    "url": "https://github.com/CHEN010615/mk-core/releases/download/pdfium-8193-1/pdfium-aarch64-apple-darwin.tgz",
+    "sha256": "ff00c9d5aa7c7caf2b0d02653a104112557932425ad8a5843d56a9e961ec7e75"
+  },
+  "aarch64-linux-android": {
+    "url": "https://github.com/CHEN010615/mk-core/releases/download/pdfium-8193-1/pdfium-aarch64-linux-android.tgz",
+    "sha256": "d419729c7c1bed79f75587cc7da18cb04f77395317cac04ba716e11c89401ea3"
+  },
+  "x86_64-linux-android": {
+    "url": "https://github.com/CHEN010615/mk-core/releases/download/pdfium-8193-1/pdfium-x86_64-linux-android.tgz",
+    "sha256": "ba02277d5f69bbe39be3d6a692022cdbd9761e8c63f2562717e5015383a82730"
+  },
+  "x86_64-unknown-linux-gnu": {
+    "url": "https://github.com/CHEN010615/mk-core/releases/download/pdfium-8193-1/pdfium-x86_64-unknown-linux-gnu.tgz",
+    "sha256": "0221d3d130baa577bcb68420eb1165871c9a6a65407b513bd7afb041dd5d0afe"
+  }
+}

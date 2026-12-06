@@ -1,7 +1,10 @@
-//! M1 domain composition for document import, metadata, groups and jobs.
+//! Domain composition for document import, vector libraries, models and jobs.
 mod chunking;
 mod documents;
+mod embedding;
 mod jobs;
+mod libraries;
+mod models;
 mod store;
 mod streams;
 mod types;
@@ -9,10 +12,12 @@ mod types;
 pub use chunking::{split_page, CHUNKER_VERSION};
 pub use documents::{DocumentService, GroupService};
 pub use jobs::JobService;
+pub use libraries::VectorLibraryService;
+pub use models::{AvailableSpace, EmbeddingConfig, EmbeddingModelService, ModelCatalogEntry};
 pub use streams::{ChangeStream, JobStream};
 pub use types::*;
 
-use jobs::{ImportJob, LiveSources};
+use jobs::{Job, LiveSources};
 use mk_ports::{status, CancelToken, IndexStore, PdfExtractor};
 use rusqlite::Connection;
 use std::collections::{BTreeMap, BTreeSet};
@@ -30,6 +35,7 @@ use tokio::sync::{Notify, Semaphore};
 pub struct Config {
     pub data_dir: PathBuf,
     pub max_threads: usize,
+    pub embedding: EmbeddingConfig,
 }
 
 #[derive(Clone)]
@@ -49,7 +55,8 @@ impl Core {
         background(move || {
             let (directory_lock, mut db) = store::open(&config.data_dir)?;
             documents::resume_deletions(&mut db, &config.data_dir, index.as_ref())?;
-            let jobs = store::load_jobs(&mut db)?;
+            let models = models::Models::open(config.embedding, &mut db, &config.data_dir)?;
+            let jobs = store::load_jobs(&mut db, &config.data_dir, &models)?;
             jobs::reap_staging(&config.data_dir, &jobs)?;
             Ok(Self(Arc::new(Shared {
                 state: Mutex::new(State {
@@ -62,10 +69,12 @@ impl Core {
                     background_runs: BTreeMap::new(),
                     watchers: BTreeMap::new(),
                     last_progress: BTreeMap::new(),
+                    embedding_chunks: None,
                 }),
                 data_dir: config.data_dir,
                 runtime,
                 pdf,
+                models,
                 index,
                 resolver,
                 capacity: Arc::new(Semaphore::new(config.max_threads)),
@@ -86,6 +95,12 @@ impl Core {
     }
     pub fn documents(&self) -> DocumentService {
         DocumentService(self.0.clone())
+    }
+    pub fn vector_libraries(&self) -> VectorLibraryService {
+        VectorLibraryService(self.0.clone())
+    }
+    pub fn embedding_models(&self) -> EmbeddingModelService {
+        EmbeddingModelService(self.0.clone())
     }
     pub fn jobs(&self) -> JobService {
         JobService(self.0.clone())
@@ -108,6 +123,7 @@ pub(crate) struct Shared {
     data_dir: PathBuf,
     runtime: Handle,
     pdf: Arc<dyn PdfExtractor>,
+    models: models::Models,
     index: Arc<dyn IndexStore>,
     resolver: Arc<dyn SourceResolver>,
     capacity: Arc<Semaphore>,
@@ -180,7 +196,8 @@ pub(crate) fn pdf_path(dir: &Path, id: &mk_ports::DocId) -> PathBuf {
 
 pub(crate) struct State {
     db: Connection,
-    jobs: BTreeMap<String, ImportJob>,
+    jobs: BTreeMap<String, Job>,
+    embedding_chunks: Option<(mk_ports::DocId, Arc<Vec<mk_ports::Chunk>>)>,
     live: BTreeMap<String, LiveSources>,
     background: bool,
     workers: BTreeSet<BackgroundWork>,

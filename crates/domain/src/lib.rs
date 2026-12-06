@@ -1,3 +1,204 @@
-//! Business rules for import, libraries, search and chat, built only on mk-ports (task brief B3e).
-//!
-//! Empty skeleton created by the orchestrator; the crate owner fills it in.
+//! M1 domain composition for document import, metadata, groups and jobs.
+mod chunking;
+mod documents;
+mod jobs;
+mod store;
+mod streams;
+mod types;
+
+pub use chunking::{split_page, CHUNKER_VERSION};
+pub use documents::{DocumentService, GroupService};
+pub use jobs::JobService;
+pub use streams::{ChangeStream, JobStream};
+pub use types::*;
+
+use jobs::{ImportJob, LiveSources};
+use mk_ports::{CancelToken, IndexStore, PdfExtractor};
+use rusqlite::Connection;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::File;
+use std::path::{Path, PathBuf};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex, MutexGuard,
+};
+use std::time::{Duration, Instant};
+use streams::Watchers;
+use tokio::runtime::Handle;
+use tokio::sync::{Notify, Semaphore};
+
+pub struct Config {
+    pub data_dir: PathBuf,
+    pub max_threads: usize,
+}
+
+#[derive(Clone)]
+pub struct Core(Arc<Shared>);
+
+impl Core {
+    pub async fn open(
+        config: Config,
+        pdf: Arc<dyn PdfExtractor>,
+        index: Arc<dyn IndexStore>,
+        resolver: Arc<dyn SourceResolver>,
+    ) -> Result<Self> {
+        if config.max_threads == 0 || config.max_threads > Semaphore::MAX_PERMITS {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                "invalid blocking thread limit",
+            ));
+        }
+        let runtime = Handle::current();
+        background(move || {
+            let (directory_lock, mut db) = store::open(&config.data_dir)?;
+            documents::resume_deletions(&mut db, &config.data_dir, index.as_ref())?;
+            let jobs = store::load_jobs(&mut db)?;
+            jobs::reap_staging(&config.data_dir, &jobs)?;
+            Ok(Self(Arc::new(Shared {
+                state: Mutex::new(State {
+                    db,
+                    jobs,
+                    live: BTreeMap::new(),
+                    background: true,
+                    workers: BTreeSet::new(),
+                    active: BTreeMap::new(),
+                    background_runs: BTreeMap::new(),
+                    watchers: BTreeMap::new(),
+                    last_progress: BTreeMap::new(),
+                }),
+                data_dir: config.data_dir,
+                runtime,
+                pdf,
+                index,
+                resolver,
+                capacity: Arc::new(Semaphore::new(config.max_threads)),
+                document_writes: Mutex::new(()),
+                permission_writes: Mutex::new(()),
+                idle: Notify::new(),
+                lifecycle: tokio::sync::Mutex::new(()),
+                changes: Watchers::default(),
+                pending_changes: Mutex::default(),
+                _directory_lock: directory_lock,
+            })))
+        })
+        .await
+    }
+
+    pub fn groups(&self) -> GroupService {
+        GroupService(self.0.clone())
+    }
+    pub fn documents(&self) -> DocumentService {
+        DocumentService(self.0.clone())
+    }
+    pub fn jobs(&self) -> JobService {
+        JobService(self.0.clone())
+    }
+    pub fn watch_changes(&self) -> ChangeStream {
+        ChangeStream::new(&self.0.changes)
+    }
+}
+
+pub(crate) async fn background<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .expect("domain blocking operation panicked")
+}
+
+pub(crate) struct Shared {
+    state: Mutex<State>,
+    data_dir: PathBuf,
+    runtime: Handle,
+    pdf: Arc<dyn PdfExtractor>,
+    index: Arc<dyn IndexStore>,
+    resolver: Arc<dyn SourceResolver>,
+    capacity: Arc<Semaphore>,
+    document_writes: Mutex<()>,
+    permission_writes: Mutex<()>,
+    idle: Notify,
+    lifecycle: tokio::sync::Mutex<()>,
+    changes: Watchers<DataChange>,
+    pending_changes: Mutex<BTreeSet<DataChange>>,
+    _directory_lock: File,
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().expect("domain state mutex")
+    }
+
+    async fn with<T: Send + 'static>(
+        self: &Arc<Self>,
+        work: impl FnOnce(&Arc<Self>, &mut State) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let core = self.clone();
+        background(move || {
+            let mut state = core.lock();
+            work(&core, &mut state)
+        })
+        .await
+    }
+
+    fn change(self: &Arc<Self>, changes: impl IntoIterator<Item = DataChange>) {
+        let mut pending = self.pending_changes.lock().expect("change mutex");
+        let start_timer = pending.is_empty();
+        pending.extend(changes);
+        if start_timer {
+            let core = Arc::downgrade(self);
+            self.runtime.spawn(async move {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                if let Some(core) = core.upgrade() {
+                    let mut pending = core.pending_changes.lock().expect("change mutex");
+                    for change in std::mem::take(&mut *pending) {
+                        core.changes.send(change);
+                    }
+                }
+            });
+        }
+    }
+
+    fn pdf_path(&self, id: &mk_ports::DocId) -> PathBuf {
+        pdf_path(&self.data_dir, id)
+    }
+}
+
+impl Drop for Shared {
+    fn drop(&mut self) {
+        self.changes.close();
+        let state = self.state.get_mut().expect("domain state mutex");
+        for watcher in state.watchers.values() {
+            watcher.close();
+        }
+        if !state.live.is_empty() {
+            let live = std::mem::take(&mut state.live);
+            self.runtime.spawn_blocking(move || drop(live));
+        }
+    }
+}
+
+pub(crate) fn pdf_path(dir: &Path, id: &mk_ports::DocId) -> PathBuf {
+    dir.join("pdf").join(format!("{}.pdf", id.0))
+}
+
+pub(crate) struct State {
+    db: Connection,
+    jobs: BTreeMap<String, ImportJob>,
+    live: BTreeMap<String, LiveSources>,
+    background: bool,
+    workers: BTreeSet<BackgroundWork>,
+    active: BTreeMap<BackgroundWork, (String, CancelToken)>,
+    background_runs: BTreeMap<BackgroundWork, Arc<AtomicBool>>,
+    watchers: BTreeMap<String, Watchers<JobEvent>>,
+    last_progress: BTreeMap<String, Instant>,
+}
+
+impl State {
+    fn paused(&self, lane: BackgroundWork) -> bool {
+        self.background
+            && self
+                .background_runs
+                .get(&lane)
+                .is_none_or(|stop| stop.load(Ordering::Acquire))
+    }
+}

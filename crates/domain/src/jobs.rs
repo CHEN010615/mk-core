@@ -1,0 +1,1165 @@
+use crate::documents::{remove_file, DocumentService};
+use crate::store::{self, now_ms};
+use crate::{background, split_page, types::*, Shared, State};
+use mk_ports::{ByteSource, CancelToken, DocId, PageGeometry, PortError};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::fs::{self, File};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Component, Path, PathBuf};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+};
+use std::time::{Duration, Instant};
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ImportJob {
+    pub info: JobInfo,
+    entries: Vec<Entry>,
+    folder: Option<Folder>,
+    cancelled: bool,
+    dismissed: bool,
+}
+
+impl ImportJob {
+    pub(crate) fn expired(&self, now: i64) -> bool {
+        self.info
+            .finished_at
+            .is_some_and(|finished| now - finished >= 30 * 24 * 60 * 60 * 1000)
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Folder {
+    name: String,
+    token: Option<String>,
+    listed: bool,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Entry {
+    path: String,
+    token: Option<String>,
+    phase: Phase,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+enum Phase {
+    Pending,
+    Staged(Staged),
+    Done(ImportOutcome),
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Staged {
+    digest: [u8; 32],
+    size: i64,
+    doc_id: String,
+}
+
+struct OpenFile(Box<dyn FileSource>);
+struct OpenFolder(Box<dyn FolderSource>, bool);
+
+impl Drop for OpenFile {
+    fn drop(&mut self) {
+        self.0.finish();
+    }
+}
+
+impl Drop for OpenFolder {
+    fn drop(&mut self) {
+        self.0.finish();
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct LiveSources {
+    files: BTreeMap<usize, OpenFile>,
+    folder: Option<OpenFolder>,
+    folder_unavailable: bool,
+}
+
+pub struct JobService(pub(crate) Arc<Shared>);
+
+impl JobService {
+    pub async fn list_jobs(&self) -> Result<Vec<JobInfo>> {
+        self.0
+            .with(|_, state| {
+                let now = now_ms();
+                Ok(state
+                    .jobs
+                    .values()
+                    .filter(|job| !job.dismissed && !job.expired(now))
+                    .map(|job| job.info.clone())
+                    .collect())
+            })
+            .await
+    }
+
+    pub async fn get_job(&self, id: &str) -> Result<JobInfo> {
+        let id = id.to_owned();
+        self.0
+            .with(move |_, state| Ok(find_job(state, &id)?.info.clone()))
+            .await
+    }
+
+    pub fn watch_job(&self, id: &str) -> crate::JobStream {
+        let mut state = self.0.lock();
+        let Ok(job) = find_job(&state, id) else {
+            return crate::JobStream(crate::streams::Watchers::default().subscribe([], true));
+        };
+        let terminal = job.info.state.terminal();
+        let initial = [
+            JobEvent::StateChanged {
+                state: job.info.state.clone(),
+            },
+            JobEvent::ProgressChanged {
+                progress: job.info.progress.clone(),
+            },
+        ];
+        if terminal {
+            crate::JobStream(crate::streams::Watchers::default().subscribe(initial, true))
+        } else {
+            crate::JobStream(
+                state
+                    .watchers
+                    .entry(id.to_owned())
+                    .or_default()
+                    .subscribe(initial, false),
+            )
+        }
+    }
+
+    pub async fn job_result(&self, id: &str) -> Result<JobResult> {
+        let id = id.to_owned();
+        self.0
+            .with(move |_, state| {
+                let job = find_job(state, &id)?;
+                if !job.info.state.terminal() {
+                    return Err(ErrorInfo::new(
+                        ErrorCode::JobNotFinished,
+                        "job has not ended",
+                    ));
+                }
+                let items = job
+                    .entries
+                    .iter()
+                    .map(|entry| ImportItem {
+                        relative_path: entry.path.clone(),
+                        outcome: match &entry.phase {
+                            Phase::Done(outcome) => outcome.clone(),
+                            _ => ImportOutcome::NotProcessed,
+                        },
+                    })
+                    .collect();
+                Ok(JobResult::Import { items })
+            })
+            .await
+    }
+
+    pub async fn dismiss_job(&self, id: &str) -> Result<()> {
+        let id = id.to_owned();
+        self.0
+            .with(move |core, state| {
+                let mut job = find_job(state, &id)?.clone();
+                if !job.info.state.terminal() {
+                    return Err(ErrorInfo::new(
+                        ErrorCode::JobNotFinished,
+                        "job has not ended",
+                    ));
+                }
+                job.dismissed = true;
+                store::save_job(&state.db, &job)?;
+                state.jobs.insert(id, job);
+                core.change([DataChange::Jobs]);
+                Ok(())
+            })
+            .await
+    }
+
+    pub async fn cancel_job(&self, id: &str) -> Result<()> {
+        let id = id.to_owned();
+        self.0
+            .with(move |core, state| {
+                let mut job = find_job(state, &id)?.clone();
+                if !job.info.state.terminal() {
+                    job.cancelled = true;
+                    store::save_job(&state.db, &job)?;
+                    if let Some((_, token)) =
+                        state.active.values().find(|(active, _)| *active == id)
+                    {
+                        token.cancel();
+                    }
+                    let lane = job.info.kind.queue();
+                    state.jobs.insert(id, job);
+                    kick(core, state, lane);
+                }
+                Ok(())
+            })
+            .await
+    }
+
+    pub async fn enter_background(&self) -> Result<()> {
+        let _transition = self.0.lifecycle.lock().await;
+        self.0
+            .with(|core, state| {
+                state.background = true;
+                suspend_ready(core, state, true)
+            })
+            .await?;
+        loop {
+            let idle = self.0.idle.notified();
+            tokio::pin!(idle);
+            idle.as_mut().enable();
+            if self.0.lock().active.is_empty() {
+                return Ok(());
+            }
+            idle.await;
+        }
+    }
+
+    pub async fn enter_foreground(&self) -> Result<()> {
+        let _transition = self.0.lifecycle.lock().await;
+        self.0
+            .with(|core, state| {
+                suspend_ready(core, state, false)?;
+                state.background = false;
+                for lane in BackgroundWork::ALL {
+                    kick(core, state, lane);
+                }
+                Ok(())
+            })
+            .await
+    }
+
+    pub async fn run_in_background(&self, work: BackgroundWork) -> Result<BackgroundRunOutcome> {
+        let stop = self
+            .0
+            .with(move |core, state| {
+                if state.background_runs.contains_key(&work) {
+                    return Err(ErrorInfo::new(
+                        ErrorCode::JobConflict,
+                        "queue already has a background run",
+                    ));
+                }
+                let stop = Arc::new(AtomicBool::new(false));
+                state.background_runs.insert(work, stop.clone());
+                kick(core, state, work);
+                Ok(stop)
+            })
+            .await?;
+        loop {
+            let idle = self.0.idle.notified();
+            tokio::pin!(idle);
+            idle.as_mut().enable();
+            {
+                let mut state = self.0.lock();
+                let stopped = stop.load(Ordering::Acquire);
+                if !state.workers.contains(&work) || (stopped && !state.active.contains_key(&work))
+                {
+                    state.background_runs.remove(&work);
+                    return Ok(if stopped {
+                        BackgroundRunOutcome::Stopped
+                    } else {
+                        BackgroundRunOutcome::Finished
+                    });
+                }
+            }
+            idle.await;
+        }
+    }
+
+    pub fn stop_background_run(&self) {
+        for stop in self.0.lock().background_runs.values() {
+            stop.store(true, Ordering::Release);
+        }
+        self.0.idle.notify_waiters();
+    }
+
+    /// M1 has no answer streams to interrupt.
+    pub fn suspend_streams(&self) {}
+}
+
+fn find_job<'a>(state: &'a State, id: &str) -> Result<&'a ImportJob> {
+    state
+        .jobs
+        .get(id)
+        .filter(|job| !job.expired(now_ms()))
+        .ok_or_else(|| ErrorInfo::new(ErrorCode::NotFound, "job not found"))
+}
+
+fn suspend_ready(core: &Arc<Shared>, state: &mut State, suspend: bool) -> Result<()> {
+    let mut changed = Vec::new();
+    let tx = state.db.transaction()?;
+    for (id, job) in &state.jobs {
+        if state.active.values().any(|(active, _)| active == id) || job.info.state.terminal() {
+            continue;
+        }
+        let next = if suspend {
+            JobState::Paused {
+                reason: PauseReason::Background,
+            }
+        } else if job.info.state
+            == (JobState::Paused {
+                reason: PauseReason::Background,
+            })
+        {
+            JobState::Queued
+        } else {
+            continue;
+        };
+        if next != job.info.state {
+            let mut job = job.clone();
+            job.info.state = next;
+            store::save_job(&tx, &job)?;
+            changed.push((id.clone(), job));
+        }
+    }
+    tx.commit()?;
+    for (id, job) in changed {
+        if let Some(watcher) = state.watchers.get(&id) {
+            watcher.send(JobEvent::StateChanged {
+                state: job.info.state.clone(),
+            });
+        }
+        state.jobs.insert(id, job);
+        core.change([DataChange::Jobs]);
+    }
+    Ok(())
+}
+
+impl DocumentService {
+    pub async fn import_files(
+        &self,
+        files: Vec<Box<dyn FileSource>>,
+        group_id: &str,
+    ) -> Result<String> {
+        if files.is_empty() {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                "no files selected",
+            ));
+        }
+        let live = LiveSources {
+            files: files.into_iter().map(OpenFile).enumerate().collect(),
+            ..LiveSources::default()
+        };
+        submit(&self.0, live, group_id).await
+    }
+
+    pub async fn import_folder(
+        &self,
+        folder: Box<dyn FolderSource>,
+        group_id: &str,
+    ) -> Result<String> {
+        submit(
+            &self.0,
+            LiveSources {
+                folder: Some(OpenFolder(folder, false)),
+                ..LiveSources::default()
+            },
+            group_id,
+        )
+        .await
+    }
+}
+
+async fn submit(core: &Arc<Shared>, live: LiveSources, group: &str) -> Result<String> {
+    let group = group.to_owned();
+    let core = core.clone();
+    background(move || {
+        let _permissions = core
+            .permission_writes
+            .lock()
+            .expect("source permission mutex");
+        let id = {
+            let state = core.lock();
+            store::group(&state.db, &group)?;
+            store::next_id(&state.db, "import")?
+        };
+        let entries: Vec<_> = live
+            .files
+            .values()
+            .map(|file| Entry {
+                path: file.0.name(),
+                token: file.0.persistent_token(),
+                phase: Phase::Pending,
+            })
+            .collect();
+        let folder = live.folder.as_ref().map(|folder| Folder {
+            name: folder.0.name(),
+            token: folder.0.persistent_token(),
+            listed: false,
+        });
+        let mut state = core.lock();
+        let job = ImportJob {
+            info: JobInfo {
+                id: id.clone(),
+                kind: JobKind::Import { group_id: group },
+                state: if state.background {
+                    JobState::Paused {
+                        reason: PauseReason::Background,
+                    }
+                } else {
+                    JobState::Queued
+                },
+                progress: JobProgress {
+                    done: 0,
+                    total: entries.len() as i64,
+                    unit: ProgressUnit::Files,
+                    eta_seconds: None,
+                },
+                created_at: now_ms(),
+                finished_at: None,
+            },
+            entries,
+            folder,
+            cancelled: false,
+            dismissed: false,
+        };
+        if let Err(error) = store::save_job(&state.db, &job) {
+            drop(state);
+            drop(live);
+            let tokens: std::collections::BTreeSet<_> = job
+                .entries
+                .iter()
+                .filter_map(|entry| entry.token.as_deref())
+                .chain(
+                    job.folder
+                        .iter()
+                        .filter_map(|folder| folder.token.as_deref()),
+                )
+                .collect();
+            for token in tokens {
+                release(&core, &id, token);
+            }
+            return Err(error);
+        }
+        state.jobs.insert(id.clone(), job);
+        state.live.insert(id.clone(), live);
+        core.change([DataChange::Jobs]);
+        kick(&core, &mut state, BackgroundWork::Import);
+        Ok(id)
+    })
+    .await
+}
+
+fn runnable(job: &ImportJob, state: &State, lane: BackgroundWork) -> bool {
+    job.info.kind.queue() == lane
+        && !job.info.state.terminal()
+        && (!state.paused(lane) || job.cancelled)
+}
+
+fn kick(core: &Arc<Shared>, state: &mut State, lane: BackgroundWork) {
+    if state.workers.contains(&lane) || !state.jobs.values().any(|job| runnable(job, state, lane)) {
+        return;
+    }
+    state.workers.insert(lane);
+    let weak = Arc::downgrade(core);
+    core.runtime.spawn(async move {
+        while let Some(core) = weak.upgrade() {
+            let operation = core
+                .capacity
+                .clone()
+                .acquire_owned()
+                .await
+                .expect("domain capacity stays open");
+            let keep_running = background(move || {
+                let _operation = operation;
+                Ok(run_one(&core, lane))
+            })
+            .await
+            .expect("worker returns a scheduling decision");
+            if !keep_running {
+                break;
+            }
+        }
+    });
+}
+
+fn run_one(core: &Arc<Shared>, lane: BackgroundWork) -> bool {
+    let (mut job, mut live, cancel, started) = {
+        let mut state = core.lock();
+        let Some((id, job)) = state
+            .jobs
+            .iter()
+            .find(|(_, job)| runnable(job, &state, lane))
+        else {
+            state.workers.remove(&lane);
+            core.idle.notify_waiters();
+            return false;
+        };
+        let (id, mut job) = (id.clone(), job.clone());
+        let cancel = CancelToken::new();
+        let mut started = Ok(());
+        if job.cancelled {
+            cancel.cancel();
+        } else if job.info.state != JobState::Running {
+            job.info.state = JobState::Running;
+            started = store::save_job(&state.db, &job);
+            if started.is_ok() {
+                state.jobs.insert(id.clone(), job.clone());
+                if let Some(watcher) = state.watchers.get(&id) {
+                    watcher.send(JobEvent::StateChanged {
+                        state: JobState::Running,
+                    });
+                }
+                core.change([DataChange::Jobs]);
+            }
+        }
+        state.active.insert(lane, (id.clone(), cancel.clone()));
+        (
+            job,
+            state.live.remove(&id).unwrap_or_default(),
+            cancel,
+            started,
+        )
+    };
+
+    let id = job.info.id.clone();
+    let progress_before = job.info.progress.clone();
+    let result = started.and_then(|()| step(core, &mut job, &mut live, &cancel));
+    let (previous_state, checkpoint) = {
+        let mut state = core.lock();
+        let previous = &state.jobs[&id];
+        let previous_state = previous.info.state.clone();
+        job.cancelled |= previous.cancelled;
+        if job.cancelled && job.info.state == JobState::Completed {
+            job.info.state = JobState::Cancelled;
+        }
+        if job.info.state.terminal() {
+            job.info.finished_at = Some(now_ms());
+        } else if state.paused(lane) && !job.cancelled {
+            job.info.state = JobState::Paused {
+                reason: PauseReason::Background,
+            };
+        }
+        let checkpoint = match &result {
+            Err(error) => Err(error.clone()),
+            Ok(_) if &job == previous => Ok(()),
+            Ok(_) => store::save_job(&state.db, &job),
+        };
+        if checkpoint.is_ok() && &job != previous {
+            state.jobs.insert(id.clone(), job.clone());
+        }
+        (previous_state, checkpoint)
+    };
+
+    if let Err(error) = checkpoint.and_then(|()| cleanup_finished_stage(core, &id, &result)) {
+        fail_job(core, job, live, error);
+    } else {
+        let terminal = job.info.state.terminal();
+        let live = if terminal {
+            drop(live);
+            None
+        } else {
+            Some(live)
+        };
+        let mut state = core.lock();
+        if let Some(live) = live.filter(|live| {
+            !live.files.is_empty() || live.folder.is_some() || live.folder_unavailable
+        }) {
+            state.live.insert(id.clone(), live);
+        }
+        if let Ok(Some((_, item))) = result {
+            if let Some(watcher) = state.watchers.get(&id) {
+                watcher.send(JobEvent::ImportItemDone { item });
+            }
+        }
+        if progress_before != job.info.progress
+            && state
+                .last_progress
+                .get(&id)
+                .is_none_or(|last| last.elapsed() >= Duration::from_millis(250))
+        {
+            state.last_progress.insert(id.clone(), Instant::now());
+            if let Some(watcher) = state.watchers.get(&id) {
+                watcher.send(JobEvent::ProgressChanged {
+                    progress: job.info.progress.clone(),
+                });
+            }
+        }
+        if previous_state != job.info.state {
+            if let Some(watcher) = state.watchers.get(&id) {
+                watcher.send(JobEvent::StateChanged {
+                    state: job.info.state.clone(),
+                });
+            }
+            core.change([DataChange::Jobs]);
+        }
+        if terminal {
+            state.last_progress.remove(&id);
+            if let Some(watcher) = state.watchers.remove(&id) {
+                watcher.close();
+            }
+        }
+    }
+    core.lock().active.remove(&lane);
+    core.idle.notify_waiters();
+    true
+}
+
+fn cleanup_finished_stage(
+    core: &Shared,
+    job: &str,
+    result: &Result<Option<(usize, ImportItem)>>,
+) -> Result<()> {
+    if let Ok(Some((index, _))) = result {
+        remove_file(&stage_path(core, job, *index))?;
+    }
+    Ok(())
+}
+
+fn fail_job(core: &Arc<Shared>, mut job: ImportJob, live: LiveSources, error: ErrorInfo) {
+    drop(live);
+    let mut tokens = std::collections::BTreeSet::new();
+    for entry in &mut job.entries {
+        tokens.extend(entry.token.take());
+    }
+    tokens.extend(job.folder.as_mut().and_then(|folder| folder.token.take()));
+    {
+        let _permissions = core
+            .permission_writes
+            .lock()
+            .expect("source permission mutex");
+        for token in tokens {
+            release(core, &job.info.id, &token);
+        }
+    }
+    job.info.state = JobState::Failed { error };
+    job.info.finished_at = Some(now_ms());
+    let cleanup = job
+        .entries
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| !matches!(entry.phase, Phase::Done(_)))
+        .try_for_each(|(index, entry)| {
+            if let Phase::Staged(staged) = &entry.phase {
+                discard_unpublished(core, staged)?;
+            }
+            remove_file(&stage_path(core, &job.info.id, index))
+        });
+    let mut state = core.lock();
+    job.cancelled |= state.jobs[&job.info.id].cancelled;
+    if let Err(error) = cleanup.and_then(|()| store::save_job(&state.db, &job)) {
+        // Preserve the last durable checkpoint if cleanup or storage still fails.
+        job.info.state = JobState::Failed {
+            error: ErrorInfo::new(error.code, "could not finalize failed import checkpoint"),
+        };
+    }
+    if let Some(watcher) = state.watchers.remove(&job.info.id) {
+        watcher.send(JobEvent::StateChanged {
+            state: job.info.state.clone(),
+        });
+        watcher.close();
+    }
+    state.last_progress.remove(&job.info.id);
+    state.jobs.insert(job.info.id.clone(), job);
+    core.change([DataChange::Jobs]);
+}
+
+pub(crate) fn reap_staging(dir: &Path, jobs: &BTreeMap<String, ImportJob>) -> Result<()> {
+    let mut keep = std::collections::BTreeSet::new();
+    for job in jobs.values().filter(|job| !job.info.state.terminal()) {
+        for (index, entry) in job.entries.iter().enumerate() {
+            if matches!(entry.phase, Phase::Staged(_)) {
+                keep.insert(stage_name(&job.info.id, index));
+            }
+        }
+    }
+    for file in fs::read_dir(dir.join("staging")).map_err(disk_error)? {
+        let file = file.map_err(disk_error)?;
+        let name = file.file_name();
+        if let Some(name) = name
+            .to_str()
+            .filter(|name| name.starts_with("import-") && name.ends_with(".part"))
+        {
+            if !keep.contains(name) {
+                remove_file(&file.path())?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn step(
+    core: &Arc<Shared>,
+    job: &mut ImportJob,
+    live: &mut LiveSources,
+    cancel: &CancelToken,
+) -> Result<Option<(usize, ImportItem)>> {
+    let id = job.info.id.clone();
+    if let Some(index) = job
+        .entries
+        .iter()
+        .position(|entry| entry.token.is_some() && !matches!(entry.phase, Phase::Pending))
+    {
+        let token = job.entries[index]
+            .token
+            .take()
+            .expect("entry has a release checkpoint");
+        release_if_last(core, job, &token);
+        return Ok(None);
+    }
+
+    if job.cancelled {
+        if let Some(folder) = job.folder.as_mut().filter(|folder| !folder.listed) {
+            folder.listed = true;
+            job.info.progress.total = 1;
+            job.entries.push(Entry {
+                path: folder.name.clone(),
+                token: None,
+                phase: Phase::Pending,
+            });
+        }
+        if let Some(index) = job
+            .entries
+            .iter()
+            .position(|entry| !matches!(entry.phase, Phase::Done(_)))
+        {
+            drop(live.files.remove(&index));
+            if let Phase::Staged(staged) = &job.entries[index].phase {
+                discard_unpublished(core, staged)?;
+            }
+            return Ok(Some(record(job, index, ImportOutcome::NotProcessed)));
+        }
+        close_folder(core, job, live);
+        job.info.state = JobState::Cancelled;
+        return Ok(None);
+    }
+
+    if let Some(folder) = &mut job.folder {
+        if !folder.listed {
+            let listing = folder_source(core, folder, live).and_then(|source| match source {
+                Some(source) => match source.0.list_entries() {
+                    Ok(entries) => Ok(Some(entries)),
+                    Err(AdapterError::NotFound | AdapterError::PermissionDenied) if source.1 => {
+                        Ok(None)
+                    }
+                    Err(error) => Err(error),
+                },
+                None => Ok(None),
+            });
+            folder.listed = true;
+            match listing {
+                Ok(Some(entries)) => {
+                    job.entries = entries
+                        .into_iter()
+                        .map(|entry| Entry {
+                            path: entry.relative_path,
+                            token: None,
+                            phase: Phase::Pending,
+                        })
+                        .collect();
+                    job.info.progress.total = job.entries.len() as i64;
+                }
+                Ok(None) => {
+                    job.entries.push(Entry {
+                        path: folder.name.clone(),
+                        token: None,
+                        phase: Phase::Pending,
+                    });
+                    job.info.progress.total = 1;
+                    return Ok(Some(record(job, 0, ImportOutcome::Interrupted)));
+                }
+                Err(error) => {
+                    close_folder(core, job, live);
+                    return Err(error.into());
+                }
+            }
+            return Ok(None);
+        }
+    }
+
+    if let Some(index) = job
+        .entries
+        .iter()
+        .position(|entry| matches!(entry.phase, Phase::Pending))
+    {
+        let path = stage_path(core, &id, index);
+        let source = file_source(core, job, live, index);
+        let copied = match source {
+            Ok(Some((mut source, reopened))) => copy(&mut source, &path, reopened, cancel),
+            Ok(None) => Ok(None),
+            Err(error) => Err(error.into()),
+        };
+        match copied {
+            Ok(Some((digest, size))) => {
+                let doc_id = store::next_id(&core.lock().db, "doc")?;
+                job.entries[index].phase = Phase::Staged(Staged {
+                    digest,
+                    size,
+                    doc_id,
+                });
+                return Ok(None);
+            }
+            result => {
+                let outcome = match result {
+                    Ok(None) => ImportOutcome::Interrupted,
+                    Err(error) => ImportOutcome::Failed { error },
+                    Ok(Some(_)) => unreachable!("completed copy handled above"),
+                };
+                return Ok(Some(record(job, index, outcome)));
+            }
+        }
+    }
+
+    close_folder(core, job, live);
+    if let Some(index) = job
+        .entries
+        .iter()
+        .position(|entry| matches!(entry.phase, Phase::Staged(_)))
+    {
+        let Phase::Staged(staged) = &job.entries[index].phase else {
+            unreachable!("selected staged file")
+        };
+        let path = stage_path(core, &id, index);
+        let staged = staged.clone();
+        let name = job.entries[index].path.clone();
+        let item = match publish(core, job, index, &staged, &path, &name, cancel) {
+            Ok(item) => item,
+            Err(error) => {
+                discard_unpublished(core, &staged)?;
+                record(job, index, ImportOutcome::Failed { error })
+            }
+        };
+        return Ok(Some(item));
+    }
+    job.info.state = JobState::Completed;
+    Ok(None)
+}
+
+fn record(job: &mut ImportJob, index: usize, outcome: ImportOutcome) -> (usize, ImportItem) {
+    let entry = &mut job.entries[index];
+    entry.phase = Phase::Done(outcome.clone());
+    job.info.progress.done += 1;
+    (
+        index,
+        ImportItem {
+            relative_path: entry.path.clone(),
+            outcome,
+        },
+    )
+}
+
+// The caller serializes permission acquisition and release using permission_writes.
+fn release(core: &Shared, own: &str, token: &str) {
+    let retained = core
+        .lock()
+        .jobs
+        .iter()
+        .any(|(id, job)| id != own && !job.info.state.terminal() && has_token(job, token));
+    if !retained {
+        core.resolver.release(token);
+    }
+}
+
+fn has_token(job: &ImportJob, token: &str) -> bool {
+    job.entries
+        .iter()
+        .any(|entry| entry.token.as_deref() == Some(token))
+        || job
+            .folder
+            .as_ref()
+            .and_then(|folder| folder.token.as_deref())
+            == Some(token)
+}
+
+fn release_if_last(core: &Shared, job: &ImportJob, token: &str) {
+    if !has_token(job, token) {
+        let _permissions = core
+            .permission_writes
+            .lock()
+            .expect("source permission mutex");
+        release(core, &job.info.id, token);
+    }
+}
+
+fn close_folder(core: &Shared, job: &mut ImportJob, live: &mut LiveSources) {
+    drop(live.folder.take());
+    live.folder_unavailable = false;
+    if let Some(token) = job.folder.as_mut().and_then(|folder| folder.token.take()) {
+        release_if_last(core, job, &token);
+    }
+}
+
+fn folder_source<'a>(
+    core: &Shared,
+    folder: &Folder,
+    live: &'a mut LiveSources,
+) -> std::result::Result<Option<&'a mut OpenFolder>, AdapterError> {
+    if live.folder.is_none() && !live.folder_unavailable {
+        if let Some(token) = folder.token.as_deref() {
+            live.folder = resolve(core.resolver.resolve_folder(token))?
+                .map(|folder| OpenFolder(folder, true));
+        }
+        live.folder_unavailable = live.folder.is_none();
+    }
+    Ok(live.folder.as_mut())
+}
+
+fn file_source(
+    core: &Shared,
+    job: &ImportJob,
+    live: &mut LiveSources,
+    index: usize,
+) -> std::result::Result<Option<(OpenFile, bool)>, AdapterError> {
+    let entry = &job.entries[index];
+    if let Some(folder) = &job.folder {
+        let mut components = Path::new(&entry.path).components().peekable();
+        if components.peek().is_none()
+            || components.any(|component| !matches!(component, Component::Normal(_)))
+        {
+            return Err(AdapterError::Unexpected);
+        }
+        return match folder_source(core, folder, live)? {
+            Some(folder) if folder.1 => {
+                Ok(resolve(folder.0.open_file(&entry.path))?.map(|file| (OpenFile(file), true)))
+            }
+            Some(folder) => Ok(Some((OpenFile(folder.0.open_file(&entry.path)?), false))),
+            None => Ok(None),
+        };
+    }
+    if let Some(file) = live.files.remove(&index) {
+        return Ok(Some((file, false)));
+    }
+    match entry.token.as_deref() {
+        Some(token) => {
+            Ok(resolve(core.resolver.resolve_file(token))?.map(|file| (OpenFile(file), true)))
+        }
+        None => Ok(None),
+    }
+}
+
+fn resolve<T>(
+    result: std::result::Result<T, AdapterError>,
+) -> std::result::Result<Option<T>, AdapterError> {
+    match result {
+        Ok(source) => Ok(Some(source)),
+        Err(AdapterError::NotFound | AdapterError::PermissionDenied) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn stage_path(core: &Shared, id: &str, entry: usize) -> PathBuf {
+    core.data_dir.join("staging").join(stage_name(id, entry))
+}
+
+fn stage_name(id: &str, entry: usize) -> String {
+    format!("{id}-{entry}.part")
+}
+
+fn copy(
+    source: &mut OpenFile,
+    path: &Path,
+    reopened: bool,
+    cancel: &CancelToken,
+) -> Result<Option<([u8; 32], i64)>> {
+    const READ_SIZE: i32 = 64 * 1024;
+    let mut file = File::create(path).map_err(disk_error)?;
+    let mut head = Vec::<u8>::with_capacity(5);
+    let mut digest = Sha256::new();
+    let mut size = 0_i64;
+    loop {
+        check_cancel(cancel)?;
+        let bytes = match source.0.read(READ_SIZE) {
+            Ok(bytes) => bytes,
+            Err(AdapterError::NotFound | AdapterError::PermissionDenied)
+                if reopened && size == 0 =>
+            {
+                return Ok(None)
+            }
+            Err(error) => return Err(error.into()),
+        };
+        if bytes.len() > READ_SIZE as usize {
+            return Err(ErrorInfo::new(
+                ErrorCode::FileUnreadable,
+                "adapter exceeded read size",
+            ));
+        }
+        if bytes.is_empty() {
+            break;
+        }
+        head.extend(bytes.iter().take(5 - head.len()));
+        digest.update(&bytes);
+        file.write_all(&bytes).map_err(disk_error)?;
+        size += bytes.len() as i64;
+    }
+    if head != b"%PDF-" {
+        return Err(ErrorInfo::new(ErrorCode::NotPdf, "missing PDF signature"));
+    }
+    file.sync_all().map_err(disk_error)?;
+    Ok(Some((digest.finalize().into(), size)))
+}
+
+fn check_cancel(cancel: &CancelToken) -> Result<()> {
+    if cancel.is_cancelled() {
+        return Err(PortError::Cancelled.into());
+    }
+    Ok(())
+}
+
+fn publish(
+    core: &Arc<Shared>,
+    job: &mut ImportJob,
+    entry: usize,
+    staged: &Staged,
+    path: &Path,
+    name: &str,
+    cancel: &CancelToken,
+) -> Result<(usize, ImportItem)> {
+    let id = DocId(staged.doc_id.clone());
+    check_cancel(cancel)?;
+    if let Some(existing) = store::document_by_digest(&core.lock().db, &staged.digest)? {
+        let outcome = if existing.id == id {
+            ImportOutcome::Imported { doc_id: id }
+        } else {
+            ImportOutcome::Skipped {
+                existing_doc_id: existing.id,
+                existing_name: existing.name,
+            }
+        };
+        return Ok(record(job, entry, outcome));
+    }
+    let source = PrivateCopy {
+        file: Mutex::new(File::open(path).map_err(disk_error)?),
+        size: staged.size as u64,
+    };
+    let pdf = core.pdf.open(Arc::new(source))?;
+    let page_count = i32::try_from(pdf.page_count()).map_err(|_| {
+        ErrorInfo::new(
+            ErrorCode::PdfCorrupted,
+            "page count exceeds supported range",
+        )
+    })?;
+    let mut pages: Vec<PageGeometry> = Vec::new();
+    let mut chunks = Vec::new();
+    let mut offset = 0;
+    for page in 0..pdf.page_count() {
+        check_cancel(cancel)?;
+        pages.push(pdf.page_geometry(page)?);
+        let text = pdf.extract_page(page, cancel)?;
+        chunks.extend(split_page(&id, staged.digest, page, offset, &text));
+        offset += text.chars.len() as u64;
+    }
+    if chunks.is_empty() {
+        return Err(ErrorInfo::new(
+            ErrorCode::PdfNoText,
+            "PDF has no text layer",
+        ));
+    }
+    let _publishing = core
+        .document_writes
+        .lock()
+        .expect("document publication mutex");
+    check_cancel(cancel)?;
+    match fs::hard_link(path, core.pdf_path(&id)) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(disk_error(error)),
+    }
+    core.index.put_chunks(&id, &chunks)?;
+    let mut state = core.lock();
+    check_cancel(cancel)?;
+    job.cancelled |= state.jobs[&job.info.id].cancelled;
+    let JobKind::Import { group_id } = &job.info.kind else {
+        unreachable!("ingest handles import jobs")
+    };
+    let group_id = match store::group(&state.db, group_id) {
+        Ok(group) => group.id,
+        // The group may have been removed after the user queued this import.
+        Err(error) if error.code == ErrorCode::NotFound => store::DEFAULT_GROUP.to_owned(),
+        Err(error) => return Err(error),
+    };
+    let name = name.rsplit('/').next().expect("file name segment");
+    let name = name
+        .as_bytes()
+        .rsplitn(2, |&byte| byte == b'.')
+        .next()
+        .filter(|suffix| suffix.eq_ignore_ascii_case(b"pdf") && name.len() > 4)
+        .map_or(name, |_| &name[..name.len() - 4]);
+    let document = Document {
+        id: id.clone(),
+        name: name.to_owned(),
+        group_id,
+        page_count,
+        file_size: staged.size,
+        imported_at: now_ms(),
+        embedding: EmbeddingState::NotEmbedded,
+        library_count: 0,
+    };
+    let tx = state.db.transaction()?;
+    store::insert_document(
+        &tx,
+        &document,
+        &staged.digest,
+        core.pdf.extractor_version(),
+        &pages,
+    )?;
+    let mut committed = job.clone();
+    let item = record(
+        &mut committed,
+        entry,
+        ImportOutcome::Imported { doc_id: id },
+    );
+    store::save_job(&tx, &committed)?;
+    tx.commit()?;
+    state
+        .jobs
+        .insert(committed.info.id.clone(), committed.clone());
+    *job = committed;
+    core.change([DataChange::Documents, DataChange::Groups]);
+    Ok(item)
+}
+
+fn discard_unpublished(core: &Shared, staged: &Staged) -> Result<()> {
+    let id = DocId(staged.doc_id.clone());
+    let path = core.pdf_path(&id);
+    if path.try_exists().map_err(disk_error)? {
+        core.index.delete_document(&id)?;
+        remove_file(&path)?;
+    }
+    Ok(())
+}
+
+struct PrivateCopy {
+    file: Mutex<File>,
+    size: u64,
+}
+
+impl ByteSource for PrivateCopy {
+    fn size(&self) -> mk_ports::Result<u64> {
+        Ok(self.size)
+    }
+    fn read_at(&self, offset: u64, buffer: &mut [u8]) -> mk_ports::Result<usize> {
+        if offset >= self.size {
+            return Ok(0);
+        }
+        let mut file = self.file.lock().expect("private PDF reader mutex");
+        file.seek(SeekFrom::Start(offset))
+            .map_err(|error| PortError::Io(error.kind()))?;
+        file.read(buffer)
+            .map_err(|error| PortError::Io(error.kind()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn staged_pdf_source_passes_the_random_access_contract() {
+        mk_ports::conformance::byte_source_suite(|bytes| {
+            let mut file = tempfile::tempfile().map_err(|error| PortError::Io(error.kind()))?;
+            file.write_all(bytes)
+                .map_err(|error| PortError::Io(error.kind()))?;
+            Ok(Box::new(PrivateCopy {
+                file: Mutex::new(file),
+                size: bytes.len() as u64,
+            }))
+        })
+        .unwrap();
+    }
+}

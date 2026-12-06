@@ -464,6 +464,16 @@ dependencies = [
 [[package]]
 name = "mk-domain"
 version = "0.1.0"
+dependencies = [
+ "mk-ports",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "unicode-normalization",
+]
 
 [[package]]
 name = "mk-embed"

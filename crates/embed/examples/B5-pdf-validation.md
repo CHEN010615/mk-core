@@ -1,6 +1,8 @@
 # B5 两层一致性复验
 
-正文结果以合入 #11 的 `461db51` 为基线。按架构 §11，PDF 风格的正常层要求在产品后端逐向量 ≥ 0.999，CPU 和其他后端同样记录。[边缘输入逐项表](B5-edge-cases.md)记录可观测偏差及影响。Qwen NFC 候选 `a99c1bc2d7910f51c4f2dc0565ea7cd77f0bee23` 使用同一语料、HF 向量、GGUF 与推理脚本，独立于正式合入 `main` 后的复验。
+正文结果以合入 #11 的 `461db51` 为原样基线。[边缘输入逐项表](B5-edge-cases.md)记录可观测偏差及影响。历史 Qwen NFC 候选 `a99c1bc2d7910f51c4f2dc0565ea7cd77f0bee23` 仅改 Qwen 正文的 NFC，使用同一语料、原样 HF 向量、GGUF 与推理脚本。
+
+架构 §11 对正常文本采用两档判定。iPhone 真机 Metal 要求逐向量 ≥ 0.999，在 C1 判定。macOS CPU、macOS Metal 和 iOS Simulator Metal 记录均值 ≥ 0.999 且最低 ≥ 0.998。正式判定要求 HF 与 core 使用统一正文预处理。E5 的 NFC 前置分词检查失败，统一预处理复验随 #22 暂停。下文保留原样基线和独立诊断。
 
 ## 固定语料
 
@@ -49,6 +51,22 @@ Qwen 换用 Qwen 的文件和参考夹具即可。候选的实际向量仍将未
 
 对每个模型、后端和输入模式单独统计余弦。P5 用线性插值，门槛计数以未四舍五入的值逐向量计算，另记去重输入数。分词比例的分母分别为正文、文档和查询的输入数，统计不依赖向量是否允许计算。CPU 与 Metal 调用同一词表，报告脚本每次核对 Rust 的正文 token 数。
 
+### 统一预处理夹具准备
+
+`--prepare-body` 通过 Rust 1.100.1 和 `unicode-normalization =0.1.26` 对正文先 NFC，再用 `char::is_whitespace` 去掉首尾空白。Python 端把同一结果交给 HF 和 GGUF 词表探针，之后才拼接未修改的前缀。夹具保留原 `text` 给生产入口，由 core 自己处理。HF 用规整后正文重算参考向量。规整后正文为空时保留两边可能的词表输出，实际文档和查询入口都应返回 `InvalidArgument`。夹具和报告均标识预处理模式，原样命令与已有内容继续可用。
+
+在通过前置检查的 #22 候选可用后，使用独立输出路径加上该参数。
+
+```sh
+CARGO_TARGET_DIR="$work/prepare-target" cargo build --locked \
+  --manifest-path "$examples/b5-prepare-body/Cargo.toml"
+"$ref_python" "$examples/b5_pdf_reference.py" e5 "$work/e5" "$gguf" \
+  "$work/b5-tokenize" "$work/pdf-corpus.json" "$work/e5-b5.json" "$work/e5-prepared-reference.json" \
+  --prepare-body "$work/prepare-target/debug/b5-prepare-body"
+```
+
+固定 E5 GGUF 的 `"a\u0301\u0323"` 经 NFC 得到 `"\u1ea1\u0301"`。独立词表探针实测正文 `[392 7035]` → `[125576 4868]`，文档 `[0 46692 12 392 7035 2]` → `[0 46692 12 125576 4868 2]`，查询 `[0 41 1294 12 392 7035 2]` → `[0 41 1294 12 125576 4868 2]`。这组探针只测分词。E5 的 ID 不变性待决定后续处理方式。
+
 ## NFC 候选的分块预算
 
 原始正文最多 480 标量，UTF-8 至多 1,920 字节。NFC 可能扩张单个标量，例如 U+0344 变成 U+0308、U+0301。NFC 前后的 NFKD 规范分解相同，现有逐标量 NFKD 成本 499 仍给出归一化后最多 499 标量。因此归一化正文按 UTF-8 保守界为 1,996 字节和 1,996 个 byte BPE token，低于正文额度 8,160。加入 91 字节查询前缀和 EOS 后保守界为 2,088，低于 8,192 上下文。用 `U+0344 × 249 + 甲` 复验扩张，正文从 250 标量、501 字节变为 499 标量、999 字节。[Unicode 规范化附录](https://www.unicode.org/reports/tr15/tr15-58.html)
@@ -69,7 +87,22 @@ macOS CPU、macOS Metal 和 iOS 27.1 Simulator Metal 的原样正常层均有 71
 
 在相同 `461db51` 的 iOS Simulator 快照中单独启用 llama.cpp 原有日志。E5 日志列出 `MTL0 (Apple iOS simulator GPU)`、`offloaded 13/13 layers to GPU` 和 `MTL0_Private` 计算缓冲区，证明实际 Metal offload。正式产物仍使用仓库原有日志设置。模拟器使用本机 Apple M4，实体 iPhone GPU 的结果仍待实测。
 
-## 当前判定
+## 原样数据按现行非产品参考线重算
+
+每行汇总 150 条正常文本的 300 个文档及查询向量。边缘输入不参与判定。
+
+| 模型 | 后端 | 均值 | 最低 | P5 | 低于 0.999 的向量 | 原样数据达参考线 |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| E5 Q8_0 | macOS CPU | 0.996742109 | 0.968507186 | 0.981823427 | 71/300 | 否 |
+| E5 Q8_0 | macOS Metal | 0.996804041 | 0.968702011 | 0.981768781 | 71/300 | 否 |
+| E5 Q8_0 | iOS Simulator Metal | 0.996739729 | 0.968103422 | 0.981626900 | 71/300 | 否 |
+| Qwen Q8_0 | macOS CPU | 0.999166091 | 0.998586877 | 0.998919548 | 29/300 | 是 |
+| Qwen Q8_0 | macOS Metal | 0.999582573 | 0.999274707 | 0.999465258 | 0/300 | 是 |
+| Qwen Q8_0 | iOS Simulator Metal | 0.999143425 | 0.998292860 | 0.998853313 | 51/300 | 是 |
+
+Qwen 的[语言、长度和 F16 对照](B5-qwen-precision.md)复用此表的同一批文本。
+
+## 历史逐向量结果
 
 E5 在三个实测后端均未通过正常层。Qwen 基线和 NFC 候选在各后端的 300 个正常向量均逐项一致，两者都通过 macOS Metal。macOS CPU 的 29 个低于 0.999 的向量涉及 27 条输入，最低余弦 0.998586877。iOS Simulator Metal 的 51 个低于 0.999 的向量涉及 48 条输入，其中 4 个是文档向量，47 个是查询向量，最低余弦 0.998292860。正常层全部 450 组 ID 一致。旧 52 条一般参考在 Simulator 全部 ≥ 0.999。
 

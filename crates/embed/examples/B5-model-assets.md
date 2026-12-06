@@ -101,9 +101,9 @@ target/release/examples/reference_b5 qwen "$qwen_gguf" "$work/qwen-b5.json"
 
 复验 macOS Metal 时，给上面的 `cargo build` 增加 `--features metal` 后重新运行这两个例程。#11 的构建脚本应用固定的主机传输补丁，Metal 按单条输入推理。
 
-## 一致性结果
+## 初轮历史结果
 
-实测为 Apple M4 CPU，Transformers 和 `mk-embed` 均使用 4 线程。Rust 例程的文档批上限为 16，按实际上下文再分批。分词与向量阈值均沿用架构 §11。
+实测为 Apple M4 CPU，Transformers 和 `mk-embed` 均使用 4 线程。Rust 例程的文档批上限为 16，按实际上下文再分批。按初轮全测试集逐向量门槛，两款模型均未通过。现行分层判定、原样基线和统一预处理复验状态见 [B5 两层一致性复验](B5-pdf-validation.md)。
 
 | 模型 | 完整 ID 序列 | 文档最小余弦 | 查询最小余弦 | 低于 0.999 | 正文边界 |
 | --- | ---: | ---: | ---: | ---: | --- |
@@ -149,6 +149,8 @@ Qwen 的官方 GGUF 词表覆盖 256 个 byte alphabet 符号，151,387 条合�
 | 查询前缀 | `"Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery:"`（末尾无空格，`\n` 为真实换行） |
 | 池化与量化 | `LastToken`、L2 归一化、`Q8_0` |
 | 语言 / 默认 / 许可证 | 多语种，官方说明 100+ 种 / 是 / Apache-2.0 |
+| 已知边缘偏差 | 原样组合附加符号与 U+0344 扩张会改变分词。原样空串仅凭前缀或 EOS 生成向量，边界与长输入的余弦可低于正常文本。参见[完整 ID 和实测余弦](B5-edge-cases.md#qwen3-embedding-06b-基线)。 |
+| 权重精度对照 | 同版本官方 F16 用于[原样精度诊断](B5-qwen-precision.md)。目录下载保留上方 Q8_0 固定版本。 |
 
 | 字段 | multilingual-e5-small |
 | --- | --- |
@@ -163,6 +165,6 @@ Qwen 的官方 GGUF 词表覆盖 256 个 byte alphabet 符号，151,387 条合�
 
 ## 发布准备
 
-准备可以并排交付的 GGUF、`SHA256SUMS`、`LICENSE`、`NOTICE` 和 `MODEL.md`。E5 应随文件保留原始 MIT 许可及版权声明，模型说明记录源版本、转换命令、模型档案和验收结果。 [固定 E5 模型卡](https://huggingface.co/intfloat/multilingual-e5-small/resolve/614241f622f53c4eeff9890bdc4f31cfecc418b3/README.md) · [Microsoft UniLM MIT 许可原文](https://github.com/microsoft/unilm/blob/0e31c7c09737df491e7ff74ded19614b884c52b4/LICENSE)
+准备可以并排交付的 GGUF、`SHA256SUMS`、`LICENSE`、`NOTICE` 和 `MODEL.md`。E5 应随文件保留原始 MIT 许可及版权声明，将[模型说明](B5-e5-MODEL.md)复制为交付目录的 `MODEL.md`，其中记录源版本、转换、验收和已知边缘偏差。 [固定 E5 模型卡](https://huggingface.co/intfloat/multilingual-e5-small/resolve/614241f622f53c4eeff9890bdc4f31cfecc418b3/README.md) · [Microsoft UniLM MIT 许可原文](https://github.com/microsoft/unilm/blob/0e31c7c09737df491e7ff74ded19614b884c52b4/LICENSE)
 
 一致性通过且用户选定 GitHub 托管时，由编排者按最终字节生成清单，在 `CHEN010615/mk-core` 创建单独的模型资产草稿 Release（建议标签 `models-multilingual-e5-small-1`），附上上述五个文件，核对后由用户发布。模型标签用 `models-` 前缀以区别 `v*` core 发布。E5 的最终下载地址以已发布附件为准。匿名核验使用 `curl -qfLsS "$e5_asset_url" -o multilingual-e5-small-Q8_0.gguf`、`shasum -a 256 -c SHA256SUMS` 及 `wc -c < multilingual-e5-small-Q8_0.gguf`，并与该资产最终目录值逐项核对。

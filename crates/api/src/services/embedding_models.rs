@@ -16,7 +16,7 @@ impl EmbeddingModelService {
             .models
             .iter()
             .find(|m| m.id == st.current_model)
-            .ok_or_else(|| fail(ErrorCode::Internal, "no current model"))?;
+            .ok_or_else(|| fail(status::INTERNAL))?;
         Ok(st.model_info(m))
     }
 
@@ -49,13 +49,13 @@ impl EmbeddingModelService {
             .models
             .iter()
             .find(|m| m.id == id)
-            .ok_or_else(|| fail(ErrorCode::NotFound, "model"))?;
+            .ok_or_else(|| fail(status::NOT_FOUND))?;
         let embedded = st
             .docs
             .iter()
-            .filter(|d| matches!(d.emb, EmbeddingState::Embedded))
+            .filter(|d| d.emb.status.code == status::OK)
             .count() as i64;
-        let download_bytes = if matches!(m.download, DownloadState::Downloaded) {
+        let download_bytes = if m.download.status.code == status::OK {
             0
         } else {
             m.size
@@ -71,21 +71,21 @@ impl EmbeddingModelService {
     pub async fn switch_model(&self, id: String) -> CoreResult<String> {
         let job = self.sh.with(|st| {
             if !st.models.iter().any(|m| m.id == id) {
-                return Err(fail(ErrorCode::NotFound, "model"));
+                return Err(fail(status::NOT_FOUND));
             }
             if id == st.current_model {
-                return Err(fail(ErrorCode::InvalidArgument, "目标就是当前模型"));
+                return Err(fail(status::INVALID_ARGUMENT));
             }
             if st.jobs.iter().any(|j| {
                 !j.info.state.is_finished() && matches!(j.info.kind, JobKind::SwitchModel { .. })
             }) {
-                return Err(fail(ErrorCode::JobConflict, "已有切换任务在进行"));
+                return Err(fail(status::JOB_CONFLICT));
             }
             st.ensure_download(&id);
             let embedded = st
                 .docs
                 .iter()
-                .filter(|d| matches!(d.emb, EmbeddingState::Embedded))
+                .filter(|d| d.emb.status.code == status::OK)
                 .count() as i64;
             let job = st.add_job(
                 JobKind::SwitchModel { to: id.clone() },

@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use adapters::{Sched, Secrets};
+use mk_ports::status;
 use mkcore::*;
 
 const PATHS: [&str; 3] = ["first.pdf", "nested/second.pdf", "third.pdf"];
@@ -124,7 +125,9 @@ impl SourceResolver for Resolver {
                 opened: self.opened.clone(),
             }))
         } else {
-            Err(AdapterError::PermissionDenied)
+            Err(AdapterError::Failure {
+                code: status::FILE_PERMISSION_DENIED,
+            })
         }
     }
 
@@ -219,12 +222,7 @@ async fn resumes_folder_with_original_paths_and_marks_expired_entries_interrupte
         let core = open(&dir, resolver.clone()).await;
         let jobs = core.jobs();
         let paused = jobs.get_job(job.clone()).await.unwrap();
-        assert_eq!(
-            paused.state,
-            JobState::Paused {
-                reason: PauseReason::Background
-            }
-        );
+        assert_eq!(paused.state.status.code, status::PAUSED_BACKGROUND);
         assert_eq!((paused.progress.done, paused.progress.total), (1, 3));
         assert!(resolver.resolved.lock().unwrap().is_empty());
         jobs.enter_foreground().await.unwrap();
@@ -236,7 +234,7 @@ async fn resumes_folder_with_original_paths_and_marks_expired_entries_interrupte
         .expect("resumed folder import must finish");
 
         let completed = jobs.get_job(job.clone()).await.unwrap();
-        assert_eq!(completed.state, JobState::Completed);
+        assert_eq!(completed.state.status.code, status::OK);
         assert_eq!((completed.progress.done, completed.progress.total), (3, 3));
         let JobResult::Import { items } = jobs.job_result(job).await.unwrap() else {
             panic!("expected import result");
@@ -250,9 +248,12 @@ async fn resumes_folder_with_original_paths_and_marks_expired_entries_interrupte
         );
         let imported_count = if available { 3 } else { 1 };
         for item in &items[..imported_count] {
-            let ImportOutcome::Imported { doc_id } = &item.outcome else {
-                panic!("expected imported folder entry {}", item.relative_path);
-            };
+            assert_eq!(item.outcome.status.code, status::OK);
+            let doc_id = item
+                .outcome
+                .doc_id
+                .as_ref()
+                .expect("imported folder entry ID");
             let path = core
                 .documents()
                 .pdf_file_path(doc_id.clone())
@@ -264,7 +265,7 @@ async fn resumes_folder_with_original_paths_and_marks_expired_entries_interrupte
             );
         }
         for item in &items[imported_count..] {
-            assert!(matches!(item.outcome, ImportOutcome::Interrupted));
+            assert_eq!(item.outcome.status.code, status::SOURCE_GONE);
         }
         assert_eq!(*resolver.resolved.lock().unwrap(), [FOLDER_TOKEN]);
         if available {

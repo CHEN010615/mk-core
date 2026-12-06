@@ -1,5 +1,6 @@
 package contract
 
+import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import java.nio.file.Files
 import java.nio.file.Path
@@ -16,15 +17,10 @@ import uniffi.mkcore.FolderSource
 import uniffi.mkcore.SecretStore
 import uniffi.mkcore.SourceResolver
 
-private fun adapterError(code: String): AdapterException = when (code) {
-    "NotFound" -> AdapterException.NotFound()
-    "PermissionDenied" -> AdapterException.PermissionDenied()
-    "NotDownloaded" -> AdapterException.NotDownloaded()
-    "Unavailable" -> AdapterException.Unavailable()
-    "Io" -> AdapterException.Io(detail = "contract-private-adapter-message")
-    "Unexpected" -> AdapterException.Unexpected(detail = "contract-private-adapter-message")
-    else -> error("Unknown adapter error $code")
-}
+private const val NOT_FOUND = 40400u
+
+private fun JsonObject.optionalAdapterCode(key: String): UInt? =
+    get(key)?.takeUnless(JsonElement::isJsonNull)?.toString()?.toUInt()
 
 private class FileFixture(spec: JsonObject, fixtures: Path) {
     val name = spec.string("name")
@@ -35,7 +31,7 @@ private class FileFixture(spec: JsonObject, fixtures: Path) {
             Files.readAllBytes(fixturePath(fixtures, spec.string("pdf")))
         else -> error("File $name requires exactly one of content and pdf")
     }
-    private val readError = spec.optString("read_error")?.also(::adapterError)
+    private val readError = spec.optionalAdapterCode("read_error")
     private val failAfter = spec.get("fail_after")?.int() ?: 0
     private val blockRead = spec.has("block_read") && spec.bool("block_read")
     private val entered = CountDownLatch(1)
@@ -71,7 +67,7 @@ private class FileFixture(spec: JsonObject, fixtures: Path) {
             entered.countDown()
             gate.await()
             val end = if (readError != null) {
-                if (offset >= failAfter) throw adapterError(readError)
+                if (offset >= failAfter) throw AdapterException.Failure(readError)
                 minOf(bytes.size, offset + maxLen, failAfter)
             } else {
                 minOf(bytes.size, offset + maxLen)
@@ -106,7 +102,7 @@ private class FolderFixture(
     override fun listEntries() = entries.map { (name, fixture) -> FolderEntry(name, fixture.size()) }
 
     override fun openFile(relativePath: String): FileSource =
-        entries[relativePath]?.open() ?: throw AdapterException.NotFound()
+        entries[relativePath]?.open() ?: throw AdapterException.Failure(NOT_FOUND)
 
     override fun persistentToken() = token
 
@@ -120,7 +116,7 @@ internal class Adapters(spec: JsonObject, fixtures: Path) {
     private val folders = spec.getAsJsonObject("folders")?.entrySet().orEmpty().associate { (key, item) ->
         key to FolderFixture(item.asJsonObject, files)
     }
-    private val secretError = spec.optString("secret_error")?.also(::adapterError)
+    private val secretError = spec.optionalAdapterCode("secret_error")
     private val secrets = ConcurrentHashMap<String, String>()
     private val scheduled = ConcurrentHashMap.newKeySet<BackgroundWork>()
     private val released = ConcurrentHashMap.newKeySet<String>()
@@ -146,7 +142,7 @@ internal class Adapters(spec: JsonObject, fixtures: Path) {
         }
 
         override fun listKeys(): List<String> {
-            if (secretError != null) throw adapterError(secretError)
+            if (secretError != null) throw AdapterException.Failure(secretError)
             return secrets.keys.sorted()
         }
     }
@@ -163,13 +159,13 @@ internal class Adapters(spec: JsonObject, fixtures: Path) {
 
     val resolver = object : SourceResolver {
         override fun resolveFile(token: String): FileSource {
-            if (token in released) throw AdapterException.NotFound()
-            return files.values.firstOrNull { it.token == token }?.open() ?: throw AdapterException.NotFound()
+            if (token in released) throw AdapterException.Failure(NOT_FOUND)
+            return files.values.firstOrNull { it.token == token }?.open() ?: throw AdapterException.Failure(NOT_FOUND)
         }
 
         override fun resolveFolder(token: String): FolderSource {
-            if (token in released) throw AdapterException.NotFound()
-            return folders.values.firstOrNull { it.token == token } ?: throw AdapterException.NotFound()
+            if (token in released) throw AdapterException.Failure(NOT_FOUND)
+            return folders.values.firstOrNull { it.token == token } ?: throw AdapterException.Failure(NOT_FOUND)
         }
 
         override fun release(token: String) {

@@ -3,38 +3,12 @@ use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex};
 
+use mk_ports::status::NOT_FOUND;
 use mkcore::*;
 use serde::Deserialize;
 use tokio::sync::Notify;
 
 use super::{HarnessResult, TIMEOUT};
-
-#[derive(Clone, Copy, Deserialize)]
-enum CallbackFailure {
-    NotFound,
-    PermissionDenied,
-    NotDownloaded,
-    Unavailable,
-    Io,
-    Unexpected,
-}
-
-impl CallbackFailure {
-    fn error(self) -> AdapterError {
-        match self {
-            Self::NotFound => AdapterError::NotFound,
-            Self::PermissionDenied => AdapterError::PermissionDenied,
-            Self::NotDownloaded => AdapterError::NotDownloaded,
-            Self::Unavailable => AdapterError::Unavailable,
-            Self::Io => AdapterError::Io {
-                detail: "contract-private-adapter-message".into(),
-            },
-            Self::Unexpected => AdapterError::Unexpected {
-                detail: "contract-private-adapter-message".into(),
-            },
-        }
-    }
-}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -42,7 +16,7 @@ struct FileSpec {
     name: String,
     content: Option<String>,
     pdf: Option<String>,
-    read_error: Option<CallbackFailure>,
+    read_error: Option<u32>,
     fail_after: Option<usize>,
     #[serde(default)]
     block_read: bool,
@@ -64,7 +38,7 @@ pub(super) struct AdapterSettings {
     files: HashMap<String, FileSpec>,
     #[serde(default)]
     folders: HashMap<String, FolderSpec>,
-    secret_error: Option<CallbackFailure>,
+    secret_error: Option<u32>,
     pub data_dir_name: Option<String>,
 }
 
@@ -98,7 +72,7 @@ impl ReadGate {
 struct FileFixture {
     name: String,
     data: Vec<u8>,
-    failure: Option<(usize, CallbackFailure)>,
+    failure: Option<(usize, u32)>,
     gate: Option<ReadGate>,
     token: Option<String>,
 }
@@ -133,9 +107,9 @@ impl FileSource for File {
                 gate.block();
             }
         }
-        let end = if let Some((stop, failure)) = self.fixture.failure {
+        let end = if let Some((stop, code)) = self.fixture.failure {
             if *offset == stop {
-                return Err(failure.error());
+                return Err(AdapterError::Failure { code });
             }
             stop
         } else {
@@ -181,7 +155,7 @@ impl FolderSource for Folder {
             .iter()
             .find(|(path, _)| *path == relative_path)
             .map(|(_, fixture)| fixture.open())
-            .ok_or(AdapterError::NotFound)
+            .ok_or(AdapterError::Failure { code: NOT_FOUND })
     }
 
     fn persistent_token(&self) -> Option<String> {
@@ -303,7 +277,7 @@ impl SourceResolver for Adapters {
             .values()
             .find(|file| file.token.as_ref() == Some(&token))
             .map(FileFixture::open)
-            .ok_or(AdapterError::NotFound)
+            .ok_or(AdapterError::Failure { code: NOT_FOUND })
     }
 
     fn resolve_folder(&self, token: String) -> Result<Arc<dyn FolderSource>, AdapterError> {
@@ -311,14 +285,14 @@ impl SourceResolver for Adapters {
             .values()
             .find(|folder| folder.token.as_ref() == Some(&token))
             .map(|folder| Arc::clone(folder) as Arc<dyn FolderSource>)
-            .ok_or(AdapterError::NotFound)
+            .ok_or(AdapterError::Failure { code: NOT_FOUND })
     }
 
     fn release(&self, _token: String) {}
 }
 
 pub(super) struct Secrets {
-    failure: Option<CallbackFailure>,
+    failure: Option<u32>,
     entries: Mutex<HashMap<String, String>>,
 }
 
@@ -338,8 +312,8 @@ impl SecretStore for Secrets {
     }
 
     fn list_keys(&self) -> Result<Vec<String>, AdapterError> {
-        if let Some(error) = self.failure {
-            return Err(error.error());
+        if let Some(code) = self.failure {
+            return Err(AdapterError::Failure { code });
         }
         Ok(self.entries.lock().unwrap().keys().cloned().collect())
     }

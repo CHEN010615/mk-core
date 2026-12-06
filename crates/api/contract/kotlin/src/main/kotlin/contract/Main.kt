@@ -86,7 +86,7 @@ private suspend fun runStep(
         try {
             json(calls.invoke(call, args))
         } catch (error: CoreException.Failure) {
-            obj("error" to error.info)
+            obj("error" to error.status)
         }
     } ?: error("Timed out waiting for $call")
     args.verifyConsumed()

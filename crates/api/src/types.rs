@@ -1,6 +1,8 @@
 //! 对外数据类型（api-v0.md §2～§11）。ID 一律是不透明字符串。
 
-use crate::error::ErrorInfo;
+use mk_ports::status;
+
+use crate::error::Status;
 
 // ───── §2 初始化 ─────
 
@@ -17,7 +19,7 @@ pub struct FakeOptions {
     pub scenario: String,
     /// 进度推进速度倍数，1.0 为默认节奏
     pub speed: f32,
-    /// 状态写入 data_dir（0.1.0 尚未实现，被忽略）
+    /// 状态写入 data_dir。
     pub persist: bool,
 }
 
@@ -50,18 +52,22 @@ pub struct PageRequest {
 
 // ───── §3 文档 ─────
 
-#[derive(Debug, Clone, PartialEq, uniffi::Enum, serde::Serialize, serde::Deserialize)]
-pub enum EmbeddingState {
-    NotEmbedded,
-    Queued,
-    Embedding { done_chunks: i32, total_chunks: i32 },
-    Embedded,
-    Failed { error: ErrorInfo },
+#[derive(Debug, Clone, PartialEq, uniffi::Record, serde::Serialize, serde::Deserialize)]
+pub struct EmbeddingState {
+    pub status: Status,
+    /// 状态为 10200 时必有。
+    pub done_chunks: Option<i32>,
+    /// 状态为 10200 时必有。
+    pub total_chunks: Option<i32>,
 }
 
-impl PartialEq for ErrorInfo {
-    fn eq(&self, o: &Self) -> bool {
-        self.code == o.code
+impl EmbeddingState {
+    pub(crate) fn without_progress(status: Status) -> Self {
+        Self {
+            status,
+            done_chunks: None,
+            total_chunks: None,
+        }
     }
 }
 
@@ -110,12 +116,15 @@ pub struct DocGroup {
 
 // ───── §5 向量库 ─────
 
-#[derive(Debug, Clone, uniffi::Enum)]
-pub enum LibraryStatus {
-    Empty,
-    Ready,
-    Embedding { done_docs: i32, total_docs: i32 },
-    PartiallyFailed { failed_docs: i32 },
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct LibraryStatus {
+    pub status: Status,
+    /// 状态为 10200 时必有。
+    pub done_docs: Option<i32>,
+    /// 状态为 10200 时必有。
+    pub total_docs: Option<i32>,
+    /// 状态为 20600 时必有。
+    pub failed_docs: Option<i32>,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -244,12 +253,9 @@ pub struct CitationSpan {
     pub index: i32,
 }
 
-#[derive(Debug, Clone, uniffi::Enum, serde::Serialize, serde::Deserialize)]
-pub enum TurnStatus {
-    InProgress,
-    Complete,
-    Stopped,
-    Failed { error: ErrorInfo },
+#[derive(Debug, Clone, uniffi::Record, serde::Serialize, serde::Deserialize)]
+pub struct TurnStatus {
+    pub status: Status,
 }
 
 #[derive(Debug, Clone, uniffi::Record, serde::Serialize, serde::Deserialize)]
@@ -325,11 +331,31 @@ pub struct SearchRecord {
 
 // ───── §9 向量化模型 ─────
 
-#[derive(Debug, Clone, uniffi::Enum, serde::Serialize, serde::Deserialize)]
-pub enum DownloadState {
-    NotDownloaded,
-    Downloading { done_bytes: i64, total_bytes: i64 },
-    Downloaded,
+#[derive(Debug, Clone, uniffi::Record, serde::Serialize, serde::Deserialize)]
+pub struct DownloadState {
+    pub status: Status,
+    /// 状态为 10200 时必有。
+    pub done_bytes: Option<i64>,
+    /// 状态为 10200 时必有。
+    pub total_bytes: Option<i64>,
+}
+
+impl DownloadState {
+    pub(crate) fn without_progress(code: u32) -> Self {
+        Self {
+            status: Status::new(code),
+            done_bytes: None,
+            total_bytes: None,
+        }
+    }
+
+    pub(crate) fn running(done_bytes: i64, total_bytes: i64) -> Self {
+        Self {
+            status: Status::new(status::RUNNING),
+            done_bytes: Some(done_bytes),
+            total_bytes: Some(total_bytes),
+        }
+    }
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -361,28 +387,20 @@ pub enum JobKind {
     SwitchModel { to: String },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum, serde::Serialize, serde::Deserialize)]
-pub enum PauseReason {
-    Background,
-    Preempted,
-}
-
-#[derive(Debug, Clone, PartialEq, uniffi::Enum, serde::Serialize, serde::Deserialize)]
-pub enum JobState {
-    Queued,
-    Running,
-    Paused { reason: PauseReason },
-    Completed,
-    Failed { error: ErrorInfo },
-    Cancelled,
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record, serde::Serialize, serde::Deserialize)]
+pub struct JobState {
+    pub status: Status,
 }
 
 impl JobState {
+    pub(crate) fn new(code: u32) -> Self {
+        Self {
+            status: Status::new(code),
+        }
+    }
+
     pub fn is_finished(&self) -> bool {
-        matches!(
-            self,
-            JobState::Completed | JobState::Failed { .. } | JobState::Cancelled
-        )
+        self.status.code == status::OK || self.status.is_failure()
     }
 }
 
@@ -411,20 +429,26 @@ pub struct JobInfo {
     pub finished_at: Option<i64>,
 }
 
-#[derive(Debug, Clone, uniffi::Enum, serde::Serialize, serde::Deserialize)]
-pub enum ImportOutcome {
-    Imported {
-        doc_id: String,
-    },
-    Skipped {
-        existing_doc_id: String,
-        existing_name: String,
-    },
-    Failed {
-        error: ErrorInfo,
-    },
-    Interrupted,
-    NotProcessed,
+#[derive(Debug, Clone, uniffi::Record, serde::Serialize, serde::Deserialize)]
+pub struct ImportOutcome {
+    pub status: Status,
+    /// 状态为 20000 时必有。
+    pub doc_id: Option<String>,
+    /// 状态为 20800 时必有。
+    pub existing_doc_id: Option<String>,
+    /// 状态为 20800 时必有。
+    pub existing_name: Option<String>,
+}
+
+impl ImportOutcome {
+    pub(crate) fn without_document(status: Status) -> Self {
+        Self {
+            status,
+            doc_id: None,
+            existing_doc_id: None,
+            existing_name: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, uniffi::Record, serde::Serialize, serde::Deserialize)]
@@ -448,10 +472,9 @@ pub enum JobEvent {
     ImportItemDone { item: ImportItem },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
-pub enum BackgroundRunOutcome {
-    Finished,
-    Stopped,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct BackgroundRunOutcome {
+    pub status: Status,
 }
 
 // ───── §11 厂商 ─────
@@ -514,7 +537,7 @@ pub struct ConnectionTest {
 
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct ConnectionTestResult {
-    pub ok: bool,
-    pub error: Option<ErrorInfo>,
+    pub status: Status,
+    /// 状态为 20000 时必有。
     pub latency_ms: Option<i32>,
 }

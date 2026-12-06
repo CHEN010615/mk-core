@@ -37,7 +37,7 @@ impl HistoryService {
             .searches
             .iter()
             .find(|s| s.id == id)
-            .ok_or_else(|| fail(ErrorCode::NotFound, "search"))?;
+            .ok_or_else(|| fail(status::NOT_FOUND))?;
         Ok(SearchRecord {
             summary: st.search_summary(s),
             hits: s.hits.clone(),
@@ -51,7 +51,7 @@ impl HistoryService {
                 .chats
                 .iter()
                 .position(|c| c.id == id)
-                .ok_or_else(|| fail(ErrorCode::NotFound, "chat"))?;
+                .ok_or_else(|| fail(status::NOT_FOUND))?;
             if let Some(a) = st.active.get(&id) {
                 a.ctl.stop.store(true, Ordering::SeqCst);
             }
@@ -67,7 +67,7 @@ impl HistoryService {
                 .searches
                 .iter()
                 .position(|s| s.id == id)
-                .ok_or_else(|| fail(ErrorCode::NotFound, "search"))?;
+                .ok_or_else(|| fail(status::NOT_FOUND))?;
             st.searches.remove(i);
             st.dirty.insert(DataChange::History);
             Ok(())

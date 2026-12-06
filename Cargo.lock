@@ -1069,19 +1069,19 @@ dependencies = [
 
 [[package]]
 name = "mk-api"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
+ "mk-ports",
  "serde",
  "serde_json",
  "sha2",
- "thiserror",
  "tokio",
  "uniffi",
 ]
 
 [[package]]
 name = "mk-domain"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "mk-ports",
  "rusqlite",
@@ -1095,7 +1095,7 @@ dependencies = [
 
 [[package]]
 name = "mk-embed"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bindgen",
  "mk-ports",
@@ -1107,7 +1107,7 @@ dependencies = [
 
 [[package]]
 name = "mk-index"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "mk-ports",
  "rusqlite",
@@ -1119,7 +1119,7 @@ dependencies = [
 
 [[package]]
 name = "mk-llm"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "jni",
  "mk-ports",
@@ -1134,7 +1134,7 @@ dependencies = [
 
 [[package]]
 name = "mk-pdf"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bindgen",
  "mk-ports",
@@ -1142,7 +1142,7 @@ dependencies = [
 
 [[package]]
 name = "mk-ports"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "tempfile",
  "thiserror",
@@ -2192,7 +2192,7 @@ dependencies = [
 
 [[package]]
 name = "uniffi-bindgen"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "uniffi",
 ]

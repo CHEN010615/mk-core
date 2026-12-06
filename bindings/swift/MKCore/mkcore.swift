@@ -493,6 +493,22 @@ private let UNIFFI_CALLBACK_UNEXPECTED_ERROR: Int32 = 2
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterUInt32: FfiConverterPrimitive {
+    typealias FfiType = UInt32
+    typealias SwiftType = UInt32
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> UInt32 {
+        return try lift(readInt(&buf))
+    }
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterInt32: FfiConverterPrimitive {
     typealias FfiType = Int32
     typealias SwiftType = Int32
@@ -1161,7 +1177,7 @@ public protocol ChatServiceProtocol: AnyObject, Sendable {
     func renameChat(id: String, title: String) async throws  -> ChatSummary
     
     /**
-     * 只能用于状态为 Stopped 或 Failed 的最后一轮
+     * 只能用于已停止或失败的最后一轮。
      */
     func retryLast(id: String) async throws  -> AnswerStream
     
@@ -1293,7 +1309,7 @@ open func renameChat(id: String, title: String)async throws  -> ChatSummary  {
 }
     
     /**
-     * 只能用于状态为 Stopped 或 Failed 的最后一轮
+     * 只能用于已停止或失败的最后一轮。
      */
 open func retryLast(id: String)async throws  -> AnswerStream  {
     return
@@ -3239,7 +3255,7 @@ public protocol JobServiceProtocol: AnyObject, Sendable {
     func stopBackgroundRun() 
     
     /**
-     * 系统给的后台时间即将用完时调用：立即停止所有生成，已生成的部分以 Failed { NetworkInterrupted } 保存
+     * 系统给的后台时间即将用完时调用：立即停止所有生成，已生成的部分以 50401 保存。
      */
     func suspendStreams() 
     
@@ -3454,7 +3470,7 @@ open func stopBackgroundRun()  {try! rustCall() {
 }
     
     /**
-     * 系统给的后台时间即将用完时调用：立即停止所有生成，已生成的部分以 Failed { NetworkInterrupted } 保存
+     * 系统给的后台时间即将用完时调用：立即停止所有生成，已生成的部分以 50401 保存。
      */
 open func suspendStreams()  {try! rustCall() {
         uniffiCallStatus in
@@ -5032,6 +5048,56 @@ public func FfiConverterTypeVectorLibraryService_lift(_ handle: UInt64) throws -
 
 
 
+public struct BackgroundRunOutcome: Equatable, Hashable {
+    public var status: Status
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(status: Status) {
+        self.status = status
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension BackgroundRunOutcome: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeBackgroundRunOutcome: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> BackgroundRunOutcome {
+        return
+            try BackgroundRunOutcome(
+                status: FfiConverterTypeStatus.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: BackgroundRunOutcome, into buf: inout [UInt8]) {
+        FfiConverterTypeStatus.write(value.status, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBackgroundRunOutcome_lift(_ buf: RustBuffer) throws -> BackgroundRunOutcome {
+    return try FfiConverterTypeBackgroundRunOutcome.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeBackgroundRunOutcome_lower(_ value: BackgroundRunOutcome) -> RustBuffer {
+    return FfiConverterTypeBackgroundRunOutcome.lower(value)
+}
+
+
 public struct CharRange: Equatable, Hashable {
     public var start: Int32
     public var end: Int32
@@ -5525,15 +5591,19 @@ public func FfiConverterTypeConnectionTest_lift(_ buf: RustBuffer) throws -> Con
 
 
 public struct ConnectionTestResult: Equatable, Hashable {
-    public var ok: Bool
-    public var error: ErrorInfo?
+    public var status: Status
+    /**
+     * 状态为 20000 时必有。
+     */
     public var latencyMs: Int32?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(ok: Bool, error: ErrorInfo?, latencyMs: Int32?) {
-        self.ok = ok
-        self.error = error
+    public init(status: Status, 
+        /**
+         * 状态为 20000 时必有。
+         */latencyMs: Int32?) {
+        self.status = status
         self.latencyMs = latencyMs
     }
 
@@ -5553,15 +5623,13 @@ public struct FfiConverterTypeConnectionTestResult: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ConnectionTestResult {
         return
             try ConnectionTestResult(
-                ok: FfiConverterBool.read(from: &buf), 
-                error: FfiConverterOptionTypeErrorInfo.read(from: &buf), 
+                status: FfiConverterTypeStatus.read(from: &buf), 
                 latencyMs: FfiConverterOptionInt32.read(from: &buf)
         )
     }
 
     public static func write(_ value: ConnectionTestResult, into buf: inout [UInt8]) {
-        FfiConverterBool.write(value.ok, into: &buf)
-        FfiConverterOptionTypeErrorInfo.write(value.error, into: &buf)
+        FfiConverterTypeStatus.write(value.status, into: &buf)
         FfiConverterOptionInt32.write(value.latencyMs, into: &buf)
     }
 }
@@ -6012,6 +6080,76 @@ public func FfiConverterTypeDocumentQuery_lift(_ buf: RustBuffer) throws -> Docu
 }
 
 
+public struct DownloadState: Equatable, Hashable {
+    public var status: Status
+    /**
+     * 状态为 10200 时必有。
+     */
+    public var doneBytes: Int64?
+    /**
+     * 状态为 10200 时必有。
+     */
+    public var totalBytes: Int64?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(status: Status, 
+        /**
+         * 状态为 10200 时必有。
+         */doneBytes: Int64?, 
+        /**
+         * 状态为 10200 时必有。
+         */totalBytes: Int64?) {
+        self.status = status
+        self.doneBytes = doneBytes
+        self.totalBytes = totalBytes
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension DownloadState: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDownloadState: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DownloadState {
+        return
+            try DownloadState(
+                status: FfiConverterTypeStatus.read(from: &buf), 
+                doneBytes: FfiConverterOptionInt64.read(from: &buf), 
+                totalBytes: FfiConverterOptionInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: DownloadState, into buf: inout [UInt8]) {
+        FfiConverterTypeStatus.write(value.status, into: &buf)
+        FfiConverterOptionInt64.write(value.doneBytes, into: &buf)
+        FfiConverterOptionInt64.write(value.totalBytes, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDownloadState_lift(_ buf: RustBuffer) throws -> DownloadState {
+    return try FfiConverterTypeDownloadState.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeDownloadState_lower(_ value: DownloadState) -> RustBuffer {
+    return FfiConverterTypeDownloadState.lower(value)
+}
+
+
 public struct EmbeddingModelInfo: Equatable, Hashable {
     public var id: String
     public var name: String
@@ -6090,23 +6228,29 @@ public func FfiConverterTypeEmbeddingModelInfo_lift(_ buf: RustBuffer) throws ->
 }
 
 
-public struct ErrorInfo: Equatable, Hashable {
-    public var code: ErrorCode
-    public var retryable: Bool
+public struct EmbeddingState: Equatable, Hashable {
+    public var status: Status
     /**
-     * 只用于日志的脱敏说明，不含 API Key、文档正文、用户问题
+     * 状态为 10200 时必有。
      */
-    public var detail: String
+    public var doneChunks: Int32?
+    /**
+     * 状态为 10200 时必有。
+     */
+    public var totalChunks: Int32?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(code: ErrorCode, retryable: Bool, 
+    public init(status: Status, 
         /**
-         * 只用于日志的脱敏说明，不含 API Key、文档正文、用户问题
-         */detail: String) {
-        self.code = code
-        self.retryable = retryable
-        self.detail = detail
+         * 状态为 10200 时必有。
+         */doneChunks: Int32?, 
+        /**
+         * 状态为 10200 时必有。
+         */totalChunks: Int32?) {
+        self.status = status
+        self.doneChunks = doneChunks
+        self.totalChunks = totalChunks
     }
 
     
@@ -6115,26 +6259,26 @@ public struct ErrorInfo: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension ErrorInfo: Sendable {}
+extension EmbeddingState: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeErrorInfo: FfiConverterRustBuffer {
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ErrorInfo {
+public struct FfiConverterTypeEmbeddingState: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EmbeddingState {
         return
-            try ErrorInfo(
-                code: FfiConverterTypeErrorCode.read(from: &buf), 
-                retryable: FfiConverterBool.read(from: &buf), 
-                detail: FfiConverterString.read(from: &buf)
+            try EmbeddingState(
+                status: FfiConverterTypeStatus.read(from: &buf), 
+                doneChunks: FfiConverterOptionInt32.read(from: &buf), 
+                totalChunks: FfiConverterOptionInt32.read(from: &buf)
         )
     }
 
-    public static func write(_ value: ErrorInfo, into buf: inout [UInt8]) {
-        FfiConverterTypeErrorCode.write(value.code, into: &buf)
-        FfiConverterBool.write(value.retryable, into: &buf)
-        FfiConverterString.write(value.detail, into: &buf)
+    public static func write(_ value: EmbeddingState, into buf: inout [UInt8]) {
+        FfiConverterTypeStatus.write(value.status, into: &buf)
+        FfiConverterOptionInt32.write(value.doneChunks, into: &buf)
+        FfiConverterOptionInt32.write(value.totalChunks, into: &buf)
     }
 }
 
@@ -6142,15 +6286,15 @@ public struct FfiConverterTypeErrorInfo: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeErrorInfo_lift(_ buf: RustBuffer) throws -> ErrorInfo {
-    return try FfiConverterTypeErrorInfo.lift(buf)
+public func FfiConverterTypeEmbeddingState_lift(_ buf: RustBuffer) throws -> EmbeddingState {
+    return try FfiConverterTypeEmbeddingState.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-@Sendable public func FfiConverterTypeErrorInfo_lower(_ value: ErrorInfo) -> RustBuffer {
-    return FfiConverterTypeErrorInfo.lower(value)
+@Sendable public func FfiConverterTypeEmbeddingState_lower(_ value: EmbeddingState) -> RustBuffer {
+    return FfiConverterTypeEmbeddingState.lower(value)
 }
 
 
@@ -6164,7 +6308,7 @@ public struct FakeOptions: Equatable, Hashable {
      */
     public var speed: Float
     /**
-     * 状态写入 data_dir（0.1.0 尚未实现，被忽略）
+     * 状态写入 data_dir。
      */
     public var persist: Bool
 
@@ -6178,7 +6322,7 @@ public struct FakeOptions: Equatable, Hashable {
          * 进度推进速度倍数，1.0 为默认节奏
          */speed: Float, 
         /**
-         * 状态写入 data_dir（0.1.0 尚未实现，被忽略）
+         * 状态写入 data_dir。
          */persist: Bool) {
         self.scenario = scenario
         self.speed = speed
@@ -6466,6 +6610,86 @@ public func FfiConverterTypeImportItem_lift(_ buf: RustBuffer) throws -> ImportI
 }
 
 
+public struct ImportOutcome: Equatable, Hashable {
+    public var status: Status
+    /**
+     * 状态为 20000 时必有。
+     */
+    public var docId: String?
+    /**
+     * 状态为 20800 时必有。
+     */
+    public var existingDocId: String?
+    /**
+     * 状态为 20800 时必有。
+     */
+    public var existingName: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(status: Status, 
+        /**
+         * 状态为 20000 时必有。
+         */docId: String?, 
+        /**
+         * 状态为 20800 时必有。
+         */existingDocId: String?, 
+        /**
+         * 状态为 20800 时必有。
+         */existingName: String?) {
+        self.status = status
+        self.docId = docId
+        self.existingDocId = existingDocId
+        self.existingName = existingName
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ImportOutcome: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeImportOutcome: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ImportOutcome {
+        return
+            try ImportOutcome(
+                status: FfiConverterTypeStatus.read(from: &buf), 
+                docId: FfiConverterOptionString.read(from: &buf), 
+                existingDocId: FfiConverterOptionString.read(from: &buf), 
+                existingName: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ImportOutcome, into buf: inout [UInt8]) {
+        FfiConverterTypeStatus.write(value.status, into: &buf)
+        FfiConverterOptionString.write(value.docId, into: &buf)
+        FfiConverterOptionString.write(value.existingDocId, into: &buf)
+        FfiConverterOptionString.write(value.existingName, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeImportOutcome_lift(_ buf: RustBuffer) throws -> ImportOutcome {
+    return try FfiConverterTypeImportOutcome.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeImportOutcome_lower(_ value: ImportOutcome) -> RustBuffer {
+    return FfiConverterTypeImportOutcome.lower(value)
+}
+
+
 public struct JobInfo: Equatable, Hashable {
     public var id: String
     public var kind: JobKind
@@ -6598,6 +6822,56 @@ public func FfiConverterTypeJobProgress_lift(_ buf: RustBuffer) throws -> JobPro
 }
 
 
+public struct JobState: Equatable, Hashable {
+    public var status: Status
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(status: Status) {
+        self.status = status
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension JobState: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeJobState: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> JobState {
+        return
+            try JobState(
+                status: FfiConverterTypeStatus.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: JobState, into buf: inout [UInt8]) {
+        FfiConverterTypeStatus.write(value.status, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeJobState_lift(_ buf: RustBuffer) throws -> JobState {
+    return try FfiConverterTypeJobState.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeJobState_lower(_ value: JobState) -> RustBuffer {
+    return FfiConverterTypeJobState.lower(value)
+}
+
+
 public struct LibraryDetail: Equatable, Hashable {
     public var summary: LibrarySummary
     public var members: [LibraryMember]
@@ -6707,6 +6981,86 @@ public func FfiConverterTypeLibraryMember_lift(_ buf: RustBuffer) throws -> Libr
 #endif
 @Sendable public func FfiConverterTypeLibraryMember_lower(_ value: LibraryMember) -> RustBuffer {
     return FfiConverterTypeLibraryMember.lower(value)
+}
+
+
+public struct LibraryStatus: Equatable, Hashable {
+    public var status: Status
+    /**
+     * 状态为 10200 时必有。
+     */
+    public var doneDocs: Int32?
+    /**
+     * 状态为 10200 时必有。
+     */
+    public var totalDocs: Int32?
+    /**
+     * 状态为 20600 时必有。
+     */
+    public var failedDocs: Int32?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(status: Status, 
+        /**
+         * 状态为 10200 时必有。
+         */doneDocs: Int32?, 
+        /**
+         * 状态为 10200 时必有。
+         */totalDocs: Int32?, 
+        /**
+         * 状态为 20600 时必有。
+         */failedDocs: Int32?) {
+        self.status = status
+        self.doneDocs = doneDocs
+        self.totalDocs = totalDocs
+        self.failedDocs = failedDocs
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LibraryStatus: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLibraryStatus: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LibraryStatus {
+        return
+            try LibraryStatus(
+                status: FfiConverterTypeStatus.read(from: &buf), 
+                doneDocs: FfiConverterOptionInt32.read(from: &buf), 
+                totalDocs: FfiConverterOptionInt32.read(from: &buf), 
+                failedDocs: FfiConverterOptionInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LibraryStatus, into buf: inout [UInt8]) {
+        FfiConverterTypeStatus.write(value.status, into: &buf)
+        FfiConverterOptionInt32.write(value.doneDocs, into: &buf)
+        FfiConverterOptionInt32.write(value.totalDocs, into: &buf)
+        FfiConverterOptionInt32.write(value.failedDocs, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLibraryStatus_lift(_ buf: RustBuffer) throws -> LibraryStatus {
+    return try FfiConverterTypeLibraryStatus.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeLibraryStatus_lower(_ value: LibraryStatus) -> RustBuffer {
+    return FfiConverterTypeLibraryStatus.lower(value)
 }
 
 
@@ -7384,6 +7738,60 @@ public func FfiConverterTypeSearchSummary_lift(_ buf: RustBuffer) throws -> Sear
 }
 
 
+public struct Status: Equatable, Hashable {
+    public var code: UInt32
+    public var retryable: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(code: UInt32, retryable: Bool) {
+        self.code = code
+        self.retryable = retryable
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension Status: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeStatus: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Status {
+        return
+            try Status(
+                code: FfiConverterUInt32.read(from: &buf), 
+                retryable: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: Status, into buf: inout [UInt8]) {
+        FfiConverterUInt32.write(value.code, into: &buf)
+        FfiConverterBool.write(value.retryable, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeStatus_lift(_ buf: RustBuffer) throws -> Status {
+    return try FfiConverterTypeStatus.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeStatus_lower(_ value: Status) -> RustBuffer {
+    return FfiConverterTypeStatus.lower(value)
+}
+
+
 public struct SwitchEstimate: Equatable, Hashable {
     public var downloadBytes: Int64
     public var extraStorageBytes: Int64
@@ -7520,24 +7928,62 @@ public func FfiConverterTypeTurn_lift(_ buf: RustBuffer) throws -> Turn {
 }
 
 
+public struct TurnStatus: Equatable, Hashable {
+    public var status: Status
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(status: Status) {
+        self.status = status
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension TurnStatus: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTurnStatus: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TurnStatus {
+        return
+            try TurnStatus(
+                status: FfiConverterTypeStatus.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: TurnStatus, into buf: inout [UInt8]) {
+        FfiConverterTypeStatus.write(value.status, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTurnStatus_lift(_ buf: RustBuffer) throws -> TurnStatus {
+    return try FfiConverterTypeTurnStatus.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeTurnStatus_lower(_ value: TurnStatus) -> RustBuffer {
+    return FfiConverterTypeTurnStatus.lower(value)
+}
+
+
 public 
 enum AdapterError: Swift.Error, Equatable, Hashable, Foundation.LocalizedError {
 
     
     
-    case NotFound
-    case PermissionDenied
-    /**
-     * 云端文件未下载到本机
-     */
-    case NotDownloaded
-    /**
-     * 暂时不可用（例如安全存储未解锁）
-     */
-    case Unavailable
-    case Io(detail: String
-    )
-    case Unexpected(detail: String
+    case Failure(code: UInt32
     )
 
     
@@ -7568,15 +8014,8 @@ public struct FfiConverterTypeAdapterError: FfiConverterRustBuffer {
         
 
         
-        case 1: return .NotFound
-        case 2: return .PermissionDenied
-        case 3: return .NotDownloaded
-        case 4: return .Unavailable
-        case 5: return .Io(
-            detail: try FfiConverterString.read(from: &buf)
-            )
-        case 6: return .Unexpected(
-            detail: try FfiConverterString.read(from: &buf)
+        case 1: return .Failure(
+            code: try FfiConverterUInt32.read(from: &buf)
             )
 
          default: throw UniffiInternalError.unexpectedEnumCase
@@ -7590,30 +8029,9 @@ public struct FfiConverterTypeAdapterError: FfiConverterRustBuffer {
 
         
         
-        case .NotFound:
+        case let .Failure(code):
             writeInt(&buf, Int32(1))
-        
-        
-        case .PermissionDenied:
-            writeInt(&buf, Int32(2))
-        
-        
-        case .NotDownloaded:
-            writeInt(&buf, Int32(3))
-        
-        
-        case .Unavailable:
-            writeInt(&buf, Int32(4))
-        
-        
-        case let .Io(detail):
-            writeInt(&buf, Int32(5))
-            FfiConverterString.write(detail, into: &buf)
-            
-        
-        case let .Unexpected(detail):
-            writeInt(&buf, Int32(6))
-            FfiConverterString.write(detail, into: &buf)
+            FfiConverterUInt32.write(code, into: &buf)
             
         }
     }
@@ -7816,72 +8234,6 @@ public func FfiConverterTypeApiFormat_lift(_ buf: RustBuffer) throws -> ApiForma
 
 
 
-public enum BackgroundRunOutcome: Equatable, Hashable {
-    
-    case finished
-    case stopped
-
-
-
-
-
-}
-
-#if compiler(>=6)
-extension BackgroundRunOutcome: Sendable {}
-#endif
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public struct FfiConverterTypeBackgroundRunOutcome: FfiConverterRustBuffer {
-    typealias SwiftType = BackgroundRunOutcome
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> BackgroundRunOutcome {
-        let variant: Int32 = try readInt(&buf)
-        switch variant {
-        
-        case 1: return .finished
-        
-        case 2: return .stopped
-        
-        default: throw UniffiInternalError.unexpectedEnumCase
-        }
-    }
-
-    public static func write(_ value: BackgroundRunOutcome, into buf: inout [UInt8]) {
-        switch value {
-        
-        
-        case .finished:
-            writeInt(&buf, Int32(1))
-        
-        
-        case .stopped:
-            writeInt(&buf, Int32(2))
-        
-        }
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeBackgroundRunOutcome_lift(_ buf: RustBuffer) throws -> BackgroundRunOutcome {
-    return try FfiConverterTypeBackgroundRunOutcome.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-@Sendable public func FfiConverterTypeBackgroundRunOutcome_lower(_ value: BackgroundRunOutcome) -> RustBuffer {
-    return FfiConverterTypeBackgroundRunOutcome.lower(value)
-}
-
-
-
-
 public enum BackgroundWork: Equatable, Hashable {
     
     case `import`
@@ -7948,14 +8300,14 @@ public func FfiConverterTypeBackgroundWork_lift(_ buf: RustBuffer) throws -> Bac
 
 
 /**
- * 所有方法抛出的错误；只有一个变体是有意的（§1.6）
+ * 所有方法抛出的错误；只有一个变体是有意的（§1.6）。
  */
 public 
 enum CoreError: Swift.Error, Equatable, Hashable, Foundation.LocalizedError {
 
     
     
-    case Failure(info: ErrorInfo
+    case Failure(status: Status
     )
 
     
@@ -7987,7 +8339,7 @@ public struct FfiConverterTypeCoreError: FfiConverterRustBuffer {
 
         
         case 1: return .Failure(
-            info: try FfiConverterTypeErrorInfo.read(from: &buf)
+            status: try FfiConverterTypeStatus.read(from: &buf)
             )
 
          default: throw UniffiInternalError.unexpectedEnumCase
@@ -8001,9 +8353,9 @@ public struct FfiConverterTypeCoreError: FfiConverterRustBuffer {
 
         
         
-        case let .Failure(info):
+        case let .Failure(status):
             writeInt(&buf, Int32(1))
-            FfiConverterTypeErrorInfo.write(info, into: &buf)
+            FfiConverterTypeStatus.write(status, into: &buf)
             
         }
     }
@@ -8207,516 +8559,6 @@ public func FfiConverterTypeDocumentSort_lift(_ buf: RustBuffer) throws -> Docum
 
 
 
-public enum DownloadState: Equatable, Hashable {
-    
-    case notDownloaded
-    case downloading(doneBytes: Int64, totalBytes: Int64
-    )
-    case downloaded
-
-
-
-
-
-}
-
-#if compiler(>=6)
-extension DownloadState: Sendable {}
-#endif
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public struct FfiConverterTypeDownloadState: FfiConverterRustBuffer {
-    typealias SwiftType = DownloadState
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DownloadState {
-        let variant: Int32 = try readInt(&buf)
-        switch variant {
-        
-        case 1: return .notDownloaded
-        
-        case 2: return .downloading(doneBytes: try FfiConverterInt64.read(from: &buf), totalBytes: try FfiConverterInt64.read(from: &buf)
-        )
-        
-        case 3: return .downloaded
-        
-        default: throw UniffiInternalError.unexpectedEnumCase
-        }
-    }
-
-    public static func write(_ value: DownloadState, into buf: inout [UInt8]) {
-        switch value {
-        
-        
-        case .notDownloaded:
-            writeInt(&buf, Int32(1))
-        
-        
-        case let .downloading(doneBytes,totalBytes):
-            writeInt(&buf, Int32(2))
-            FfiConverterInt64.write(doneBytes, into: &buf)
-            FfiConverterInt64.write(totalBytes, into: &buf)
-            
-        
-        case .downloaded:
-            writeInt(&buf, Int32(3))
-        
-        }
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeDownloadState_lift(_ buf: RustBuffer) throws -> DownloadState {
-    return try FfiConverterTypeDownloadState.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-@Sendable public func FfiConverterTypeDownloadState_lower(_ value: DownloadState) -> RustBuffer {
-    return FfiConverterTypeDownloadState.lower(value)
-}
-
-
-
-
-public enum EmbeddingState: Equatable, Hashable {
-    
-    case notEmbedded
-    case queued
-    case embedding(doneChunks: Int32, totalChunks: Int32
-    )
-    case embedded
-    case failed(error: ErrorInfo
-    )
-
-
-
-
-
-}
-
-#if compiler(>=6)
-extension EmbeddingState: Sendable {}
-#endif
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public struct FfiConverterTypeEmbeddingState: FfiConverterRustBuffer {
-    typealias SwiftType = EmbeddingState
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EmbeddingState {
-        let variant: Int32 = try readInt(&buf)
-        switch variant {
-        
-        case 1: return .notEmbedded
-        
-        case 2: return .queued
-        
-        case 3: return .embedding(doneChunks: try FfiConverterInt32.read(from: &buf), totalChunks: try FfiConverterInt32.read(from: &buf)
-        )
-        
-        case 4: return .embedded
-        
-        case 5: return .failed(error: try FfiConverterTypeErrorInfo.read(from: &buf)
-        )
-        
-        default: throw UniffiInternalError.unexpectedEnumCase
-        }
-    }
-
-    public static func write(_ value: EmbeddingState, into buf: inout [UInt8]) {
-        switch value {
-        
-        
-        case .notEmbedded:
-            writeInt(&buf, Int32(1))
-        
-        
-        case .queued:
-            writeInt(&buf, Int32(2))
-        
-        
-        case let .embedding(doneChunks,totalChunks):
-            writeInt(&buf, Int32(3))
-            FfiConverterInt32.write(doneChunks, into: &buf)
-            FfiConverterInt32.write(totalChunks, into: &buf)
-            
-        
-        case .embedded:
-            writeInt(&buf, Int32(4))
-        
-        
-        case let .failed(error):
-            writeInt(&buf, Int32(5))
-            FfiConverterTypeErrorInfo.write(error, into: &buf)
-            
-        }
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeEmbeddingState_lift(_ buf: RustBuffer) throws -> EmbeddingState {
-    return try FfiConverterTypeEmbeddingState.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-@Sendable public func FfiConverterTypeEmbeddingState_lower(_ value: EmbeddingState) -> RustBuffer {
-    return FfiConverterTypeEmbeddingState.lower(value)
-}
-
-
-
-
-public enum ErrorCode: Equatable, Hashable {
-    
-    case `internal`
-    case cancelled
-    case notFound
-    case invalidArgument
-    case nameConflict
-    case notAllowed
-    case storageFull
-    case storageLocked
-    case storageCorrupted
-    case secretUnavailable
-    case fileUnreadable
-    case filePermissionDenied
-    case fileNotDownloaded
-    case notPdf
-    case pdfEncrypted
-    case pdfCorrupted
-    case pdfNoText
-    case modelNotDownloaded
-    case modelDownloadFailed
-    case modelChecksumMismatch
-    case embeddingFailed
-    case outOfMemory
-    case jobConflict
-    case jobNotFinished
-    case libraryEmpty
-    case chatReadOnly
-    case chatBusy
-    case privacyNoticeRequired
-    case modelNotConfigured
-    case contextTooSmall
-    case apiKeyMissing
-    case apiKeyInvalid
-    case rateLimited
-    case providerModelNotFound
-    case contentRejected
-    case providerUnavailable
-    case providerError
-    case networkUnavailable
-    case networkTimeout
-    case networkInterrupted
-    case tlsError
-
-
-
-
-
-}
-
-#if compiler(>=6)
-extension ErrorCode: Sendable {}
-#endif
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public struct FfiConverterTypeErrorCode: FfiConverterRustBuffer {
-    typealias SwiftType = ErrorCode
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ErrorCode {
-        let variant: Int32 = try readInt(&buf)
-        switch variant {
-        
-        case 1: return .`internal`
-        
-        case 2: return .cancelled
-        
-        case 3: return .notFound
-        
-        case 4: return .invalidArgument
-        
-        case 5: return .nameConflict
-        
-        case 6: return .notAllowed
-        
-        case 7: return .storageFull
-        
-        case 8: return .storageLocked
-        
-        case 9: return .storageCorrupted
-        
-        case 10: return .secretUnavailable
-        
-        case 11: return .fileUnreadable
-        
-        case 12: return .filePermissionDenied
-        
-        case 13: return .fileNotDownloaded
-        
-        case 14: return .notPdf
-        
-        case 15: return .pdfEncrypted
-        
-        case 16: return .pdfCorrupted
-        
-        case 17: return .pdfNoText
-        
-        case 18: return .modelNotDownloaded
-        
-        case 19: return .modelDownloadFailed
-        
-        case 20: return .modelChecksumMismatch
-        
-        case 21: return .embeddingFailed
-        
-        case 22: return .outOfMemory
-        
-        case 23: return .jobConflict
-        
-        case 24: return .jobNotFinished
-        
-        case 25: return .libraryEmpty
-        
-        case 26: return .chatReadOnly
-        
-        case 27: return .chatBusy
-        
-        case 28: return .privacyNoticeRequired
-        
-        case 29: return .modelNotConfigured
-        
-        case 30: return .contextTooSmall
-        
-        case 31: return .apiKeyMissing
-        
-        case 32: return .apiKeyInvalid
-        
-        case 33: return .rateLimited
-        
-        case 34: return .providerModelNotFound
-        
-        case 35: return .contentRejected
-        
-        case 36: return .providerUnavailable
-        
-        case 37: return .providerError
-        
-        case 38: return .networkUnavailable
-        
-        case 39: return .networkTimeout
-        
-        case 40: return .networkInterrupted
-        
-        case 41: return .tlsError
-        
-        default: throw UniffiInternalError.unexpectedEnumCase
-        }
-    }
-
-    public static func write(_ value: ErrorCode, into buf: inout [UInt8]) {
-        switch value {
-        
-        
-        case .`internal`:
-            writeInt(&buf, Int32(1))
-        
-        
-        case .cancelled:
-            writeInt(&buf, Int32(2))
-        
-        
-        case .notFound:
-            writeInt(&buf, Int32(3))
-        
-        
-        case .invalidArgument:
-            writeInt(&buf, Int32(4))
-        
-        
-        case .nameConflict:
-            writeInt(&buf, Int32(5))
-        
-        
-        case .notAllowed:
-            writeInt(&buf, Int32(6))
-        
-        
-        case .storageFull:
-            writeInt(&buf, Int32(7))
-        
-        
-        case .storageLocked:
-            writeInt(&buf, Int32(8))
-        
-        
-        case .storageCorrupted:
-            writeInt(&buf, Int32(9))
-        
-        
-        case .secretUnavailable:
-            writeInt(&buf, Int32(10))
-        
-        
-        case .fileUnreadable:
-            writeInt(&buf, Int32(11))
-        
-        
-        case .filePermissionDenied:
-            writeInt(&buf, Int32(12))
-        
-        
-        case .fileNotDownloaded:
-            writeInt(&buf, Int32(13))
-        
-        
-        case .notPdf:
-            writeInt(&buf, Int32(14))
-        
-        
-        case .pdfEncrypted:
-            writeInt(&buf, Int32(15))
-        
-        
-        case .pdfCorrupted:
-            writeInt(&buf, Int32(16))
-        
-        
-        case .pdfNoText:
-            writeInt(&buf, Int32(17))
-        
-        
-        case .modelNotDownloaded:
-            writeInt(&buf, Int32(18))
-        
-        
-        case .modelDownloadFailed:
-            writeInt(&buf, Int32(19))
-        
-        
-        case .modelChecksumMismatch:
-            writeInt(&buf, Int32(20))
-        
-        
-        case .embeddingFailed:
-            writeInt(&buf, Int32(21))
-        
-        
-        case .outOfMemory:
-            writeInt(&buf, Int32(22))
-        
-        
-        case .jobConflict:
-            writeInt(&buf, Int32(23))
-        
-        
-        case .jobNotFinished:
-            writeInt(&buf, Int32(24))
-        
-        
-        case .libraryEmpty:
-            writeInt(&buf, Int32(25))
-        
-        
-        case .chatReadOnly:
-            writeInt(&buf, Int32(26))
-        
-        
-        case .chatBusy:
-            writeInt(&buf, Int32(27))
-        
-        
-        case .privacyNoticeRequired:
-            writeInt(&buf, Int32(28))
-        
-        
-        case .modelNotConfigured:
-            writeInt(&buf, Int32(29))
-        
-        
-        case .contextTooSmall:
-            writeInt(&buf, Int32(30))
-        
-        
-        case .apiKeyMissing:
-            writeInt(&buf, Int32(31))
-        
-        
-        case .apiKeyInvalid:
-            writeInt(&buf, Int32(32))
-        
-        
-        case .rateLimited:
-            writeInt(&buf, Int32(33))
-        
-        
-        case .providerModelNotFound:
-            writeInt(&buf, Int32(34))
-        
-        
-        case .contentRejected:
-            writeInt(&buf, Int32(35))
-        
-        
-        case .providerUnavailable:
-            writeInt(&buf, Int32(36))
-        
-        
-        case .providerError:
-            writeInt(&buf, Int32(37))
-        
-        
-        case .networkUnavailable:
-            writeInt(&buf, Int32(38))
-        
-        
-        case .networkTimeout:
-            writeInt(&buf, Int32(39))
-        
-        
-        case .networkInterrupted:
-            writeInt(&buf, Int32(40))
-        
-        
-        case .tlsError:
-            writeInt(&buf, Int32(41))
-        
-        }
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeErrorCode_lift(_ buf: RustBuffer) throws -> ErrorCode {
-    return try FfiConverterTypeErrorCode.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-@Sendable public func FfiConverterTypeErrorCode_lower(_ value: ErrorCode) -> RustBuffer {
-    return FfiConverterTypeErrorCode.lower(value)
-}
-
-
-
-
 public enum HistoryItem: Equatable, Hashable {
     
     case chat(chat: ChatSummary
@@ -8784,103 +8626,6 @@ public func FfiConverterTypeHistoryItem_lift(_ buf: RustBuffer) throws -> Histor
 #endif
 @Sendable public func FfiConverterTypeHistoryItem_lower(_ value: HistoryItem) -> RustBuffer {
     return FfiConverterTypeHistoryItem.lower(value)
-}
-
-
-
-
-public enum ImportOutcome: Equatable, Hashable {
-    
-    case imported(docId: String
-    )
-    case skipped(existingDocId: String, existingName: String
-    )
-    case failed(error: ErrorInfo
-    )
-    case interrupted
-    case notProcessed
-
-
-
-
-
-}
-
-#if compiler(>=6)
-extension ImportOutcome: Sendable {}
-#endif
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public struct FfiConverterTypeImportOutcome: FfiConverterRustBuffer {
-    typealias SwiftType = ImportOutcome
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ImportOutcome {
-        let variant: Int32 = try readInt(&buf)
-        switch variant {
-        
-        case 1: return .imported(docId: try FfiConverterString.read(from: &buf)
-        )
-        
-        case 2: return .skipped(existingDocId: try FfiConverterString.read(from: &buf), existingName: try FfiConverterString.read(from: &buf)
-        )
-        
-        case 3: return .failed(error: try FfiConverterTypeErrorInfo.read(from: &buf)
-        )
-        
-        case 4: return .interrupted
-        
-        case 5: return .notProcessed
-        
-        default: throw UniffiInternalError.unexpectedEnumCase
-        }
-    }
-
-    public static func write(_ value: ImportOutcome, into buf: inout [UInt8]) {
-        switch value {
-        
-        
-        case let .imported(docId):
-            writeInt(&buf, Int32(1))
-            FfiConverterString.write(docId, into: &buf)
-            
-        
-        case let .skipped(existingDocId,existingName):
-            writeInt(&buf, Int32(2))
-            FfiConverterString.write(existingDocId, into: &buf)
-            FfiConverterString.write(existingName, into: &buf)
-            
-        
-        case let .failed(error):
-            writeInt(&buf, Int32(3))
-            FfiConverterTypeErrorInfo.write(error, into: &buf)
-            
-        
-        case .interrupted:
-            writeInt(&buf, Int32(4))
-        
-        
-        case .notProcessed:
-            writeInt(&buf, Int32(5))
-        
-        }
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeImportOutcome_lift(_ buf: RustBuffer) throws -> ImportOutcome {
-    return try FfiConverterTypeImportOutcome.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-@Sendable public func FfiConverterTypeImportOutcome_lower(_ value: ImportOutcome) -> RustBuffer {
-    return FfiConverterTypeImportOutcome.lower(value)
 }
 
 
@@ -9143,193 +8888,6 @@ public func FfiConverterTypeJobResult_lift(_ buf: RustBuffer) throws -> JobResul
 
 
 
-public enum JobState: Equatable, Hashable {
-    
-    case queued
-    case running
-    case paused(reason: PauseReason
-    )
-    case completed
-    case failed(error: ErrorInfo
-    )
-    case cancelled
-
-
-
-
-
-}
-
-#if compiler(>=6)
-extension JobState: Sendable {}
-#endif
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public struct FfiConverterTypeJobState: FfiConverterRustBuffer {
-    typealias SwiftType = JobState
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> JobState {
-        let variant: Int32 = try readInt(&buf)
-        switch variant {
-        
-        case 1: return .queued
-        
-        case 2: return .running
-        
-        case 3: return .paused(reason: try FfiConverterTypePauseReason.read(from: &buf)
-        )
-        
-        case 4: return .completed
-        
-        case 5: return .failed(error: try FfiConverterTypeErrorInfo.read(from: &buf)
-        )
-        
-        case 6: return .cancelled
-        
-        default: throw UniffiInternalError.unexpectedEnumCase
-        }
-    }
-
-    public static func write(_ value: JobState, into buf: inout [UInt8]) {
-        switch value {
-        
-        
-        case .queued:
-            writeInt(&buf, Int32(1))
-        
-        
-        case .running:
-            writeInt(&buf, Int32(2))
-        
-        
-        case let .paused(reason):
-            writeInt(&buf, Int32(3))
-            FfiConverterTypePauseReason.write(reason, into: &buf)
-            
-        
-        case .completed:
-            writeInt(&buf, Int32(4))
-        
-        
-        case let .failed(error):
-            writeInt(&buf, Int32(5))
-            FfiConverterTypeErrorInfo.write(error, into: &buf)
-            
-        
-        case .cancelled:
-            writeInt(&buf, Int32(6))
-        
-        }
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeJobState_lift(_ buf: RustBuffer) throws -> JobState {
-    return try FfiConverterTypeJobState.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-@Sendable public func FfiConverterTypeJobState_lower(_ value: JobState) -> RustBuffer {
-    return FfiConverterTypeJobState.lower(value)
-}
-
-
-
-
-public enum LibraryStatus: Equatable, Hashable {
-    
-    case empty
-    case ready
-    case embedding(doneDocs: Int32, totalDocs: Int32
-    )
-    case partiallyFailed(failedDocs: Int32
-    )
-
-
-
-
-
-}
-
-#if compiler(>=6)
-extension LibraryStatus: Sendable {}
-#endif
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public struct FfiConverterTypeLibraryStatus: FfiConverterRustBuffer {
-    typealias SwiftType = LibraryStatus
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LibraryStatus {
-        let variant: Int32 = try readInt(&buf)
-        switch variant {
-        
-        case 1: return .empty
-        
-        case 2: return .ready
-        
-        case 3: return .embedding(doneDocs: try FfiConverterInt32.read(from: &buf), totalDocs: try FfiConverterInt32.read(from: &buf)
-        )
-        
-        case 4: return .partiallyFailed(failedDocs: try FfiConverterInt32.read(from: &buf)
-        )
-        
-        default: throw UniffiInternalError.unexpectedEnumCase
-        }
-    }
-
-    public static func write(_ value: LibraryStatus, into buf: inout [UInt8]) {
-        switch value {
-        
-        
-        case .empty:
-            writeInt(&buf, Int32(1))
-        
-        
-        case .ready:
-            writeInt(&buf, Int32(2))
-        
-        
-        case let .embedding(doneDocs,totalDocs):
-            writeInt(&buf, Int32(3))
-            FfiConverterInt32.write(doneDocs, into: &buf)
-            FfiConverterInt32.write(totalDocs, into: &buf)
-            
-        
-        case let .partiallyFailed(failedDocs):
-            writeInt(&buf, Int32(4))
-            FfiConverterInt32.write(failedDocs, into: &buf)
-            
-        }
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeLibraryStatus_lift(_ buf: RustBuffer) throws -> LibraryStatus {
-    return try FfiConverterTypeLibraryStatus.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-@Sendable public func FfiConverterTypeLibraryStatus_lower(_ value: LibraryStatus) -> RustBuffer {
-    return FfiConverterTypeLibraryStatus.lower(value)
-}
-
-
-
-
 public enum MatchKind: Equatable, Hashable {
     
     case lexical
@@ -9475,72 +9033,6 @@ public func FfiConverterTypeMemberSelection_lift(_ buf: RustBuffer) throws -> Me
 
 
 
-public enum PauseReason: Equatable, Hashable {
-    
-    case background
-    case preempted
-
-
-
-
-
-}
-
-#if compiler(>=6)
-extension PauseReason: Sendable {}
-#endif
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public struct FfiConverterTypePauseReason: FfiConverterRustBuffer {
-    typealias SwiftType = PauseReason
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PauseReason {
-        let variant: Int32 = try readInt(&buf)
-        switch variant {
-        
-        case 1: return .background
-        
-        case 2: return .preempted
-        
-        default: throw UniffiInternalError.unexpectedEnumCase
-        }
-    }
-
-    public static func write(_ value: PauseReason, into buf: inout [UInt8]) {
-        switch value {
-        
-        
-        case .background:
-            writeInt(&buf, Int32(1))
-        
-        
-        case .preempted:
-            writeInt(&buf, Int32(2))
-        
-        }
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypePauseReason_lift(_ buf: RustBuffer) throws -> PauseReason {
-    return try FfiConverterTypePauseReason.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-@Sendable public func FfiConverterTypePauseReason_lower(_ value: PauseReason) -> RustBuffer {
-    return FfiConverterTypePauseReason.lower(value)
-}
-
-
-
-
 public enum ProgressUnit: Equatable, Hashable {
     
     case files
@@ -9681,89 +9173,6 @@ public func FfiConverterTypeProviderKind_lift(_ buf: RustBuffer) throws -> Provi
 }
 
 
-
-
-public enum TurnStatus: Equatable, Hashable {
-    
-    case inProgress
-    case complete
-    case stopped
-    case failed(error: ErrorInfo
-    )
-
-
-
-
-
-}
-
-#if compiler(>=6)
-extension TurnStatus: Sendable {}
-#endif
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public struct FfiConverterTypeTurnStatus: FfiConverterRustBuffer {
-    typealias SwiftType = TurnStatus
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TurnStatus {
-        let variant: Int32 = try readInt(&buf)
-        switch variant {
-        
-        case 1: return .inProgress
-        
-        case 2: return .complete
-        
-        case 3: return .stopped
-        
-        case 4: return .failed(error: try FfiConverterTypeErrorInfo.read(from: &buf)
-        )
-        
-        default: throw UniffiInternalError.unexpectedEnumCase
-        }
-    }
-
-    public static func write(_ value: TurnStatus, into buf: inout [UInt8]) {
-        switch value {
-        
-        
-        case .inProgress:
-            writeInt(&buf, Int32(1))
-        
-        
-        case .complete:
-            writeInt(&buf, Int32(2))
-        
-        
-        case .stopped:
-            writeInt(&buf, Int32(3))
-        
-        
-        case let .failed(error):
-            writeInt(&buf, Int32(4))
-            FfiConverterTypeErrorInfo.write(error, into: &buf)
-            
-        }
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeTurnStatus_lift(_ buf: RustBuffer) throws -> TurnStatus {
-    return try FfiConverterTypeTurnStatus.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-@Sendable public func FfiConverterTypeTurnStatus_lower(_ value: TurnStatus) -> RustBuffer {
-    return FfiConverterTypeTurnStatus.lower(value)
-}
-
-
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
@@ -9855,30 +9264,6 @@ fileprivate struct FfiConverterOptionTypeAnswerStream: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeAnswerStream.read(from: &buf)
-        default: throw UniffiInternalError.unexpectedOptionalTag
-        }
-    }
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-fileprivate struct FfiConverterOptionTypeErrorInfo: FfiConverterRustBuffer {
-    typealias SwiftType = ErrorInfo?
-
-    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
-        guard let value = value else {
-            writeInt(&buf, Int8(0))
-            return
-        }
-        writeInt(&buf, Int8(1))
-        FfiConverterTypeErrorInfo.write(value, into: &buf)
-    }
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
-        switch try readInt(&buf) as Int8 {
-        case 0: return nil
-        case 1: return try FfiConverterTypeErrorInfo.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -10611,8 +9996,8 @@ public func coreVersion() -> String  {
 })
 }
 /**
- * 打开 core。同一个 data_dir 不能被两个 Core 同时打开，第二个返回 StorageLocked。
- * 恢复的任务处于 Paused { Background } 状态，直到 App 调用 jobs().enter_foreground()。
+ * 打开 core。同一个 data_dir 不能被两个 Core 同时打开，第二个返回 42300。
+ * 恢复的任务处于 10300 状态，直到 App 调用 jobs().enter_foreground()。
  */
 public func openCore(config: CoreConfig, secretStore: SecretStore, backgroundScheduler: BackgroundScheduler, sourceResolver: SourceResolver)async throws  -> Core  {
     return
@@ -10647,7 +10032,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_mkcore_checksum_func_core_version() != 51292) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mkcore_checksum_func_open_core() != 63866) {
+    if (uniffi_mkcore_checksum_func_open_core() != 51276) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mkcore_checksum_method_backgroundscheduler_request_run() != 1507) {
@@ -10731,7 +10116,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_mkcore_checksum_method_chatservice_rename_chat() != 62486) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mkcore_checksum_method_chatservice_retry_last() != 13975) {
+    if (uniffi_mkcore_checksum_method_chatservice_retry_last() != 59219) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mkcore_checksum_method_chatservice_stop() != 58117) {
@@ -10860,13 +10245,13 @@ private let initializationResult: InitializationResult = {
     if (uniffi_mkcore_checksum_method_jobservice_list_jobs() != 65260) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mkcore_checksum_method_jobservice_run_in_background() != 39345) {
+    if (uniffi_mkcore_checksum_method_jobservice_run_in_background() != 10305) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mkcore_checksum_method_jobservice_stop_background_run() != 31528) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mkcore_checksum_method_jobservice_suspend_streams() != 52021) {
+    if (uniffi_mkcore_checksum_method_jobservice_suspend_streams() != 14955) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mkcore_checksum_method_jobservice_watch_job() != 57602) {

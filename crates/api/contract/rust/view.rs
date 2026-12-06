@@ -44,7 +44,7 @@ serde_view!(
     JobState,
     JobInfo,
     JobResult,
-    ErrorInfo,
+    Status,
 );
 
 macro_rules! record_view {
@@ -118,23 +118,9 @@ record_view!(
     is_current,
     download,
 );
-record_view!(ConnectionTestResult, ok, error, latency_ms);
-
-impl View for LibraryStatus {
-    fn view(self) -> Value {
-        match self {
-            Self::Empty => json!("Empty"),
-            Self::Ready => json!("Ready"),
-            Self::Embedding {
-                done_docs,
-                total_docs,
-            } => json!({"Embedding": {"done_docs": done_docs, "total_docs": total_docs}}),
-            Self::PartiallyFailed { failed_docs } => {
-                json!({"PartiallyFailed": {"failed_docs": failed_docs}})
-            }
-        }
-    }
-}
+record_view!(ConnectionTestResult, status, latency_ms);
+record_view!(LibraryStatus, status, done_docs, total_docs, failed_docs);
+record_view!(BackgroundRunOutcome, status);
 
 impl View for HistoryItem {
     fn view(self) -> Value {
@@ -195,6 +181,6 @@ impl View for AnswerEvent {
 pub(super) fn result<T: View>(result: CoreResult<T>) -> Value {
     match result {
         Ok(value) => value.view(),
-        Err(CoreError::Failure { info }) => json!({"error": info}),
+        Err(CoreError::Failure { status }) => json!({"error": status}),
     }
 }

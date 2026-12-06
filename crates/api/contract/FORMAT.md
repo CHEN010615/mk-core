@@ -20,8 +20,8 @@
 
 - `id` 在所有文件中唯一。`scenario`、`speed` 和可省略的 `persist` 对应 `FakeOptions`。省略 `persist` 时使用内存状态。每个用例使用独立的临时数据目录。
 - `fake_only: true` 用于依赖 Fake 固定触发词、预置数量或队列脚本的用例。其余用例描述真实 core 也要满足的行为。B3f 需要为联网问答和模型任务配置确定性的测试提供方及模型下载源。
-- `call` 使用形如 `service.method` 的 snake_case 名字。`args` 是按签名顺序传入的 JSON 数组，省略表示无参。每步使用 `expect` 或 `events`。方法失败时比较 `{"error":{"code":"InvalidArgument","retryable":false,"detail":{"$any":true}}}`。成功的无返回值方法使用 `null`。
-- 记录使用 snake_case 字段。枚举用 PascalCase 字符串或带字段的对象，例如 `"Completed"` 或 `{"Paused":{"reason":"Background"}}`。对象匹配期望中列出的字段，数组按长度和顺序比较。用例省略动态时间戳。
+- `call` 使用形如 `service.method` 的 snake_case 名字。`args` 是按签名顺序传入的 JSON 数组，省略表示无参。每步使用 `expect` 或 `events`。方法失败时比较 `{"error":{"code":40000,"retryable":false}}`。成功的无返回值方法使用 `null`。
+- 记录使用 snake_case 字段。枚举用 PascalCase 字符串或带字段的对象，例如 `"Files"` 或 `{"Import":{"items":[]}}`。任务、导入、文档向量化、向量库、下载、对话轮次、连接测试和后台运行都用状态记录，其中 `status` 包含数字 `code` 和布尔值 `retryable`。例如已暂停的任务状态是 `{"state":{"status":{"code":10300,"retryable":false}}}`。对象匹配期望中列出的字段，数组按长度和顺序比较。用例省略动态时间戳。按 [状态码表](https://github.com/CHEN010615/MineKnowledge/blob/aae1aae05bd58d0aef9089ab9c8788c947111bfc/docs/status-codes.md) 在期望中列出该状态的可选字段。无值用 `null` 断言，有值用确定值或 `{"$not":null}` 断言。
 - `save` 把实际结果中的值按 JSON Pointer 存入变量。`""` 表示整个结果。后续步骤在参数和期望中使用 `{"$var":"group"}` 引用。`{"$fixture":"providers.json#/0/id"}` 从 `crates/api/fixtures/` 读取值。变量和夹具引用都可以嵌套。
 - `{"$any":true}` 匹配任何存在的值。`{"$nonempty":true}` 匹配非空字符串或数组。`{"$not":pattern}` 检查值与模式不匹配。`{"$starts_with":"prefix"}` 检查文本前缀。`{"$excludes":["sensitive"]}` 检查字符串中没有指定子串。
 
@@ -49,7 +49,7 @@
     "sequence": [
       {"Started": {}},
       {"$one_or_more": {"Delta": {"text": {"$nonempty": true}}}},
-      {"Finished": {"turn": {"status": "Complete"}}},
+      {"Finished": {"turn": {"status": {"status": {"code": 20000, "retryable": false}}}}},
       null
     ]
   }
@@ -62,9 +62,9 @@ App 的默认分支由 App 侧验证（api-v0 §1.8）。生成的绑定和 core
 
 ## 适配器和扫描
 
-- `adapters.files` 以测试文件键为索引。文件配置包含 `name`，以及 UTF-8 的 `content` 或 `crates/api/fixtures/` 内的 `pdf` 路径。可选 `token` 提供持久令牌。`read_error` 指定回调错误，`fail_after` 指定在故障前可读的字节数。
+- `adapters.files` 以测试文件键为索引。文件配置包含 `name`，以及 UTF-8 的 `content` 或 `crates/api/fixtures/` 内的 `pdf` 路径。可选 `token` 提供持久令牌。适配器使用 `AdapterError::Failure { code }`（Kotlin `AdapterException.Failure(code)`）返回配置的错误码。`read_error` 指定回调错误的数字状态码，`fail_after` 指定在故障前可读的字节数。
 - `adapters.folders` 以测试目录键为索引。`name` 指定目录名，`entries` 把相对路径映射到测试文件键，可用 `token` 配置目录令牌。导入调用的首参是文件键清单或目录键，第二个参数是实际分组 ID。
-- `adapters.secret_error` 在 `SecretStore.list_keys` 中模拟错误。`adapters.data_dir_name` 指定用例临时目录内的数据目录名。
+- `adapters.secret_error` 指定 `SecretStore.list_keys` 返回的数字状态码。`adapters.data_dir_name` 指定用例临时目录内的数据目录名。
 - `block_read: true` 将首次读取停在适配器边界。`file.await_read(file_key)` 等待回调到达，`file.release(file_key)` 放行。用例可在两步之间观察正在进行的任务或取消任务。
 - `documents.scan(query, limit)` 和 `history.scan(limit)` 循环调用公开列表方法，跟随每个游标直到末页，返回 `total`、`unique` 和 `pages`。游标重复时失败。
 

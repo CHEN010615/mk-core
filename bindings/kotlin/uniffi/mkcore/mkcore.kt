@@ -1568,7 +1568,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_mkcore_checksum_func_core_version() and 0xFFFF) != 51292) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_mkcore_checksum_func_open_core() and 0xFFFF) != 63866) {
+    if ((lib.uniffi_mkcore_checksum_func_open_core() and 0xFFFF) != 51276) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_mkcore_checksum_method_backgroundscheduler_request_run() and 0xFFFF) != 1507) {
@@ -1652,7 +1652,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_mkcore_checksum_method_chatservice_rename_chat() and 0xFFFF) != 62486) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_mkcore_checksum_method_chatservice_retry_last() and 0xFFFF) != 13975) {
+    if ((lib.uniffi_mkcore_checksum_method_chatservice_retry_last() and 0xFFFF) != 59219) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_mkcore_checksum_method_chatservice_stop() and 0xFFFF) != 58117) {
@@ -1781,13 +1781,13 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_mkcore_checksum_method_jobservice_list_jobs() and 0xFFFF) != 65260) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_mkcore_checksum_method_jobservice_run_in_background() and 0xFFFF) != 39345) {
+    if ((lib.uniffi_mkcore_checksum_method_jobservice_run_in_background() and 0xFFFF) != 10305) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_mkcore_checksum_method_jobservice_stop_background_run() and 0xFFFF) != 31528) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_mkcore_checksum_method_jobservice_suspend_streams() and 0xFFFF) != 52021) {
+    if ((lib.uniffi_mkcore_checksum_method_jobservice_suspend_streams() and 0xFFFF) != 14955) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_mkcore_checksum_method_jobservice_watch_job() and 0xFFFF) != 57602) {
@@ -2098,6 +2098,29 @@ private class JavaLangRefCleanable(
     val cleanable: java.lang.ref.Cleaner.Cleanable
 ) : UniffiCleaner.Cleanable {
     override fun clean() = cleanable.clean()
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterUInt: FfiConverter<UInt, Int> {
+    override fun lift(value: Int): UInt {
+        return value.toUInt()
+    }
+
+    override fun read(buf: ByteBuffer): UInt {
+        return lift(buf.getInt())
+    }
+
+    override fun lower(value: UInt): Int {
+        return value.toInt()
+    }
+
+    override fun allocationSize(value: UInt) = 4UL
+
+    override fun write(value: UInt, buf: ByteBuffer) {
+        buf.putInt(value.toInt())
+    }
 }
 
 /**
@@ -3305,7 +3328,7 @@ public interface ChatServiceInterface {
     suspend fun `renameChat`(`id`: kotlin.String, `title`: kotlin.String): ChatSummary
     
     /**
-     * 只能用于状态为 Stopped 或 Failed 的最后一轮
+     * 只能用于已停止或失败的最后一轮。
      */
     suspend fun `retryLast`(`id`: kotlin.String): AnswerStream
     
@@ -3520,7 +3543,7 @@ open class ChatService: Disposable, AutoCloseable, ChatServiceInterface
 
     
     /**
-     * 只能用于状态为 Stopped 或 Failed 的最后一轮
+     * 只能用于已停止或失败的最后一轮。
      */
     @Throws(CoreException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
@@ -6641,7 +6664,7 @@ public interface JobServiceInterface {
     fun `stopBackgroundRun`()
     
     /**
-     * 系统给的后台时间即将用完时调用：立即停止所有生成，已生成的部分以 Failed { NetworkInterrupted } 保存
+     * 系统给的后台时间即将用完时调用：立即停止所有生成，已生成的部分以 50401 保存。
      */
     fun `suspendStreams`()
     
@@ -6965,7 +6988,7 @@ open class JobService: Disposable, AutoCloseable, JobServiceInterface
 
     
     /**
-     * 系统给的后台时间即将用完时调用：立即停止所有生成，已生成的部分以 Failed { NetworkInterrupted } 保存
+     * 系统给的后台时间即将用完时调用：立即停止所有生成，已生成的部分以 50401 保存。
      */override fun `suspendStreams`()
         = 
     callWithHandle {
@@ -9474,6 +9497,39 @@ public object FfiConverterTypeVectorLibraryService: FfiConverter<VectorLibrarySe
 
 
 
+data class BackgroundRunOutcome (
+    var `status`: Status
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeBackgroundRunOutcome: FfiConverterRustBuffer<BackgroundRunOutcome> {
+    override fun read(buf: ByteBuffer): BackgroundRunOutcome {
+        return BackgroundRunOutcome(
+            FfiConverterTypeStatus.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: BackgroundRunOutcome) = (
+            FfiConverterTypeStatus.allocationSize(value.`status`)
+    )
+
+    override fun write(value: BackgroundRunOutcome, buf: ByteBuffer) {
+            FfiConverterTypeStatus.write(value.`status`, buf)
+    }
+}
+
+
+
 data class CharRange (
     var `start`: kotlin.Int
     , 
@@ -9854,10 +9910,11 @@ public object FfiConverterTypeConnectionTest: FfiConverterRustBuffer<ConnectionT
 
 
 data class ConnectionTestResult (
-    var `ok`: kotlin.Boolean
+    var `status`: Status
     , 
-    var `error`: ErrorInfo?
-    , 
+    /**
+     * 状态为 20000 时必有。
+     */
     var `latencyMs`: kotlin.Int?
     
 ){
@@ -9875,21 +9932,18 @@ data class ConnectionTestResult (
 public object FfiConverterTypeConnectionTestResult: FfiConverterRustBuffer<ConnectionTestResult> {
     override fun read(buf: ByteBuffer): ConnectionTestResult {
         return ConnectionTestResult(
-            FfiConverterBoolean.read(buf),
-            FfiConverterOptionalTypeErrorInfo.read(buf),
+            FfiConverterTypeStatus.read(buf),
             FfiConverterOptionalInt.read(buf),
         )
     }
 
     override fun allocationSize(value: ConnectionTestResult) = (
-            FfiConverterBoolean.allocationSize(value.`ok`) +
-            FfiConverterOptionalTypeErrorInfo.allocationSize(value.`error`) +
+            FfiConverterTypeStatus.allocationSize(value.`status`) +
             FfiConverterOptionalInt.allocationSize(value.`latencyMs`)
     )
 
     override fun write(value: ConnectionTestResult, buf: ByteBuffer) {
-            FfiConverterBoolean.write(value.`ok`, buf)
-            FfiConverterOptionalTypeErrorInfo.write(value.`error`, buf)
+            FfiConverterTypeStatus.write(value.`status`, buf)
             FfiConverterOptionalInt.write(value.`latencyMs`, buf)
     }
 }
@@ -10227,6 +10281,55 @@ public object FfiConverterTypeDocumentQuery: FfiConverterRustBuffer<DocumentQuer
 
 
 
+data class DownloadState (
+    var `status`: Status
+    , 
+    /**
+     * 状态为 10200 时必有。
+     */
+    var `doneBytes`: kotlin.Long?
+    , 
+    /**
+     * 状态为 10200 时必有。
+     */
+    var `totalBytes`: kotlin.Long?
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeDownloadState: FfiConverterRustBuffer<DownloadState> {
+    override fun read(buf: ByteBuffer): DownloadState {
+        return DownloadState(
+            FfiConverterTypeStatus.read(buf),
+            FfiConverterOptionalLong.read(buf),
+            FfiConverterOptionalLong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: DownloadState) = (
+            FfiConverterTypeStatus.allocationSize(value.`status`) +
+            FfiConverterOptionalLong.allocationSize(value.`doneBytes`) +
+            FfiConverterOptionalLong.allocationSize(value.`totalBytes`)
+    )
+
+    override fun write(value: DownloadState, buf: ByteBuffer) {
+            FfiConverterTypeStatus.write(value.`status`, buf)
+            FfiConverterOptionalLong.write(value.`doneBytes`, buf)
+            FfiConverterOptionalLong.write(value.`totalBytes`, buf)
+    }
+}
+
+
+
 data class EmbeddingModelInfo (
     var `id`: kotlin.String
     , 
@@ -10295,15 +10398,18 @@ public object FfiConverterTypeEmbeddingModelInfo: FfiConverterRustBuffer<Embeddi
 
 
 
-data class ErrorInfo (
-    var `code`: ErrorCode
-    , 
-    var `retryable`: kotlin.Boolean
+data class EmbeddingState (
+    var `status`: Status
     , 
     /**
-     * 只用于日志的脱敏说明，不含 API Key、文档正文、用户问题
+     * 状态为 10200 时必有。
      */
-    var `detail`: kotlin.String
+    var `doneChunks`: kotlin.Int?
+    , 
+    /**
+     * 状态为 10200 时必有。
+     */
+    var `totalChunks`: kotlin.Int?
     
 ){
     
@@ -10317,25 +10423,25 @@ data class ErrorInfo (
 /**
  * @suppress
  */
-public object FfiConverterTypeErrorInfo: FfiConverterRustBuffer<ErrorInfo> {
-    override fun read(buf: ByteBuffer): ErrorInfo {
-        return ErrorInfo(
-            FfiConverterTypeErrorCode.read(buf),
-            FfiConverterBoolean.read(buf),
-            FfiConverterString.read(buf),
+public object FfiConverterTypeEmbeddingState: FfiConverterRustBuffer<EmbeddingState> {
+    override fun read(buf: ByteBuffer): EmbeddingState {
+        return EmbeddingState(
+            FfiConverterTypeStatus.read(buf),
+            FfiConverterOptionalInt.read(buf),
+            FfiConverterOptionalInt.read(buf),
         )
     }
 
-    override fun allocationSize(value: ErrorInfo) = (
-            FfiConverterTypeErrorCode.allocationSize(value.`code`) +
-            FfiConverterBoolean.allocationSize(value.`retryable`) +
-            FfiConverterString.allocationSize(value.`detail`)
+    override fun allocationSize(value: EmbeddingState) = (
+            FfiConverterTypeStatus.allocationSize(value.`status`) +
+            FfiConverterOptionalInt.allocationSize(value.`doneChunks`) +
+            FfiConverterOptionalInt.allocationSize(value.`totalChunks`)
     )
 
-    override fun write(value: ErrorInfo, buf: ByteBuffer) {
-            FfiConverterTypeErrorCode.write(value.`code`, buf)
-            FfiConverterBoolean.write(value.`retryable`, buf)
-            FfiConverterString.write(value.`detail`, buf)
+    override fun write(value: EmbeddingState, buf: ByteBuffer) {
+            FfiConverterTypeStatus.write(value.`status`, buf)
+            FfiConverterOptionalInt.write(value.`doneChunks`, buf)
+            FfiConverterOptionalInt.write(value.`totalChunks`, buf)
     }
 }
 
@@ -10353,7 +10459,7 @@ data class FakeOptions (
     var `speed`: kotlin.Float
     , 
     /**
-     * 状态写入 data_dir（0.1.0 尚未实现，被忽略）
+     * 状态写入 data_dir。
      */
     var `persist`: kotlin.Boolean
     
@@ -10570,6 +10676,63 @@ public object FfiConverterTypeImportItem: FfiConverterRustBuffer<ImportItem> {
 
 
 
+data class ImportOutcome (
+    var `status`: Status
+    , 
+    /**
+     * 状态为 20000 时必有。
+     */
+    var `docId`: kotlin.String?
+    , 
+    /**
+     * 状态为 20800 时必有。
+     */
+    var `existingDocId`: kotlin.String?
+    , 
+    /**
+     * 状态为 20800 时必有。
+     */
+    var `existingName`: kotlin.String?
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeImportOutcome: FfiConverterRustBuffer<ImportOutcome> {
+    override fun read(buf: ByteBuffer): ImportOutcome {
+        return ImportOutcome(
+            FfiConverterTypeStatus.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: ImportOutcome) = (
+            FfiConverterTypeStatus.allocationSize(value.`status`) +
+            FfiConverterOptionalString.allocationSize(value.`docId`) +
+            FfiConverterOptionalString.allocationSize(value.`existingDocId`) +
+            FfiConverterOptionalString.allocationSize(value.`existingName`)
+    )
+
+    override fun write(value: ImportOutcome, buf: ByteBuffer) {
+            FfiConverterTypeStatus.write(value.`status`, buf)
+            FfiConverterOptionalString.write(value.`docId`, buf)
+            FfiConverterOptionalString.write(value.`existingDocId`, buf)
+            FfiConverterOptionalString.write(value.`existingName`, buf)
+    }
+}
+
+
+
 data class JobInfo (
     var `id`: kotlin.String
     , 
@@ -10676,6 +10839,39 @@ public object FfiConverterTypeJobProgress: FfiConverterRustBuffer<JobProgress> {
 
 
 
+data class JobState (
+    var `status`: Status
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeJobState: FfiConverterRustBuffer<JobState> {
+    override fun read(buf: ByteBuffer): JobState {
+        return JobState(
+            FfiConverterTypeStatus.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: JobState) = (
+            FfiConverterTypeStatus.allocationSize(value.`status`)
+    )
+
+    override fun write(value: JobState, buf: ByteBuffer) {
+            FfiConverterTypeStatus.write(value.`status`, buf)
+    }
+}
+
+
+
 data class LibraryDetail (
     var `summary`: LibrarySummary
     , 
@@ -10752,6 +10948,63 @@ public object FfiConverterTypeLibraryMember: FfiConverterRustBuffer<LibraryMembe
             FfiConverterString.write(value.`docId`, buf)
             FfiConverterString.write(value.`name`, buf)
             FfiConverterTypeEmbeddingState.write(value.`embedding`, buf)
+    }
+}
+
+
+
+data class LibraryStatus (
+    var `status`: Status
+    , 
+    /**
+     * 状态为 10200 时必有。
+     */
+    var `doneDocs`: kotlin.Int?
+    , 
+    /**
+     * 状态为 10200 时必有。
+     */
+    var `totalDocs`: kotlin.Int?
+    , 
+    /**
+     * 状态为 20600 时必有。
+     */
+    var `failedDocs`: kotlin.Int?
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeLibraryStatus: FfiConverterRustBuffer<LibraryStatus> {
+    override fun read(buf: ByteBuffer): LibraryStatus {
+        return LibraryStatus(
+            FfiConverterTypeStatus.read(buf),
+            FfiConverterOptionalInt.read(buf),
+            FfiConverterOptionalInt.read(buf),
+            FfiConverterOptionalInt.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: LibraryStatus) = (
+            FfiConverterTypeStatus.allocationSize(value.`status`) +
+            FfiConverterOptionalInt.allocationSize(value.`doneDocs`) +
+            FfiConverterOptionalInt.allocationSize(value.`totalDocs`) +
+            FfiConverterOptionalInt.allocationSize(value.`failedDocs`)
+    )
+
+    override fun write(value: LibraryStatus, buf: ByteBuffer) {
+            FfiConverterTypeStatus.write(value.`status`, buf)
+            FfiConverterOptionalInt.write(value.`doneDocs`, buf)
+            FfiConverterOptionalInt.write(value.`totalDocs`, buf)
+            FfiConverterOptionalInt.write(value.`failedDocs`, buf)
     }
 }
 
@@ -11275,6 +11528,44 @@ public object FfiConverterTypeSearchSummary: FfiConverterRustBuffer<SearchSummar
 
 
 
+data class Status (
+    var `code`: kotlin.UInt
+    , 
+    var `retryable`: kotlin.Boolean
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeStatus: FfiConverterRustBuffer<Status> {
+    override fun read(buf: ByteBuffer): Status {
+        return Status(
+            FfiConverterUInt.read(buf),
+            FfiConverterBoolean.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: Status) = (
+            FfiConverterUInt.allocationSize(value.`code`) +
+            FfiConverterBoolean.allocationSize(value.`retryable`)
+    )
+
+    override fun write(value: Status, buf: ByteBuffer) {
+            FfiConverterUInt.write(value.`code`, buf)
+            FfiConverterBoolean.write(value.`retryable`, buf)
+    }
+}
+
+
+
 data class SwitchEstimate (
     var `downloadBytes`: kotlin.Long
     , 
@@ -11386,54 +11677,49 @@ public object FfiConverterTypeTurn: FfiConverterRustBuffer<Turn> {
 
 
 
+data class TurnStatus (
+    var `status`: Status
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeTurnStatus: FfiConverterRustBuffer<TurnStatus> {
+    override fun read(buf: ByteBuffer): TurnStatus {
+        return TurnStatus(
+            FfiConverterTypeStatus.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: TurnStatus) = (
+            FfiConverterTypeStatus.allocationSize(value.`status`)
+    )
+
+    override fun write(value: TurnStatus, buf: ByteBuffer) {
+            FfiConverterTypeStatus.write(value.`status`, buf)
+    }
+}
+
+
+
 
 
 sealed class AdapterException: kotlin.Exception() {
     
-    class NotFound(
-        ) : AdapterException() {
-        override val message
-            get() = ""
-    }
-    
-    class PermissionDenied(
-        ) : AdapterException() {
-        override val message
-            get() = ""
-    }
-    
-    /**
-     * 云端文件未下载到本机
-     */
-    class NotDownloaded(
-        ) : AdapterException() {
-        override val message
-            get() = ""
-    }
-    
-    /**
-     * 暂时不可用（例如安全存储未解锁）
-     */
-    class Unavailable(
-        ) : AdapterException() {
-        override val message
-            get() = ""
-    }
-    
-    class Io(
+    class Failure(
         
-        val `detail`: kotlin.String
+        val `code`: kotlin.UInt
         ) : AdapterException() {
         override val message
-            get() = "detail=${ `detail` }"
-    }
-    
-    class Unexpected(
-        
-        val `detail`: kotlin.String
-        ) : AdapterException() {
-        override val message
-            get() = "detail=${ `detail` }"
+            get() = "code=${ `code` }"
     }
     
 
@@ -11455,15 +11741,8 @@ public object FfiConverterTypeAdapterError : FfiConverterRustBuffer<AdapterExcep
         
 
         return when(buf.getInt()) {
-            1 -> AdapterException.NotFound()
-            2 -> AdapterException.PermissionDenied()
-            3 -> AdapterException.NotDownloaded()
-            4 -> AdapterException.Unavailable()
-            5 -> AdapterException.Io(
-                FfiConverterString.read(buf),
-                )
-            6 -> AdapterException.Unexpected(
-                FfiConverterString.read(buf),
+            1 -> AdapterException.Failure(
+                FfiConverterUInt.read(buf),
                 )
             else -> throw RuntimeException("invalid error enum value, something is very wrong!!")
         }
@@ -11471,61 +11750,19 @@ public object FfiConverterTypeAdapterError : FfiConverterRustBuffer<AdapterExcep
 
     override fun allocationSize(value: AdapterException): ULong {
         return when(value) {
-            is AdapterException.NotFound -> (
+            is AdapterException.Failure -> (
                 // Add the size for the Int that specifies the variant plus the size needed for all fields
                 4UL
-            )
-            is AdapterException.PermissionDenied -> (
-                // Add the size for the Int that specifies the variant plus the size needed for all fields
-                4UL
-            )
-            is AdapterException.NotDownloaded -> (
-                // Add the size for the Int that specifies the variant plus the size needed for all fields
-                4UL
-            )
-            is AdapterException.Unavailable -> (
-                // Add the size for the Int that specifies the variant plus the size needed for all fields
-                4UL
-            )
-            is AdapterException.Io -> (
-                // Add the size for the Int that specifies the variant plus the size needed for all fields
-                4UL
-                + FfiConverterString.allocationSize(value.`detail`)
-            )
-            is AdapterException.Unexpected -> (
-                // Add the size for the Int that specifies the variant plus the size needed for all fields
-                4UL
-                + FfiConverterString.allocationSize(value.`detail`)
+                + FfiConverterUInt.allocationSize(value.`code`)
             )
         }
     }
 
     override fun write(value: AdapterException, buf: ByteBuffer) {
         when(value) {
-            is AdapterException.NotFound -> {
+            is AdapterException.Failure -> {
                 buf.putInt(1)
-                Unit
-            }
-            is AdapterException.PermissionDenied -> {
-                buf.putInt(2)
-                Unit
-            }
-            is AdapterException.NotDownloaded -> {
-                buf.putInt(3)
-                Unit
-            }
-            is AdapterException.Unavailable -> {
-                buf.putInt(4)
-                Unit
-            }
-            is AdapterException.Io -> {
-                buf.putInt(5)
-                FfiConverterString.write(value.`detail`, buf)
-                Unit
-            }
-            is AdapterException.Unexpected -> {
-                buf.putInt(6)
-                FfiConverterString.write(value.`detail`, buf)
+                FfiConverterUInt.write(value.`code`, buf)
                 Unit
             }
         }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
@@ -11757,40 +11994,6 @@ public object FfiConverterTypeApiFormat: FfiConverterRustBuffer<ApiFormat> {
 
 
 
-enum class BackgroundRunOutcome {
-    
-    FINISHED,
-    STOPPED;
-
-    
-
-
-    companion object
-}
-
-
-/**
- * @suppress
- */
-public object FfiConverterTypeBackgroundRunOutcome: FfiConverterRustBuffer<BackgroundRunOutcome> {
-    override fun read(buf: ByteBuffer) = try {
-        BackgroundRunOutcome.values()[buf.getInt() - 1]
-    } catch (e: IndexOutOfBoundsException) {
-        throw RuntimeException("invalid enum value, something is very wrong!!", e)
-    }
-
-    override fun allocationSize(value: BackgroundRunOutcome) = 4UL
-
-    override fun write(value: BackgroundRunOutcome, buf: ByteBuffer) {
-        buf.putInt(value.ordinal + 1)
-    }
-}
-
-
-
-
-
-
 enum class BackgroundWork {
     
     IMPORT,
@@ -11827,16 +12030,16 @@ public object FfiConverterTypeBackgroundWork: FfiConverterRustBuffer<BackgroundW
 
 
 /**
- * 所有方法抛出的错误；只有一个变体是有意的（§1.6）
+ * 所有方法抛出的错误；只有一个变体是有意的（§1.6）。
  */
 sealed class CoreException: kotlin.Exception() {
     
     class Failure(
         
-        val `info`: ErrorInfo
+        val `status`: Status
         ) : CoreException() {
         override val message
-            get() = "info=${ `info` }"
+            get() = "status=${ `status` }"
     }
     
 
@@ -11859,7 +12062,7 @@ public object FfiConverterTypeCoreError : FfiConverterRustBuffer<CoreException> 
 
         return when(buf.getInt()) {
             1 -> CoreException.Failure(
-                FfiConverterTypeErrorInfo.read(buf),
+                FfiConverterTypeStatus.read(buf),
                 )
             else -> throw RuntimeException("invalid error enum value, something is very wrong!!")
         }
@@ -11870,7 +12073,7 @@ public object FfiConverterTypeCoreError : FfiConverterRustBuffer<CoreException> 
             is CoreException.Failure -> (
                 // Add the size for the Int that specifies the variant plus the size needed for all fields
                 4UL
-                + FfiConverterTypeErrorInfo.allocationSize(value.`info`)
+                + FfiConverterTypeStatus.allocationSize(value.`status`)
             )
         }
     }
@@ -11879,7 +12082,7 @@ public object FfiConverterTypeCoreError : FfiConverterRustBuffer<CoreException> 
         when(value) {
             is CoreException.Failure -> {
                 buf.putInt(1)
-                FfiConverterTypeErrorInfo.write(value.`info`, buf)
+                FfiConverterTypeStatus.write(value.`status`, buf)
                 Unit
             }
         }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
@@ -11964,299 +12167,6 @@ public object FfiConverterTypeDocumentSort: FfiConverterRustBuffer<DocumentSort>
 
 
 
-sealed class DownloadState {
-    
-    object NotDownloaded : DownloadState()
-    
-    
-    data class Downloading(
-        val `doneBytes`: kotlin.Long, 
-        val `totalBytes`: kotlin.Long) : DownloadState()
-        
-    {
-        
-
-        companion object
-    }
-    
-    object Downloaded : DownloadState()
-    
-    
-
-    
-
-    
-    
-
-
-    companion object
-}
-
-/**
- * @suppress
- */
-public object FfiConverterTypeDownloadState : FfiConverterRustBuffer<DownloadState>{
-    override fun read(buf: ByteBuffer): DownloadState {
-        return when(buf.getInt()) {
-            1 -> DownloadState.NotDownloaded
-            2 -> DownloadState.Downloading(
-                FfiConverterLong.read(buf),
-                FfiConverterLong.read(buf),
-                )
-            3 -> DownloadState.Downloaded
-            else -> throw RuntimeException("invalid enum value, something is very wrong!!")
-        }
-    }
-
-    override fun allocationSize(value: DownloadState): ULong = when(value) {
-        is DownloadState.NotDownloaded -> {
-            // Add the size for the Int that specifies the variant plus the size needed for all fields
-            (
-                4UL
-            )
-        }
-        is DownloadState.Downloading -> {
-            // Add the size for the Int that specifies the variant plus the size needed for all fields
-            (
-                4UL
-                + FfiConverterLong.allocationSize(value.`doneBytes`)
-                + FfiConverterLong.allocationSize(value.`totalBytes`)
-            )
-        }
-        is DownloadState.Downloaded -> {
-            // Add the size for the Int that specifies the variant plus the size needed for all fields
-            (
-                4UL
-            )
-        }
-    }
-
-    override fun write(value: DownloadState, buf: ByteBuffer) {
-        when(value) {
-            is DownloadState.NotDownloaded -> {
-                buf.putInt(1)
-                Unit
-            }
-            is DownloadState.Downloading -> {
-                buf.putInt(2)
-                FfiConverterLong.write(value.`doneBytes`, buf)
-                FfiConverterLong.write(value.`totalBytes`, buf)
-                Unit
-            }
-            is DownloadState.Downloaded -> {
-                buf.putInt(3)
-                Unit
-            }
-        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
-    }
-}
-
-
-
-
-
-sealed class EmbeddingState {
-    
-    object NotEmbedded : EmbeddingState()
-    
-    
-    object Queued : EmbeddingState()
-    
-    
-    data class Embedding(
-        val `doneChunks`: kotlin.Int, 
-        val `totalChunks`: kotlin.Int) : EmbeddingState()
-        
-    {
-        
-
-        companion object
-    }
-    
-    object Embedded : EmbeddingState()
-    
-    
-    data class Failed(
-        val `error`: uniffi.mkcore.ErrorInfo) : EmbeddingState()
-        
-    {
-        
-
-        companion object
-    }
-    
-
-    
-
-    
-    
-
-
-    companion object
-}
-
-/**
- * @suppress
- */
-public object FfiConverterTypeEmbeddingState : FfiConverterRustBuffer<EmbeddingState>{
-    override fun read(buf: ByteBuffer): EmbeddingState {
-        return when(buf.getInt()) {
-            1 -> EmbeddingState.NotEmbedded
-            2 -> EmbeddingState.Queued
-            3 -> EmbeddingState.Embedding(
-                FfiConverterInt.read(buf),
-                FfiConverterInt.read(buf),
-                )
-            4 -> EmbeddingState.Embedded
-            5 -> EmbeddingState.Failed(
-                FfiConverterTypeErrorInfo.read(buf),
-                )
-            else -> throw RuntimeException("invalid enum value, something is very wrong!!")
-        }
-    }
-
-    override fun allocationSize(value: EmbeddingState): ULong = when(value) {
-        is EmbeddingState.NotEmbedded -> {
-            // Add the size for the Int that specifies the variant plus the size needed for all fields
-            (
-                4UL
-            )
-        }
-        is EmbeddingState.Queued -> {
-            // Add the size for the Int that specifies the variant plus the size needed for all fields
-            (
-                4UL
-            )
-        }
-        is EmbeddingState.Embedding -> {
-            // Add the size for the Int that specifies the variant plus the size needed for all fields
-            (
-                4UL
-                + FfiConverterInt.allocationSize(value.`doneChunks`)
-                + FfiConverterInt.allocationSize(value.`totalChunks`)
-            )
-        }
-        is EmbeddingState.Embedded -> {
-            // Add the size for the Int that specifies the variant plus the size needed for all fields
-            (
-                4UL
-            )
-        }
-        is EmbeddingState.Failed -> {
-            // Add the size for the Int that specifies the variant plus the size needed for all fields
-            (
-                4UL
-                + FfiConverterTypeErrorInfo.allocationSize(value.`error`)
-            )
-        }
-    }
-
-    override fun write(value: EmbeddingState, buf: ByteBuffer) {
-        when(value) {
-            is EmbeddingState.NotEmbedded -> {
-                buf.putInt(1)
-                Unit
-            }
-            is EmbeddingState.Queued -> {
-                buf.putInt(2)
-                Unit
-            }
-            is EmbeddingState.Embedding -> {
-                buf.putInt(3)
-                FfiConverterInt.write(value.`doneChunks`, buf)
-                FfiConverterInt.write(value.`totalChunks`, buf)
-                Unit
-            }
-            is EmbeddingState.Embedded -> {
-                buf.putInt(4)
-                Unit
-            }
-            is EmbeddingState.Failed -> {
-                buf.putInt(5)
-                FfiConverterTypeErrorInfo.write(value.`error`, buf)
-                Unit
-            }
-        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
-    }
-}
-
-
-
-
-
-
-enum class ErrorCode {
-    
-    INTERNAL,
-    CANCELLED,
-    NOT_FOUND,
-    INVALID_ARGUMENT,
-    NAME_CONFLICT,
-    NOT_ALLOWED,
-    STORAGE_FULL,
-    STORAGE_LOCKED,
-    STORAGE_CORRUPTED,
-    SECRET_UNAVAILABLE,
-    FILE_UNREADABLE,
-    FILE_PERMISSION_DENIED,
-    FILE_NOT_DOWNLOADED,
-    NOT_PDF,
-    PDF_ENCRYPTED,
-    PDF_CORRUPTED,
-    PDF_NO_TEXT,
-    MODEL_NOT_DOWNLOADED,
-    MODEL_DOWNLOAD_FAILED,
-    MODEL_CHECKSUM_MISMATCH,
-    EMBEDDING_FAILED,
-    OUT_OF_MEMORY,
-    JOB_CONFLICT,
-    JOB_NOT_FINISHED,
-    LIBRARY_EMPTY,
-    CHAT_READ_ONLY,
-    CHAT_BUSY,
-    PRIVACY_NOTICE_REQUIRED,
-    MODEL_NOT_CONFIGURED,
-    CONTEXT_TOO_SMALL,
-    API_KEY_MISSING,
-    API_KEY_INVALID,
-    RATE_LIMITED,
-    PROVIDER_MODEL_NOT_FOUND,
-    CONTENT_REJECTED,
-    PROVIDER_UNAVAILABLE,
-    PROVIDER_ERROR,
-    NETWORK_UNAVAILABLE,
-    NETWORK_TIMEOUT,
-    NETWORK_INTERRUPTED,
-    TLS_ERROR;
-
-    
-
-
-    companion object
-}
-
-
-/**
- * @suppress
- */
-public object FfiConverterTypeErrorCode: FfiConverterRustBuffer<ErrorCode> {
-    override fun read(buf: ByteBuffer) = try {
-        ErrorCode.values()[buf.getInt() - 1]
-    } catch (e: IndexOutOfBoundsException) {
-        throw RuntimeException("invalid enum value, something is very wrong!!", e)
-    }
-
-    override fun allocationSize(value: ErrorCode) = 4UL
-
-    override fun write(value: ErrorCode, buf: ByteBuffer) {
-        buf.putInt(value.ordinal + 1)
-    }
-}
-
-
-
-
-
 sealed class HistoryItem {
     
     data class Chat(
@@ -12330,145 +12240,6 @@ public object FfiConverterTypeHistoryItem : FfiConverterRustBuffer<HistoryItem>{
             is HistoryItem.Search -> {
                 buf.putInt(2)
                 FfiConverterTypeSearchSummary.write(value.`search`, buf)
-                Unit
-            }
-        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
-    }
-}
-
-
-
-
-
-sealed class ImportOutcome {
-    
-    data class Imported(
-        val `docId`: kotlin.String) : ImportOutcome()
-        
-    {
-        
-
-        companion object
-    }
-    
-    data class Skipped(
-        val `existingDocId`: kotlin.String, 
-        val `existingName`: kotlin.String) : ImportOutcome()
-        
-    {
-        
-
-        companion object
-    }
-    
-    data class Failed(
-        val `error`: uniffi.mkcore.ErrorInfo) : ImportOutcome()
-        
-    {
-        
-
-        companion object
-    }
-    
-    object Interrupted : ImportOutcome()
-    
-    
-    object NotProcessed : ImportOutcome()
-    
-    
-
-    
-
-    
-    
-
-
-    companion object
-}
-
-/**
- * @suppress
- */
-public object FfiConverterTypeImportOutcome : FfiConverterRustBuffer<ImportOutcome>{
-    override fun read(buf: ByteBuffer): ImportOutcome {
-        return when(buf.getInt()) {
-            1 -> ImportOutcome.Imported(
-                FfiConverterString.read(buf),
-                )
-            2 -> ImportOutcome.Skipped(
-                FfiConverterString.read(buf),
-                FfiConverterString.read(buf),
-                )
-            3 -> ImportOutcome.Failed(
-                FfiConverterTypeErrorInfo.read(buf),
-                )
-            4 -> ImportOutcome.Interrupted
-            5 -> ImportOutcome.NotProcessed
-            else -> throw RuntimeException("invalid enum value, something is very wrong!!")
-        }
-    }
-
-    override fun allocationSize(value: ImportOutcome): ULong = when(value) {
-        is ImportOutcome.Imported -> {
-            // Add the size for the Int that specifies the variant plus the size needed for all fields
-            (
-                4UL
-                + FfiConverterString.allocationSize(value.`docId`)
-            )
-        }
-        is ImportOutcome.Skipped -> {
-            // Add the size for the Int that specifies the variant plus the size needed for all fields
-            (
-                4UL
-                + FfiConverterString.allocationSize(value.`existingDocId`)
-                + FfiConverterString.allocationSize(value.`existingName`)
-            )
-        }
-        is ImportOutcome.Failed -> {
-            // Add the size for the Int that specifies the variant plus the size needed for all fields
-            (
-                4UL
-                + FfiConverterTypeErrorInfo.allocationSize(value.`error`)
-            )
-        }
-        is ImportOutcome.Interrupted -> {
-            // Add the size for the Int that specifies the variant plus the size needed for all fields
-            (
-                4UL
-            )
-        }
-        is ImportOutcome.NotProcessed -> {
-            // Add the size for the Int that specifies the variant plus the size needed for all fields
-            (
-                4UL
-            )
-        }
-    }
-
-    override fun write(value: ImportOutcome, buf: ByteBuffer) {
-        when(value) {
-            is ImportOutcome.Imported -> {
-                buf.putInt(1)
-                FfiConverterString.write(value.`docId`, buf)
-                Unit
-            }
-            is ImportOutcome.Skipped -> {
-                buf.putInt(2)
-                FfiConverterString.write(value.`existingDocId`, buf)
-                FfiConverterString.write(value.`existingName`, buf)
-                Unit
-            }
-            is ImportOutcome.Failed -> {
-                buf.putInt(3)
-                FfiConverterTypeErrorInfo.write(value.`error`, buf)
-                Unit
-            }
-            is ImportOutcome.Interrupted -> {
-                buf.putInt(4)
-                Unit
-            }
-            is ImportOutcome.NotProcessed -> {
-                buf.putInt(5)
                 Unit
             }
         }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
@@ -12818,260 +12589,6 @@ public object FfiConverterTypeJobResult : FfiConverterRustBuffer<JobResult>{
 
 
 
-sealed class JobState {
-    
-    object Queued : JobState()
-    
-    
-    object Running : JobState()
-    
-    
-    data class Paused(
-        val `reason`: uniffi.mkcore.PauseReason) : JobState()
-        
-    {
-        
-
-        companion object
-    }
-    
-    object Completed : JobState()
-    
-    
-    data class Failed(
-        val `error`: uniffi.mkcore.ErrorInfo) : JobState()
-        
-    {
-        
-
-        companion object
-    }
-    
-    object Cancelled : JobState()
-    
-    
-
-    
-
-    
-    
-
-
-    companion object
-}
-
-/**
- * @suppress
- */
-public object FfiConverterTypeJobState : FfiConverterRustBuffer<JobState>{
-    override fun read(buf: ByteBuffer): JobState {
-        return when(buf.getInt()) {
-            1 -> JobState.Queued
-            2 -> JobState.Running
-            3 -> JobState.Paused(
-                FfiConverterTypePauseReason.read(buf),
-                )
-            4 -> JobState.Completed
-            5 -> JobState.Failed(
-                FfiConverterTypeErrorInfo.read(buf),
-                )
-            6 -> JobState.Cancelled
-            else -> throw RuntimeException("invalid enum value, something is very wrong!!")
-        }
-    }
-
-    override fun allocationSize(value: JobState): ULong = when(value) {
-        is JobState.Queued -> {
-            // Add the size for the Int that specifies the variant plus the size needed for all fields
-            (
-                4UL
-            )
-        }
-        is JobState.Running -> {
-            // Add the size for the Int that specifies the variant plus the size needed for all fields
-            (
-                4UL
-            )
-        }
-        is JobState.Paused -> {
-            // Add the size for the Int that specifies the variant plus the size needed for all fields
-            (
-                4UL
-                + FfiConverterTypePauseReason.allocationSize(value.`reason`)
-            )
-        }
-        is JobState.Completed -> {
-            // Add the size for the Int that specifies the variant plus the size needed for all fields
-            (
-                4UL
-            )
-        }
-        is JobState.Failed -> {
-            // Add the size for the Int that specifies the variant plus the size needed for all fields
-            (
-                4UL
-                + FfiConverterTypeErrorInfo.allocationSize(value.`error`)
-            )
-        }
-        is JobState.Cancelled -> {
-            // Add the size for the Int that specifies the variant plus the size needed for all fields
-            (
-                4UL
-            )
-        }
-    }
-
-    override fun write(value: JobState, buf: ByteBuffer) {
-        when(value) {
-            is JobState.Queued -> {
-                buf.putInt(1)
-                Unit
-            }
-            is JobState.Running -> {
-                buf.putInt(2)
-                Unit
-            }
-            is JobState.Paused -> {
-                buf.putInt(3)
-                FfiConverterTypePauseReason.write(value.`reason`, buf)
-                Unit
-            }
-            is JobState.Completed -> {
-                buf.putInt(4)
-                Unit
-            }
-            is JobState.Failed -> {
-                buf.putInt(5)
-                FfiConverterTypeErrorInfo.write(value.`error`, buf)
-                Unit
-            }
-            is JobState.Cancelled -> {
-                buf.putInt(6)
-                Unit
-            }
-        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
-    }
-}
-
-
-
-
-
-sealed class LibraryStatus {
-    
-    object Empty : LibraryStatus()
-    
-    
-    object Ready : LibraryStatus()
-    
-    
-    data class Embedding(
-        val `doneDocs`: kotlin.Int, 
-        val `totalDocs`: kotlin.Int) : LibraryStatus()
-        
-    {
-        
-
-        companion object
-    }
-    
-    data class PartiallyFailed(
-        val `failedDocs`: kotlin.Int) : LibraryStatus()
-        
-    {
-        
-
-        companion object
-    }
-    
-
-    
-
-    
-    
-
-
-    companion object
-}
-
-/**
- * @suppress
- */
-public object FfiConverterTypeLibraryStatus : FfiConverterRustBuffer<LibraryStatus>{
-    override fun read(buf: ByteBuffer): LibraryStatus {
-        return when(buf.getInt()) {
-            1 -> LibraryStatus.Empty
-            2 -> LibraryStatus.Ready
-            3 -> LibraryStatus.Embedding(
-                FfiConverterInt.read(buf),
-                FfiConverterInt.read(buf),
-                )
-            4 -> LibraryStatus.PartiallyFailed(
-                FfiConverterInt.read(buf),
-                )
-            else -> throw RuntimeException("invalid enum value, something is very wrong!!")
-        }
-    }
-
-    override fun allocationSize(value: LibraryStatus): ULong = when(value) {
-        is LibraryStatus.Empty -> {
-            // Add the size for the Int that specifies the variant plus the size needed for all fields
-            (
-                4UL
-            )
-        }
-        is LibraryStatus.Ready -> {
-            // Add the size for the Int that specifies the variant plus the size needed for all fields
-            (
-                4UL
-            )
-        }
-        is LibraryStatus.Embedding -> {
-            // Add the size for the Int that specifies the variant plus the size needed for all fields
-            (
-                4UL
-                + FfiConverterInt.allocationSize(value.`doneDocs`)
-                + FfiConverterInt.allocationSize(value.`totalDocs`)
-            )
-        }
-        is LibraryStatus.PartiallyFailed -> {
-            // Add the size for the Int that specifies the variant plus the size needed for all fields
-            (
-                4UL
-                + FfiConverterInt.allocationSize(value.`failedDocs`)
-            )
-        }
-    }
-
-    override fun write(value: LibraryStatus, buf: ByteBuffer) {
-        when(value) {
-            is LibraryStatus.Empty -> {
-                buf.putInt(1)
-                Unit
-            }
-            is LibraryStatus.Ready -> {
-                buf.putInt(2)
-                Unit
-            }
-            is LibraryStatus.Embedding -> {
-                buf.putInt(3)
-                FfiConverterInt.write(value.`doneDocs`, buf)
-                FfiConverterInt.write(value.`totalDocs`, buf)
-                Unit
-            }
-            is LibraryStatus.PartiallyFailed -> {
-                buf.putInt(4)
-                FfiConverterInt.write(value.`failedDocs`, buf)
-                Unit
-            }
-        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
-    }
-}
-
-
-
-
-
 
 enum class MatchKind {
     
@@ -13191,40 +12708,6 @@ public object FfiConverterTypeMemberSelection : FfiConverterRustBuffer<MemberSel
 
 
 
-enum class PauseReason {
-    
-    BACKGROUND,
-    PREEMPTED;
-
-    
-
-
-    companion object
-}
-
-
-/**
- * @suppress
- */
-public object FfiConverterTypePauseReason: FfiConverterRustBuffer<PauseReason> {
-    override fun read(buf: ByteBuffer) = try {
-        PauseReason.values()[buf.getInt() - 1]
-    } catch (e: IndexOutOfBoundsException) {
-        throw RuntimeException("invalid enum value, something is very wrong!!", e)
-    }
-
-    override fun allocationSize(value: PauseReason) = 4UL
-
-    override fun write(value: PauseReason, buf: ByteBuffer) {
-        buf.putInt(value.ordinal + 1)
-    }
-}
-
-
-
-
-
-
 enum class ProgressUnit {
     
     FILES,
@@ -13322,107 +12805,6 @@ public object FfiConverterTypeProviderKind : FfiConverterRustBuffer<ProviderKind
             }
             is ProviderKind.Custom -> {
                 buf.putInt(2)
-                Unit
-            }
-        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
-    }
-}
-
-
-
-
-
-sealed class TurnStatus {
-    
-    object InProgress : TurnStatus()
-    
-    
-    object Complete : TurnStatus()
-    
-    
-    object Stopped : TurnStatus()
-    
-    
-    data class Failed(
-        val `error`: uniffi.mkcore.ErrorInfo) : TurnStatus()
-        
-    {
-        
-
-        companion object
-    }
-    
-
-    
-
-    
-    
-
-
-    companion object
-}
-
-/**
- * @suppress
- */
-public object FfiConverterTypeTurnStatus : FfiConverterRustBuffer<TurnStatus>{
-    override fun read(buf: ByteBuffer): TurnStatus {
-        return when(buf.getInt()) {
-            1 -> TurnStatus.InProgress
-            2 -> TurnStatus.Complete
-            3 -> TurnStatus.Stopped
-            4 -> TurnStatus.Failed(
-                FfiConverterTypeErrorInfo.read(buf),
-                )
-            else -> throw RuntimeException("invalid enum value, something is very wrong!!")
-        }
-    }
-
-    override fun allocationSize(value: TurnStatus): ULong = when(value) {
-        is TurnStatus.InProgress -> {
-            // Add the size for the Int that specifies the variant plus the size needed for all fields
-            (
-                4UL
-            )
-        }
-        is TurnStatus.Complete -> {
-            // Add the size for the Int that specifies the variant plus the size needed for all fields
-            (
-                4UL
-            )
-        }
-        is TurnStatus.Stopped -> {
-            // Add the size for the Int that specifies the variant plus the size needed for all fields
-            (
-                4UL
-            )
-        }
-        is TurnStatus.Failed -> {
-            // Add the size for the Int that specifies the variant plus the size needed for all fields
-            (
-                4UL
-                + FfiConverterTypeErrorInfo.allocationSize(value.`error`)
-            )
-        }
-    }
-
-    override fun write(value: TurnStatus, buf: ByteBuffer) {
-        when(value) {
-            is TurnStatus.InProgress -> {
-                buf.putInt(1)
-                Unit
-            }
-            is TurnStatus.Complete -> {
-                buf.putInt(2)
-                Unit
-            }
-            is TurnStatus.Stopped -> {
-                buf.putInt(3)
-                Unit
-            }
-            is TurnStatus.Failed -> {
-                buf.putInt(4)
-                FfiConverterTypeErrorInfo.write(value.`error`, buf)
                 Unit
             }
         }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
@@ -13555,38 +12937,6 @@ public object FfiConverterOptionalTypeAnswerStream: FfiConverterRustBuffer<Answe
         } else {
             buf.put(1)
             FfiConverterTypeAnswerStream.write(value, buf)
-        }
-    }
-}
-
-
-
-
-/**
- * @suppress
- */
-public object FfiConverterOptionalTypeErrorInfo: FfiConverterRustBuffer<ErrorInfo?> {
-    override fun read(buf: ByteBuffer): ErrorInfo? {
-        if (buf.get().toInt() == 0) {
-            return null
-        }
-        return FfiConverterTypeErrorInfo.read(buf)
-    }
-
-    override fun allocationSize(value: ErrorInfo?): ULong {
-        if (value == null) {
-            return 1UL
-        } else {
-            return 1UL + FfiConverterTypeErrorInfo.allocationSize(value)
-        }
-    }
-
-    override fun write(value: ErrorInfo?, buf: ByteBuffer) {
-        if (value == null) {
-            buf.put(0)
-        } else {
-            buf.put(1)
-            FfiConverterTypeErrorInfo.write(value, buf)
         }
     }
 }
@@ -14392,8 +13742,8 @@ public object FfiConverterSequenceOptionalTypeHit: FfiConverterRustBuffer<List<H
     
 
         /**
-         * 打开 core。同一个 data_dir 不能被两个 Core 同时打开，第二个返回 StorageLocked。
-         * 恢复的任务处于 Paused { Background } 状态，直到 App 调用 jobs().enter_foreground()。
+         * 打开 core。同一个 data_dir 不能被两个 Core 同时打开，第二个返回 42300。
+         * 恢复的任务处于 10300 状态，直到 App 调用 jobs().enter_foreground()。
          */
     @Throws(CoreException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")

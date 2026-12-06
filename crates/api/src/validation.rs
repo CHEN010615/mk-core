@@ -1,8 +1,10 @@
 //! 外部参数只在 API 入口转换一次；内部使用校验后的值。
 
+use mk_ports::status;
+
 use std::net::{IpAddr, Ipv4Addr};
 
-use crate::{fail, ChatModelInput, CoreError, CoreResult, ErrorCode, PageRequest};
+use crate::{fail, ChatModelInput, CoreError, CoreResult, PageRequest};
 
 pub(super) struct Name(pub String);
 
@@ -11,7 +13,7 @@ impl TryFrom<String> for Name {
     fn try_from(value: String) -> CoreResult<Self> {
         let value = value.trim();
         if value.is_empty() {
-            return Err(fail(ErrorCode::InvalidArgument, "名称为空"));
+            return Err(fail(status::INVALID_ARGUMENT));
         }
         Ok(Self(value.to_string()))
     }
@@ -21,7 +23,7 @@ impl Name {
     pub fn document(value: String) -> CoreResult<Self> {
         let name = Self::try_from(value)?;
         if name.0.chars().count() > 200 {
-            return Err(fail(ErrorCode::InvalidArgument, "名称超过 200 个字符"));
+            return Err(fail(status::INVALID_ARGUMENT));
         }
         Ok(name)
     }
@@ -33,10 +35,7 @@ impl<const MAX: usize> TryFrom<i32> for Limit<MAX> {
     type Error = CoreError;
     fn try_from(value: i32) -> CoreResult<Self> {
         if value < 1 || value as usize > MAX {
-            return Err(fail(
-                ErrorCode::InvalidArgument,
-                format!("limit 取 1～{MAX}"),
-            ));
+            return Err(fail(status::INVALID_ARGUMENT));
         }
         Ok(Self(value as usize))
     }
@@ -50,7 +49,7 @@ impl TryFrom<String> for Cursor {
         value
             .parse()
             .map(Self)
-            .map_err(|_| fail(ErrorCode::InvalidArgument, "cursor"))
+            .map_err(|_| fail(status::INVALID_ARGUMENT))
     }
 }
 
@@ -77,12 +76,7 @@ pub(super) struct BaseUrl(pub String);
 impl TryFrom<String> for BaseUrl {
     type Error = CoreError;
     fn try_from(value: String) -> CoreResult<Self> {
-        let invalid = || {
-            fail(
-                ErrorCode::InvalidArgument,
-                "请求地址必须是有效 HTTPS URL（本机和私网允许 HTTP）",
-            )
-        };
+        let invalid = || fail(status::INVALID_ARGUMENT);
         if value
             .chars()
             .any(|c| c.is_whitespace() || c.is_control() || c == '\\')
@@ -161,10 +155,7 @@ impl TryFrom<ChatModelInput> for ModelInput {
             .chain(input.max_output)
             .any(|count| count <= 0)
         {
-            return Err(fail(
-                ErrorCode::InvalidArgument,
-                "模型上下文和输出长度必须是正数",
-            ));
+            return Err(fail(status::INVALID_ARGUMENT));
         }
         Ok(Self {
             name,
@@ -179,12 +170,7 @@ pub(super) struct Speed(pub f32);
 impl TryFrom<f32> for Speed {
     type Error = CoreError;
     fn try_from(value: f32) -> CoreResult<Self> {
-        let invalid = || {
-            fail(
-                ErrorCode::InvalidArgument,
-                "speed 必须是可用于定时器的有限正数",
-            )
-        };
+        let invalid = || fail(status::INVALID_ARGUMENT);
         if !value.is_finite() || value <= 0.0 {
             return Err(invalid());
         }

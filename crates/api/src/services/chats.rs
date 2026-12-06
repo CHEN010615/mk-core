@@ -68,10 +68,28 @@ fn save_turn(st: &mut State, chat_id: &str, turn: &Turn) {
             .find(|saved| saved.id == turn.id)
             .expect("正在生成的轮次在对话存在时不会删除");
         *saved = turn.clone();
-        if !matches!(turn.status, TurnStatus::InProgress) {
+        if turn.status.status.code != status::RUNNING {
             chat.updated_at = now_ms();
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn saving_a_turn_only_updates_chat_recency_when_it_finishes() {
+    let mut state = State::new("default", 1.0);
+    let chat = &mut state.chats[0];
+    let chat_id = chat.id.clone();
+    chat.updated_at = 0;
+    let mut turn = chat.turns[0].clone();
+    turn.status.status = Status::new(status::RUNNING);
+
+    save_turn(&mut state, &chat_id, &turn);
+    assert_eq!(state.chats[0].updated_at, 0);
+
+    turn.status.status = Status::new(status::OK);
+    save_turn(&mut state, &chat_id, &turn);
+    assert!(state.chats[0].updated_at > 0);
 }
 
 fn finish_turn(st: &mut State, chat_id: &str, turn: &Turn) -> ActiveTurn {
@@ -129,7 +147,9 @@ async fn run_turn(
     };
     let tick = sh.tick();
     drop(sh);
-    let mut status = TurnStatus::Complete;
+    let mut status = TurnStatus {
+        status: Status::new(status::OK),
+    };
     'outer: for seg in compose_answer(&question, &hits) {
         let pieces: Vec<String> = if seg.cite.is_some() {
             vec![seg.text]
@@ -144,24 +164,24 @@ async fn run_turn(
         for piece in pieces {
             tokio::time::sleep(tick).await;
             if ctl.interrupt.load(Ordering::SeqCst) {
-                status = TurnStatus::Failed {
-                    error: ErrorInfo::new(ErrorCode::NetworkInterrupted, "后台时间用完"),
+                status = TurnStatus {
+                    status: Status::new(status::NETWORK_INTERRUPTED),
                 };
                 break 'outer;
             }
             if ctl.stop.load(Ordering::SeqCst) {
-                status = TurnStatus::Stopped;
+                status = TurnStatus {
+                    status: Status::new(status::CANCELLED),
+                };
                 break 'outer;
             }
-            if let Some(error) = &failure {
+            if let Some(error) = failure {
                 let retain_partial = matches!(
                     error.code,
-                    ErrorCode::RateLimited | ErrorCode::NetworkInterrupted
+                    status::RATE_LIMITED | status::NETWORK_INTERRUPTED
                 );
                 if !retain_partial || !turn.answer.is_empty() {
-                    status = TurnStatus::Failed {
-                        error: error.clone(),
-                    };
+                    status = TurnStatus { status: error };
                     break 'outer;
                 }
             }
@@ -178,7 +198,7 @@ async fn run_turn(
                 turn.citations.push(citation.clone());
             }
             // The checkpoint must contain each delta before it reaches observers (§7.2).
-            if let Err(CoreError::Failure { info }) = sh.with(|st| {
+            if let Err(CoreError::Failure { status: error }) = sh.with(|st| {
                 save_turn(st, &chat_id, &turn);
                 Ok(())
             }) {
@@ -186,7 +206,7 @@ async fn run_turn(
                 if citation.is_some() {
                     turn.citations.pop();
                 }
-                status = TurnStatus::Failed { error: info };
+                status = TurnStatus { status: error };
                 break 'outer;
             }
             emit(
@@ -213,9 +233,9 @@ async fn run_turn(
     });
     let active = match published {
         Ok(active) => active,
-        Err(CoreError::Failure { info }) => {
+        Err(CoreError::Failure { status: error }) => {
             // A failed write still ends the live stream and exposes the error to the caller.
-            turn.status = TurnStatus::Failed { error: info };
+            turn.status = TurnStatus { status: error };
             let active = finish_turn(&mut sh.lock(), &chat_id, &turn);
             sh.notify(DataChange::History);
             active
@@ -241,26 +261,24 @@ impl ChatService {
                 .chats
                 .iter()
                 .position(|c| c.id == chat_id)
-                .ok_or_else(|| fail(ErrorCode::NotFound, "chat"))?;
+                .ok_or_else(|| fail(status::NOT_FOUND))?;
             let Some(lib_id) = st.chats[ci].library_id.clone() else {
-                return Err(fail(ErrorCode::ChatReadOnly, "向量库已删除"));
+                return Err(fail(status::CHAT_READ_ONLY));
             };
             if st.active.contains_key(chat_id) {
-                return Err(fail(ErrorCode::ChatBusy, "上一轮还在生成"));
+                return Err(fail(status::CHAT_BUSY));
             }
-            if is_retry {
-                match st.chats[ci].turns.last().map(|t| t.status.clone()) {
-                    Some(TurnStatus::Stopped) | Some(TurnStatus::Failed { .. }) => {}
-                    _ => {
-                        return Err(fail(
-                            ErrorCode::NotAllowed,
-                            "只能重新生成 Stopped 或 Failed 的最后一轮",
-                        ))
-                    }
-                }
+            // 停止和失败都使用 4xxxx/5xxxx，只有终态失败的轮次可以重试。
+            if is_retry
+                && !st.chats[ci]
+                    .turns
+                    .last()
+                    .is_some_and(|t| t.status.status.is_failure())
+            {
+                return Err(fail(status::NOT_ALLOWED));
             }
             if !st.privacy_ack {
-                return Err(fail(ErrorCode::PrivacyNoticeRequired, "需要先确认联网提示"));
+                return Err(fail(status::PRIVACY_NOTICE_REQUIRED));
             }
             let model = st.chats[ci].model.clone();
             let p = st
@@ -269,13 +287,13 @@ impl ChatService {
                 .find(|p| {
                     p.id == model.provider_id && p.models.iter().any(|m| m.id == model.model_id)
                 })
-                .ok_or_else(|| fail(ErrorCode::ModelNotConfigured, "模型不存在"))?;
+                .ok_or_else(|| fail(status::MODEL_NOT_CONFIGURED))?;
             if !p.has_key {
-                return Err(fail(ErrorCode::ApiKeyMissing, "没有设置 API Key"));
+                return Err(fail(status::API_KEY_MISSING));
             }
             let li = st
                 .lib_idx(&lib_id)
-                .ok_or_else(|| fail(ErrorCode::ChatReadOnly, "向量库已删除"))?;
+                .ok_or_else(|| fail(status::CHAT_READ_ONLY))?;
             let (hits, coverage) = st.search_hits(&st.libs[li], &question, 5);
             let turn_id = st.new_id("turn");
             if st.chats[ci].title.is_empty() {
@@ -292,7 +310,9 @@ impl ChatService {
                 citations: vec![],
                 citation_spans: vec![],
                 model: model.clone(),
-                status: TurnStatus::InProgress,
+                status: TurnStatus {
+                    status: Status::new(status::RUNNING),
+                },
                 created_at: now_ms(),
             };
             st.chats[ci].turns.push(turn.clone());
@@ -336,14 +356,14 @@ impl ChatService {
         self.sh.with(|st| {
             let li = st
                 .lib_idx(&library_id)
-                .ok_or_else(|| fail(ErrorCode::NotFound, "library"))?;
+                .ok_or_else(|| fail(status::NOT_FOUND))?;
             let model = model
                 .or_else(|| st.default_model.clone())
-                .ok_or_else(|| fail(ErrorCode::ModelNotConfigured, "没有默认模型"))?;
+                .ok_or_else(|| fail(status::MODEL_NOT_CONFIGURED))?;
             if !st.providers.iter().any(|p| {
                 p.id == model.provider_id && p.models.iter().any(|m| m.id == model.model_id)
             }) {
-                return Err(fail(ErrorCode::ModelNotConfigured, "模型不存在"));
+                return Err(fail(status::MODEL_NOT_CONFIGURED));
             }
             let id = st.new_id("chat");
             let now = now_ms();
@@ -370,7 +390,7 @@ impl ChatService {
             .chats
             .iter()
             .find(|c| c.id == id)
-            .ok_or_else(|| fail(ErrorCode::NotFound, "chat"))?;
+            .ok_or_else(|| fail(status::NOT_FOUND))?;
         Ok(ChatDetail {
             summary: st.chat_summary(c),
             turns: c.turns.clone(),
@@ -379,12 +399,12 @@ impl ChatService {
 
     pub async fn ask(&self, id: String, question: String) -> CoreResult<Arc<AnswerStream>> {
         if question.trim().is_empty() {
-            return Err(fail(ErrorCode::InvalidArgument, "问题为空"));
+            return Err(fail(status::INVALID_ARGUMENT));
         }
         self.begin_turn(&id, question, false)
     }
 
-    /// 只能用于状态为 Stopped 或 Failed 的最后一轮
+    /// 只能用于已停止或失败的最后一轮。
     pub async fn retry_last(&self, id: String) -> CoreResult<Arc<AnswerStream>> {
         let question = {
             let st = self.sh.lock();
@@ -392,11 +412,11 @@ impl ChatService {
                 .chats
                 .iter()
                 .find(|c| c.id == id)
-                .ok_or_else(|| fail(ErrorCode::NotFound, "chat"))?;
+                .ok_or_else(|| fail(status::NOT_FOUND))?;
             c.turns
                 .last()
                 .map(|t| t.question.clone())
-                .ok_or_else(|| fail(ErrorCode::NotAllowed, "没有可重新生成的轮次"))?
+                .ok_or_else(|| fail(status::NOT_ALLOWED))?
         };
         self.begin_turn(&id, question, true)
     }
@@ -438,14 +458,14 @@ impl ChatService {
                 .chats
                 .iter()
                 .position(|c| c.id == id)
-                .ok_or_else(|| fail(ErrorCode::NotFound, "chat"))?;
+                .ok_or_else(|| fail(status::NOT_FOUND))?;
             if st.chats[ci].library_id.is_none() {
-                return Err(fail(ErrorCode::ChatReadOnly, "向量库已删除"));
+                return Err(fail(status::CHAT_READ_ONLY));
             }
             if !st.providers.iter().any(|p| {
                 p.id == model.provider_id && p.models.iter().any(|m| m.id == model.model_id)
             }) {
-                return Err(fail(ErrorCode::ModelNotConfigured, "模型不存在"));
+                return Err(fail(status::MODEL_NOT_CONFIGURED));
             }
             st.chats[ci].model = model;
             st.dirty.insert(DataChange::History);
@@ -459,7 +479,7 @@ impl ChatService {
                 .chats
                 .iter()
                 .position(|c| c.id == id)
-                .ok_or_else(|| fail(ErrorCode::NotFound, "chat"))?;
+                .ok_or_else(|| fail(status::NOT_FOUND))?;
             st.chats[ci].title = title.trim().to_string();
             st.dirty.insert(DataChange::History);
             Ok(st.chat_summary(&st.chats[ci]))

@@ -1,44 +1,51 @@
 //! 平台适配器（api-v0.md §13），由 App 实现
 
-use std::sync::Arc;
+use std::{fmt, sync::Arc};
 
-use crate::error::{fail, CoreError, ErrorCode};
+use crate::error::{CoreError, Status};
+use mk_ports::status;
 
-#[derive(Debug, thiserror::Error, uniffi::Error)]
+#[derive(Debug, uniffi::Error)]
 pub enum AdapterError {
-    #[error("not found")]
-    NotFound,
-    #[error("permission denied")]
-    PermissionDenied,
-    /// 云端文件未下载到本机
-    #[error("not downloaded")]
-    NotDownloaded,
-    /// 暂时不可用（例如安全存储未解锁）
-    #[error("unavailable")]
-    Unavailable,
-    #[error("io: {detail}")]
-    Io { detail: String },
-    #[error("unexpected: {detail}")]
-    Unexpected { detail: String },
+    Failure { code: u32 },
 }
 
-// App 抛出未声明的错误时转成 Unexpected，不会导致崩溃
+impl fmt::Display for AdapterError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self::Failure { code } = self;
+        write!(f, "E{code}")
+    }
+}
+
+impl std::error::Error for AdapterError {}
+
+// 未声明的外语回调错误仅保留稳定状态码。
 impl From<uniffi::UnexpectedUniFFICallbackError> for AdapterError {
-    fn from(e: uniffi::UnexpectedUniFFICallbackError) -> Self {
-        AdapterError::Unexpected { detail: e.reason }
+    fn from(_: uniffi::UnexpectedUniFFICallbackError) -> Self {
+        Self::Failure {
+            code: status::INTERNAL,
+        }
+    }
+}
+
+impl From<AdapterError> for Status {
+    fn from(AdapterError::Failure { code }: AdapterError) -> Self {
+        Self::new(match code {
+            status::NOT_FOUND => status::FILE_UNREADABLE,
+            status::FILE_PERMISSION_DENIED
+            | status::FILE_NOT_DOWNLOADED
+            | status::SECRET_UNAVAILABLE
+            | status::FILE_UNREADABLE => code,
+            _ => status::INTERNAL,
+        })
     }
 }
 
 impl From<AdapterError> for CoreError {
-    fn from(e: AdapterError) -> Self {
-        let code = match &e {
-            AdapterError::NotFound | AdapterError::Io { .. } => ErrorCode::FileUnreadable,
-            AdapterError::PermissionDenied => ErrorCode::FilePermissionDenied,
-            AdapterError::NotDownloaded => ErrorCode::FileNotDownloaded,
-            AdapterError::Unavailable => ErrorCode::SecretUnavailable,
-            AdapterError::Unexpected { .. } => ErrorCode::Internal,
-        };
-        fail(code, "平台适配器调用失败")
+    fn from(error: AdapterError) -> Self {
+        Self::Failure {
+            status: error.into(),
+        }
     }
 }
 
@@ -104,17 +111,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn adapter_error_detail_does_not_expose_external_details() {
-        for error in [
-            AdapterError::Io {
-                detail: "sensitive-api-key".into(),
-            },
-            AdapterError::Unexpected {
-                detail: "sensitive-api-key".into(),
-            },
-        ] {
-            let CoreError::Failure { info } = CoreError::from(error);
-            assert!(!info.detail.contains("sensitive-api-key"));
+    fn callback_failure_exposes_only_the_internal_status_code() {
+        let unexpected = uniffi::UnexpectedUniFFICallbackError::new("external error text");
+        let adapter = AdapterError::from(unexpected);
+        assert_eq!(adapter.to_string(), "E50000");
+        let error = CoreError::from(adapter);
+        assert_eq!(error.to_string(), "E50000");
+        let CoreError::Failure { status } = error;
+        assert_eq!(
+            status,
+            Status {
+                code: 50000,
+                retryable: false
+            }
+        );
+        for code in [status::OK, status::RATE_LIMITED] {
+            assert_eq!(Status::from(AdapterError::Failure { code }), status);
         }
     }
 }

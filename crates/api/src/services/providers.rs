@@ -57,9 +57,9 @@ impl ProviderService {
                 .providers
                 .iter()
                 .position(|p| p.id == id)
-                .ok_or_else(|| fail(ErrorCode::NotFound, "provider"))?;
+                .ok_or_else(|| fail(status::NOT_FOUND))?;
             if !matches!(st.providers[i].kind, ProviderKind::Custom) {
-                return Err(fail(ErrorCode::NotAllowed, "内置厂商不能修改"));
+                return Err(fail(status::NOT_ALLOWED));
             }
             let p = &mut st.providers[i];
             p.name = name;
@@ -77,9 +77,9 @@ impl ProviderService {
                 .providers
                 .iter()
                 .find(|p| p.id == id)
-                .ok_or_else(|| fail(ErrorCode::NotFound, "provider"))?;
+                .ok_or_else(|| fail(status::NOT_FOUND))?;
             if !matches!(provider.kind, ProviderKind::Custom) {
-                return Err(fail(ErrorCode::NotAllowed, "内置厂商不能删除"));
+                return Err(fail(status::NOT_ALLOWED));
             }
         }
         let secrets = self.sh.secrets.clone();
@@ -94,7 +94,7 @@ impl ProviderService {
                 .providers
                 .iter()
                 .position(|p| p.id == id)
-                .ok_or_else(|| fail(ErrorCode::NotFound, "provider"))?;
+                .ok_or_else(|| fail(status::NOT_FOUND))?;
             st.providers.remove(i);
             if st
                 .default_model
@@ -111,10 +111,10 @@ impl ProviderService {
     pub async fn set_api_key(&self, id: String, key: String) -> CoreResult<()> {
         let key = key.trim().to_string();
         if key.is_empty() {
-            return Err(fail(ErrorCode::InvalidArgument, "Key 为空"));
+            return Err(fail(status::INVALID_ARGUMENT));
         }
         if !self.sh.lock().providers.iter().any(|p| p.id == id) {
-            return Err(fail(ErrorCode::NotFound, "provider"));
+            return Err(fail(status::NOT_FOUND));
         }
         let secrets = self.sh.secrets.clone();
         let pid = id.clone();
@@ -127,7 +127,7 @@ impl ProviderService {
 
     pub async fn clear_api_key(&self, id: String) -> CoreResult<()> {
         if !self.sh.lock().providers.iter().any(|p| p.id == id) {
-            return Err(fail(ErrorCode::NotFound, "provider"));
+            return Err(fail(status::NOT_FOUND));
         }
         let secrets = self.sh.secrets.clone();
         let pid = id.clone();
@@ -146,7 +146,7 @@ impl ProviderService {
                 .providers
                 .iter_mut()
                 .find(|p| p.id == id)
-                .ok_or_else(|| fail(ErrorCode::NotFound, "provider"))?;
+                .ok_or_else(|| fail(status::NOT_FOUND))?;
             // §11.1 明确规定：新增模型未填写预算时用 8192 / 2048。
             let (ctx, out) = (
                 input.context_window.unwrap_or(8192),
@@ -178,12 +178,12 @@ impl ProviderService {
                 .providers
                 .iter_mut()
                 .find(|p| p.id == id)
-                .ok_or_else(|| fail(ErrorCode::NotFound, "provider"))?;
+                .ok_or_else(|| fail(status::NOT_FOUND))?;
             let m = p
                 .models
                 .iter_mut()
                 .find(|m| m.id == model_id)
-                .ok_or_else(|| fail(ErrorCode::NotFound, "model"))?;
+                .ok_or_else(|| fail(status::NOT_FOUND))?;
             if !m.is_builtin {
                 m.name = input.name.0;
             }
@@ -206,14 +206,14 @@ impl ProviderService {
                 .providers
                 .iter_mut()
                 .find(|p| p.id == id)
-                .ok_or_else(|| fail(ErrorCode::NotFound, "provider"))?;
+                .ok_or_else(|| fail(status::NOT_FOUND))?;
             let i = p
                 .models
                 .iter()
                 .position(|m| m.id == model_id)
-                .ok_or_else(|| fail(ErrorCode::NotFound, "model"))?;
+                .ok_or_else(|| fail(status::NOT_FOUND))?;
             if p.models[i].is_builtin {
-                return Err(fail(ErrorCode::NotAllowed, "内置厂商预置的模型不能删除"));
+                return Err(fail(status::NOT_ALLOWED));
             }
             p.models.remove(i);
             if st
@@ -242,7 +242,7 @@ impl ProviderService {
             });
         tokio::time::sleep(Duration::from_millis(300).div_f32(self.sh.speed)).await;
         let error = if !has_key {
-            Some(ErrorInfo::new(ErrorCode::ApiKeyMissing, "没有 API Key"))
+            Some(Status::new(status::API_KEY_MISSING))
         } else if self.sh.errors_scenario {
             crate::fake_errors::connection(&model_name)
         } else {
@@ -250,14 +250,12 @@ impl ProviderService {
         };
         if let Some(error) = error {
             return Ok(ConnectionTestResult {
-                ok: false,
-                error: Some(error),
+                status: error,
                 latency_ms: None,
             });
         }
         Ok(ConnectionTestResult {
-            ok: true,
-            error: None,
+            status: Status::new(status::OK),
             latency_ms: Some(120),
         })
     }
@@ -271,7 +269,7 @@ impl ProviderService {
             if !st.providers.iter().any(|p| {
                 p.id == model.provider_id && p.models.iter().any(|m| m.id == model.model_id)
             }) {
-                return Err(fail(ErrorCode::ModelNotConfigured, "模型不存在"));
+                return Err(fail(status::MODEL_NOT_CONFIGURED));
             }
             st.default_model = Some(model);
             st.dirty.insert(DataChange::Providers);

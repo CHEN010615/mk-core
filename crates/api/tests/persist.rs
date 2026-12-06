@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use adapters::{Sched, Secrets};
+use mk_ports::status;
 use mkcore::*;
 use resolver::Resolver;
 
@@ -181,12 +182,7 @@ async fn embedding_resumes_at_saved_chunk_after_reopen() {
     let reopened = open(&dir.0, "default", true, secrets).await.unwrap();
     let jobs = reopened.jobs();
     let restored = jobs.get_job(job.id.clone()).await.unwrap();
-    assert_eq!(
-        restored.state,
-        JobState::Paused {
-            reason: PauseReason::Background,
-        }
-    );
+    assert_eq!(restored.state.status.code, status::PAUSED_BACKGROUND);
     assert_eq!(restored.progress.done, saved.done);
     assert_eq!(restored.progress.total, saved.total);
     let stream = jobs.watch_job(job.id.clone());
@@ -196,9 +192,7 @@ async fn embedding_resumes_at_saved_chunk_after_reopen() {
         while let Some(event) = stream.next().await {
             if matches!(
                 event,
-                JobEvent::StateChanged {
-                    state: JobState::Completed
-                }
+                JobEvent::StateChanged { state } if state.status.code == status::OK
             ) {
                 return;
             }
@@ -223,7 +217,7 @@ async fn opening_rejects_corrupted_and_unknown_snapshot_versions() {
     std::fs::write(&snapshot, "{").unwrap();
     assert!(matches!(
         open(&dir.0, "empty", true, secrets.clone()).await,
-        Err(CoreError::Failure { info }) if info.code == ErrorCode::StorageCorrupted
+        Err(CoreError::Failure { status: info }) if info.code == status::STORAGE_CORRUPTED
     ));
     assert_eq!(std::fs::read_to_string(&snapshot).unwrap(), "{");
     std::fs::remove_file(&snapshot).unwrap();
@@ -231,12 +225,186 @@ async fn opening_rejects_corrupted_and_unknown_snapshot_versions() {
 
     let mut contents: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&snapshot).unwrap()).unwrap();
-    contents["version"] = serde_json::json!(2);
+    contents["version"] = serde_json::json!(999);
     std::fs::write(&snapshot, serde_json::to_vec(&contents).unwrap()).unwrap();
     assert!(matches!(
         open(&dir.0, "empty", true, secrets).await,
-        Err(CoreError::Failure { info }) if info.code == ErrorCode::StorageCorrupted
+        Err(CoreError::Failure { status: info }) if info.code == status::STORAGE_CORRUPTED
     ));
+}
+
+#[tokio::test]
+async fn opening_rejects_a_version_one_snapshot_and_preserves_its_data() {
+    let dir = TestDir::new("old-format");
+    let secrets = Arc::new(Secrets(Mutex::new(vec![])));
+    drop(
+        open(&dir.0, "default", true, secrets.clone())
+            .await
+            .unwrap(),
+    );
+    let snapshot = dir.snapshot();
+    let mut contents: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&snapshot).unwrap()).unwrap();
+    assert_eq!(contents["version"], 2);
+    contents["version"] = serde_json::json!(1);
+    for entry in contents["state"]["models"].as_array_mut().unwrap() {
+        let download = &mut entry[1];
+        *download = match download["status"]["code"].as_u64().unwrap() {
+            code if code == u64::from(status::NOT_STARTED) => serde_json::json!("NotDownloaded"),
+            code if code == u64::from(status::OK) => serde_json::json!("Downloaded"),
+            code => panic!("unexpected seeded download status {code}"),
+        };
+    }
+    let state = &mut contents["state"];
+    for doc in state["docs"].as_array_mut().unwrap() {
+        doc["emb"] = match doc["emb"]["status"]["code"].as_u64().unwrap() as u32 {
+            status::NOT_STARTED => serde_json::json!("NotEmbedded"),
+            status::QUEUED => serde_json::json!("Queued"),
+            status::OK => serde_json::json!("Embedded"),
+            code => panic!("unexpected seeded embedding status {code}"),
+        };
+    }
+    for job in state["jobs"].as_array_mut().unwrap() {
+        job["info"]["state"] = serde_json::json!({"Paused": {"reason": "Background"}});
+    }
+    for chat in state["chats"].as_array_mut().unwrap() {
+        for turn in chat["turns"].as_array_mut().unwrap() {
+            turn["status"] = serde_json::json!("Complete");
+        }
+    }
+    state["docs"][0]["path"] = serde_json::json!("files/doc-0.pdf");
+    let old_pdf = dir.0.join("data/files/doc-0.pdf");
+    let old_sample = dir.0.join("data/samples/sample.pdf");
+    let pdf_bytes = b"%PDF-1.4 preserved copy";
+    std::fs::write(&old_pdf, pdf_bytes).unwrap();
+    std::fs::write(&old_sample, pdf_bytes).unwrap();
+    let old_bytes = serde_json::to_vec(&contents).unwrap();
+    std::fs::write(&snapshot, &old_bytes).unwrap();
+
+    assert!(matches!(
+        open(&dir.0, "default", true, secrets).await,
+        Err(CoreError::Failure {
+            status: Status {
+                code: 50003,
+                retryable: false
+            }
+        })
+    ));
+    assert_eq!(std::fs::read(&snapshot).unwrap(), old_bytes);
+    assert_eq!(std::fs::read(old_pdf).unwrap(), pdf_bytes);
+    assert_eq!(std::fs::read(old_sample).unwrap(), pdf_bytes);
+}
+
+#[tokio::test]
+async fn opening_rejects_invalid_status_records_in_current_snapshots() {
+    let dir = TestDir::new("status-records");
+    let secrets = Arc::new(Secrets(Mutex::new(vec![])));
+    drop(
+        open(&dir.0, "default", true, secrets.clone())
+            .await
+            .unwrap(),
+    );
+    let snapshot = dir.snapshot();
+    let pristine: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&snapshot).unwrap()).unwrap();
+    for (pointer, invalid) in [
+        (
+            "/state/models/0/1",
+            serde_json::json!({"status": {"code": 10200, "retryable": false}}),
+        ),
+        (
+            "/state/docs/0/emb",
+            serde_json::json!({"status": {"code": 20000, "retryable": false}, "done_chunks": 1}),
+        ),
+        (
+            "/state/chats/0/turns/0/status/status",
+            serde_json::json!({"code": 49999, "retryable": false}),
+        ),
+        (
+            "/state/jobs/0/info/state/status/retryable",
+            serde_json::json!(true),
+        ),
+    ] {
+        let mut contents = pristine.clone();
+        *contents.pointer_mut(pointer).unwrap() = invalid;
+        let bytes = serde_json::to_vec(&contents).unwrap();
+        std::fs::write(&snapshot, &bytes).unwrap();
+        assert!(
+            matches!(
+                open(&dir.0, "default", true, secrets.clone()).await,
+                Err(CoreError::Failure {
+                    status: Status {
+                        code: 50003,
+                        retryable: false
+                    }
+                })
+            ),
+            "accepted invalid snapshot field {pointer}"
+        );
+        assert_eq!(std::fs::read(&snapshot).unwrap(), bytes);
+    }
+}
+
+#[tokio::test]
+async fn opening_validates_import_outcomes_in_checkpoints_and_results() {
+    let dir = TestDir::new("import-outcomes");
+    let secrets = Arc::new(Secrets(Mutex::new(vec![])));
+    drop(
+        open(&dir.0, "default", true, secrets.clone())
+            .await
+            .unwrap(),
+    );
+    let snapshot = dir.snapshot();
+    let seed: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&snapshot).unwrap()).unwrap();
+
+    for finished in [false, true] {
+        let mut contents = seed.clone();
+        let job = &mut contents["state"]["jobs"][0];
+        job["info"]["kind"] = serde_json::json!({"Import": {"group_id": "group-default"}});
+        job["info"]["progress"] = serde_json::json!({"unit": "Files", "done": 1, "total": 1});
+        job["embed_queue"] = serde_json::json!([]);
+        // An earlier import can refer to a document that has since been deleted.
+        let items = serde_json::json!([{"relative_path": "deleted.pdf", "outcome": {
+            "status": {"code": 20000, "retryable": false}, "doc_id": "doc-9999"
+        }}]);
+        let path = if finished {
+            job["info"]["state"]["status"]["code"] = serde_json::json!(20000);
+            job["info"]["finished_at"] = job["info"]["created_at"].clone();
+            job["result"] = serde_json::json!({"Import": {"items": items}});
+            "/state/jobs/0/result/Import/items/0/outcome"
+        } else {
+            job["import"] = serde_json::json!({
+                "source": {"Files": [{"name": "deleted.pdf", "token": null}]},
+                "items": items,
+                "cancel_requested": false
+            });
+            "/state/jobs/0/import/items/0/outcome"
+        };
+        std::fs::write(&snapshot, serde_json::to_vec(&contents).unwrap()).unwrap();
+        drop(
+            open(&dir.0, "default", true, secrets.clone())
+                .await
+                .unwrap(),
+        );
+
+        contents.pointer_mut(path).unwrap()["doc_id"] = serde_json::Value::Null;
+        let invalid = serde_json::to_vec(&contents).unwrap();
+        std::fs::write(&snapshot, &invalid).unwrap();
+        assert!(
+            matches!(
+                open(&dir.0, "default", true, secrets.clone()).await,
+                Err(CoreError::Failure {
+                    status: Status {
+                        code: 50003,
+                        retryable: false
+                    }
+                })
+            ),
+            "accepted an imported outcome without a document ID in {path}"
+        );
+        assert_eq!(std::fs::read(&snapshot).unwrap(), invalid);
+    }
 }
 
 #[tokio::test]
@@ -268,7 +436,7 @@ async fn failed_checkpoint_keeps_the_last_saved_state() {
     std::fs::create_dir(&temporary).unwrap();
     assert!(matches!(
         core.groups().create_group("写入失败".into()).await,
-        Err(CoreError::Failure { info }) if info.code == ErrorCode::StorageFull
+        Err(CoreError::Failure { status: info }) if info.code == status::STORAGE_FULL
     ));
     assert_eq!(core.groups().list_groups().await.unwrap().len(), 2);
     assert_eq!(std::fs::read(dir.snapshot()).unwrap(), saved);
@@ -310,7 +478,7 @@ async fn reopening_marks_an_active_answer_interrupted_and_keeps_its_text() {
     let partial = "📚 参考[1]，未完成";
     turn["answer"] = serde_json::json!(partial);
     turn["citation_spans"] = serde_json::json!([]);
-    turn["status"] = serde_json::json!("InProgress");
+    turn["status"] = serde_json::json!({"status": {"code": 10200, "retryable": false}});
     std::fs::write(snapshot, serde_json::to_vec(&contents).unwrap()).unwrap();
 
     let reopened = open(&dir.0, "default", true, secrets).await.unwrap();
@@ -324,11 +492,13 @@ async fn reopening_marks_an_active_answer_interrupted_and_keeps_its_text() {
         serde_json::json!([{"index": 1, "range": {"start": 5, "end": 8}}])
     );
 
-    assert!(matches!(
-        &turn.status,
-        TurnStatus::Failed { error }
-            if error.code == ErrorCode::NetworkInterrupted && error.retryable
-    ));
+    assert_eq!(
+        turn.status.status,
+        Status {
+            code: 50401,
+            retryable: true
+        }
+    );
     assert!(reopened
         .chats()
         .watch_active_turn(chat_id.into())
@@ -357,7 +527,7 @@ async fn opening_rejects_snapshot_paths_outside_the_data_directory() {
         std::fs::write(&snapshot, serde_json::to_vec(&contents).unwrap()).unwrap();
         assert!(matches!(
             open(&dir.0, "default", true, secrets.clone()).await,
-            Err(CoreError::Failure { info }) if info.code == ErrorCode::StorageCorrupted
+            Err(CoreError::Failure { status: info }) if info.code == status::STORAGE_CORRUPTED
         ));
     }
 }
@@ -417,13 +587,13 @@ async fn opening_rejects_an_import_progress_checkpoint_with_missing_sources() {
     job["embed_queue"] = serde_json::json!([]);
     job["import"] = serde_json::json!({
         "source": {"Files": []},
-        "items": [{"relative_path": "missing.pdf", "outcome": "Interrupted"}],
+        "items": [{"relative_path": "missing.pdf", "outcome": {"status": {"code": 41000, "retryable": false}}}],
         "cancel_requested": true
     });
     std::fs::write(&snapshot, serde_json::to_vec(&contents).unwrap()).unwrap();
 
     assert!(matches!(
         open(&dir.0, "default", true, secrets).await,
-        Err(CoreError::Failure { info }) if info.code == ErrorCode::StorageCorrupted
+        Err(CoreError::Failure { status: info }) if info.code == status::STORAGE_CORRUPTED
     ));
 }

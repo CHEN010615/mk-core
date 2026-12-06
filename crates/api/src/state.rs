@@ -6,10 +6,11 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use mk_ports::status;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 
 use crate::adapters::{BackgroundScheduler, SecretStore, SourceResolver};
-use crate::error::{CoreError, CoreResult, ErrorCode, ErrorInfo};
+use crate::error::{CoreError, CoreResult, Status};
 use crate::fixtures::{self, ScenarioFixture};
 use crate::persist;
 use crate::services::{ImportCheckpoint, LiveImport};
@@ -216,7 +217,7 @@ pub(crate) fn catalog() -> Vec<ModelRec> {
             size: model.download_size,
             languages: &model.languages,
             is_default: model.is_default,
-            download: DownloadState::NotDownloaded,
+            download: DownloadState::without_progress(status::NOT_STARTED),
         })
         .collect()
 }
@@ -269,7 +270,7 @@ impl State {
             models,
             current_model,
             model_loaded: false,
-            // open_core 之后恢复的任务处于 Paused { Background }，直到 App 调用 enter_foreground（§2）
+            // open_core 之后恢复的任务保持后台暂停，直到 App 调用 enter_foreground（§2）。
             background: true,
             worker_running: false,
             model_finished: None,
@@ -292,16 +293,14 @@ impl State {
         self.background = true;
         for job in &mut self.jobs {
             if !job.info.state.is_finished() {
-                job.info.state = JobState::Paused {
-                    reason: PauseReason::Background,
-                };
+                job.info.state = JobState::new(status::PAUSED_BACKGROUND);
             }
         }
         for turn in self.chats.iter_mut().flat_map(|chat| &mut chat.turns) {
-            if matches!(turn.status, TurnStatus::InProgress) {
+            if turn.status.status.code == status::RUNNING {
                 turn.citation_spans = citation_spans(&turn.answer);
-                turn.status = TurnStatus::Failed {
-                    error: ErrorInfo::new(ErrorCode::NetworkInterrupted, "重启时恢复未结束的回答"),
+                turn.status = TurnStatus {
+                    status: Status::new(status::NETWORK_INTERRUPTED),
                 };
             }
         }
@@ -321,7 +320,7 @@ impl State {
             .iter_mut()
             .find(|model| model.id == self.current_model)
             .expect("default embedding model must exist in fixture catalog")
-            .download = DownloadState::Downloaded;
+            .download = DownloadState::without_progress(status::OK);
         let model = &seeds.default_chat_model;
         self.default_model = Some(model.clone());
         for (i, name) in seeds.seeded_groups.iter().enumerate() {
@@ -346,11 +345,11 @@ impl State {
                 doc_names[i].clone()
             };
             let emb = if i < queued_start {
-                EmbeddingState::Embedded
+                EmbeddingState::without_progress(Status::new(status::OK))
             } else if i < queued_end {
-                EmbeddingState::Queued
+                EmbeddingState::without_progress(Status::new(status::QUEUED))
             } else {
-                EmbeddingState::NotEmbedded
+                EmbeddingState::without_progress(Status::new(status::NOT_STARTED))
             };
             self.docs.push(DocRec {
                 id: format!("doc-{i}"),
@@ -394,9 +393,7 @@ impl State {
                 info: JobInfo {
                     id,
                     kind: JobKind::Embed,
-                    state: JobState::Paused {
-                        reason: PauseReason::Background,
-                    },
+                    state: JobState::new(status::PAUSED_BACKGROUND),
                     progress: JobProgress {
                         done: 0,
                         total,
@@ -491,34 +488,31 @@ impl State {
         let total = states.len() as i32;
         let embedded = states
             .iter()
-            .filter(|s| matches!(s, EmbeddingState::Embedded))
+            .filter(|s| s.status.code == status::OK)
             .count() as i32;
         let busy = states
             .iter()
-            .any(|s| matches!(s, EmbeddingState::Queued | EmbeddingState::Embedding { .. }));
-        let failed = states
-            .iter()
-            .filter(|s| matches!(s, EmbeddingState::Failed { .. }))
-            .count() as i32;
-        let status = if total == 0 {
-            LibraryStatus::Empty
+            .any(|s| matches!(s.status.code, status::QUEUED | status::RUNNING));
+        let failed = states.iter().filter(|s| s.status.is_failure()).count() as i32;
+        let code = if total == 0 {
+            status::EMPTY
         } else if busy {
-            LibraryStatus::Embedding {
-                done_docs: embedded,
-                total_docs: total,
-            }
+            status::RUNNING
         } else if failed > 0 {
-            LibraryStatus::PartiallyFailed {
-                failed_docs: failed,
-            }
+            status::PARTIALLY_FAILED
         } else {
-            LibraryStatus::Ready
+            status::OK
         };
         LibrarySummary {
             id: l.id.clone(),
             name: l.name.clone(),
             member_count: total,
-            status,
+            status: LibraryStatus {
+                status: Status::new(code),
+                done_docs: (code == status::RUNNING).then_some(embedded),
+                total_docs: (code == status::RUNNING).then_some(total),
+                failed_docs: (code == status::PARTIALLY_FAILED).then_some(failed),
+            },
             created_at: l.created_at,
             updated_at: l.updated_at,
         }
@@ -579,7 +573,7 @@ impl State {
             .iter()
             .find(|m| m.id == self.current_model)
             .expect("current model must exist in catalog");
-        matches!(model.download, DownloadState::Downloaded)
+        model.download.status.code == status::OK
     }
 
     // ───── 检索 ─────
@@ -599,7 +593,7 @@ impl State {
                 .doc_idx(did)
                 .expect("library members must reference existing documents");
             let d = &self.docs[i];
-            let semantic = semantic_ok && matches!(d.emb, EmbeddingState::Embedded);
+            let semantic = semantic_ok && d.emb.status.code == status::OK;
             if semantic {
                 semantic_docs += 1;
             }
@@ -656,11 +650,9 @@ impl State {
 
     fn job_state_for_new(&self) -> JobState {
         if self.background {
-            JobState::Paused {
-                reason: PauseReason::Background,
-            }
+            JobState::new(status::PAUSED_BACKGROUND)
         } else {
-            JobState::Queued
+            JobState::new(status::QUEUED)
         }
     }
 
@@ -788,7 +780,7 @@ impl State {
             .position(|m| m.id == model_id)
             .expect("download model must exist in catalog");
         let size = self.models[mi].size;
-        if matches!(self.models[mi].download, DownloadState::Downloaded) {
+        if self.models[mi].download.status.code == status::OK {
             return None;
         }
         if let Some(j) = self.jobs.iter().find(|j| {
@@ -804,10 +796,7 @@ impl State {
             size,
             ProgressUnit::Bytes,
         );
-        self.models[mi].download = DownloadState::Downloading {
-            done_bytes: 0,
-            total_bytes: size,
-        };
+        self.models[mi].download = DownloadState::running(0, size);
         self.dirty.insert(DataChange::EmbeddingModels);
         Some(id)
     }
@@ -824,10 +813,8 @@ impl State {
                 let i = self
                     .doc_idx(id)
                     .expect("embedding input documents must exist");
-                matches!(
-                    self.docs[i].emb,
-                    EmbeddingState::NotEmbedded | EmbeddingState::Failed { .. }
-                )
+                let embedding = self.docs[i].emb.status;
+                embedding.code == status::NOT_STARTED || embedding.is_failure()
             })
             .cloned()
             .collect();
@@ -847,7 +834,7 @@ impl State {
                 .iter_mut()
                 .find(|m| m.id == cur)
                 .expect("current model must exist in catalog");
-            model.download = DownloadState::NotDownloaded;
+            model.download = DownloadState::without_progress(status::NOT_STARTED);
             self.model_loaded = false;
         }
         let download = self.ensure_download(&cur);
@@ -855,14 +842,14 @@ impl State {
             let i = self
                 .doc_idx(id)
                 .expect("queued embedding documents must exist");
-            self.docs[i].emb = EmbeddingState::Queued;
+            self.docs[i].emb = EmbeddingState::without_progress(Status::new(status::QUEUED));
         }
         let add = need.len() as i64 * CHUNKS_PER_DOC as i64;
         // 已有还没开始的向量化任务时并入（§10.3）
         let existing = self.jobs.iter().position(|j| {
             matches!(j.info.kind, JobKind::Embed)
                 && !j.info.state.is_finished()
-                && j.info.state != JobState::Running
+                && j.info.state.status.code != status::RUNNING
                 && j.cur_chunk == 0
         });
         let job_id = match existing {
@@ -894,16 +881,11 @@ impl State {
             for i in 0..self.jobs.len() {
                 if is_model_job(&self.jobs[i].info.kind)
                     && matches!(
-                        self.jobs[i].info.state,
-                        JobState::Queued | JobState::Running
+                        self.jobs[i].info.state.status.code,
+                        status::QUEUED | status::RUNNING
                     )
                 {
-                    self.set_job_state(
-                        i,
-                        JobState::Paused {
-                            reason: PauseReason::Background,
-                        },
-                    );
+                    self.set_job_state(i, JobState::new(status::PAUSED_BACKGROUND));
                 }
             }
             self.worker_running = false;
@@ -923,12 +905,8 @@ impl State {
             .filter(|(_, j)| is_model_job(&j.info.kind))
             .filter(|(_, j)| {
                 matches!(
-                    j.info.state,
-                    JobState::Queued
-                        | JobState::Running
-                        | JobState::Paused {
-                            reason: PauseReason::Preempted
-                        }
+                    j.info.state.status.code,
+                    status::QUEUED | status::RUNNING | status::PAUSED_PREEMPTED
                 )
             })
             .min_by_key(|(i, j)| (rank(&j.info.kind), *i))
@@ -941,18 +919,13 @@ impl State {
         if !matches!(self.jobs[ji].info.kind, JobKind::SwitchModel { .. }) {
             for i in 0..self.jobs.len() {
                 if matches!(self.jobs[i].info.kind, JobKind::SwitchModel { .. })
-                    && self.jobs[i].info.state == JobState::Running
+                    && self.jobs[i].info.state.status.code == status::RUNNING
                 {
-                    self.set_job_state(
-                        i,
-                        JobState::Paused {
-                            reason: PauseReason::Preempted,
-                        },
-                    );
+                    self.set_job_state(i, JobState::new(status::PAUSED_PREEMPTED));
                 }
             }
         }
-        self.set_job_state(ji, JobState::Running);
+        self.set_job_state(ji, JobState::new(status::RUNNING));
         let kind = self.jobs[ji].info.kind.clone();
         match kind {
             JobKind::DownloadModel { model_id } => {
@@ -968,8 +941,8 @@ impl State {
     fn first_embedding_error(
         &self,
         id: &str,
-        scenario_error: fn(&str) -> Option<ErrorCode>,
-    ) -> Option<ErrorCode> {
+        scenario_error: fn(&str) -> Option<u32>,
+    ) -> Option<u32> {
         let doc = &self.docs[self.doc_idx(id).expect("embedding document must exist")];
         let code = scenario_error(&doc.name)?;
         // Latch the simulated failure through the saved job result so a retry can recover.
@@ -979,7 +952,7 @@ impl State {
         (!failed_before).then_some(code)
     }
 
-    pub fn fail_model_job(&mut self, ji: usize, error: ErrorInfo) {
+    pub fn fail_model_job(&mut self, ji: usize, error: Status) {
         let result = match self.jobs[ji].info.kind.clone() {
             JobKind::DownloadModel { model_id } => {
                 let model = self
@@ -987,7 +960,7 @@ impl State {
                     .iter_mut()
                     .find(|m| m.id == model_id)
                     .expect("download job model must exist in catalog");
-                model.download = DownloadState::NotDownloaded;
+                model.download = DownloadState::without_progress(status::NOT_STARTED);
                 self.dirty.insert(DataChange::EmbeddingModels);
                 for i in 0..self.jobs.len() {
                     let dependency = !self.jobs[i].info.state.is_finished()
@@ -997,10 +970,7 @@ impl State {
                             _ => false,
                         };
                     if dependency {
-                        self.fail_model_job(
-                            i,
-                            ErrorInfo::new(ErrorCode::ModelDownloadFailed, "依赖的模型未能下载"),
-                        );
+                        self.fail_model_job(i, Status::new(status::MODEL_DOWNLOAD_FAILED));
                     }
                 }
                 JobResult::DownloadModel
@@ -1009,9 +979,7 @@ impl State {
                 let failed_docs: Vec<_> = self.jobs[ji].embed_queue.drain(..).collect();
                 for id in &failed_docs {
                     let index = self.doc_idx(id).expect("embedding document must exist");
-                    self.docs[index].emb = EmbeddingState::Failed {
-                        error: error.clone(),
-                    };
+                    self.docs[index].emb = EmbeddingState::without_progress(error);
                 }
                 self.dirty
                     .extend([DataChange::Documents, DataChange::Libraries]);
@@ -1027,7 +995,7 @@ impl State {
             JobKind::Import { .. } => unreachable!("import jobs use a separate worker"),
         };
         self.jobs[ji].result = Some(result);
-        self.set_job_state(ji, JobState::Failed { error });
+        self.set_job_state(ji, JobState { status: error });
     }
 
     fn step_download(&mut self, ji: usize, model_id: &str, errors_scenario: bool) {
@@ -1044,7 +1012,7 @@ impl State {
                 .flat_map(|job| &job.embed_queue)
                 .find_map(|id| self.first_embedding_error(id, crate::fake_errors::download));
             if let Some(code) = error {
-                self.fail_model_job(ji, ErrorInfo::new(code, "Fake 模拟模型下载失败"));
+                self.fail_model_job(ji, Status::new(code));
                 return;
             }
         }
@@ -1054,17 +1022,14 @@ impl State {
             .find(|m| m.id == model_id)
             .expect("download job model must exist in catalog");
         model.download = if done >= total {
-            DownloadState::Downloaded
+            DownloadState::without_progress(status::OK)
         } else {
-            DownloadState::Downloading {
-                done_bytes: done,
-                total_bytes: total,
-            }
+            DownloadState::running(done, total)
         };
         self.dirty.insert(DataChange::EmbeddingModels);
         if done >= total {
             self.jobs[ji].result = Some(JobResult::DownloadModel);
-            self.set_job_state(ji, JobState::Completed);
+            self.set_job_state(ji, JobState::new(status::OK));
         }
     }
 
@@ -1074,12 +1039,12 @@ impl State {
             self.jobs[ji].result = Some(JobResult::Embed {
                 failed_docs: vec![],
             });
-            self.set_job_state(ji, JobState::Completed);
+            self.set_job_state(ji, JobState::new(status::OK));
             return;
         };
         if errors_scenario {
             if let Some(code) = self.first_embedding_error(&doc_id, crate::fake_errors::embedding) {
-                self.fail_model_job(ji, ErrorInfo::new(code, "Fake 模拟向量化失败"));
+                self.fail_model_job(ji, Status::new(code));
                 return;
             }
         }
@@ -1094,13 +1059,14 @@ impl State {
         );
         self.set_progress(ji, d, t);
         if cur >= CHUNKS_PER_DOC {
-            self.docs[di].emb = EmbeddingState::Embedded;
+            self.docs[di].emb = EmbeddingState::without_progress(Status::new(status::OK));
             self.jobs[ji].embed_queue.pop_front();
             self.jobs[ji].cur_chunk = 0;
         } else {
-            self.docs[di].emb = EmbeddingState::Embedding {
-                done_chunks: cur,
-                total_chunks: CHUNKS_PER_DOC,
+            self.docs[di].emb = EmbeddingState {
+                status: Status::new(status::RUNNING),
+                done_chunks: Some(cur),
+                total_chunks: Some(CHUNKS_PER_DOC),
             };
         }
         self.dirty
@@ -1109,7 +1075,7 @@ impl State {
             self.jobs[ji].result = Some(JobResult::Embed {
                 failed_docs: vec![],
             });
-            self.set_job_state(ji, JobState::Completed);
+            self.set_job_state(ji, JobState::new(status::OK));
         }
     }
 
@@ -1117,13 +1083,13 @@ impl State {
         let embedded = self
             .docs
             .iter()
-            .filter(|d| matches!(d.emb, EmbeddingState::Embedded))
+            .filter(|d| d.emb.status.code == status::OK)
             .count() as i64;
         let total = embedded * CHUNKS_PER_DOC as i64;
         match self
             .docs
             .iter()
-            .position(|d| matches!(d.emb, EmbeddingState::Embedded) && !d.switched)
+            .position(|d| d.emb.status.code == status::OK && !d.switched)
         {
             Some(di) => {
                 self.jobs[ji].cur_chunk += 1;
@@ -1145,7 +1111,7 @@ impl State {
                 }
                 self.set_progress(ji, total, total);
                 self.jobs[ji].result = Some(JobResult::SwitchModel);
-                self.set_job_state(ji, JobState::Completed);
+                self.set_job_state(ji, JobState::new(status::OK));
                 self.dirty.extend([
                     DataChange::EmbeddingModels,
                     DataChange::Documents,
@@ -1260,7 +1226,9 @@ fn fixture_turn(doc: &DocRec, question: &str, model: &ModelRef, t: i64) -> Turn 
             source: Some(hit),
         }],
         model: model.clone(),
-        status: TurnStatus::Complete,
+        status: TurnStatus {
+            status: Status::new(status::OK),
+        },
         created_at: t,
     }
 }
@@ -1422,8 +1390,8 @@ impl Shared {
                     stepped = st.model_step(sh.errors_scenario);
                     Ok(())
                 });
-                if let Err(CoreError::Failure { info }) = step {
-                    sh.fail_model_checkpoint(stepped.map(|(index, _)| index), info);
+                if let Err(CoreError::Failure { status: error }) = step {
+                    sh.fail_model_checkpoint(stepped.map(|(index, _)| index), error);
                     break;
                 }
                 let Some((_, delay)) = stepped else {
@@ -1440,7 +1408,7 @@ impl Shared {
         });
     }
 
-    fn fail_model_checkpoint(self: &Arc<Self>, index: Option<usize>, error: ErrorInfo) {
+    fn fail_model_checkpoint(self: &Arc<Self>, index: Option<usize>, error: Status) {
         let dirty = {
             let mut st = self.lock();
             st.worker_running = false;

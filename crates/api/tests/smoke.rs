@@ -3,6 +3,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use mk_ports::status;
 use mkcore::*;
 
 mod support;
@@ -50,29 +51,17 @@ fn q() -> DocumentQuery {
 async fn wait_job(core: &Core, id: &str) -> JobInfo {
     for _ in 0..400 {
         let j = core.jobs().get_job(id.to_string()).await.unwrap();
-        if j.state.is_finished_for_test() {
+        if j.state.is_finished() {
             return j;
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     panic!("job {id} 超时");
 }
-trait Fin {
-    fn is_finished_for_test(&self) -> bool;
-}
-impl Fin for JobState {
-    fn is_finished_for_test(&self) -> bool {
-        matches!(
-            self,
-            JobState::Completed | JobState::Failed { .. } | JobState::Cancelled
-        )
-    }
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn default_scenario_flow() {
     let core = open("/tmp/mk-smoke-default", "default").await;
-    assert_eq!(core_version(), "0.1.0");
+    assert_eq!(core_version(), "0.2.0");
 
     // 场景内容（§14.3）：3 个分组、20 个文档、2 个向量库、5 条历史
     assert_eq!(core.groups().list_groups().await.unwrap().len(), 3);
@@ -115,29 +104,20 @@ async fn default_scenario_flow() {
     // 笔记库在向量化中，恢复的任务处于后台暂停，直到 enter_foreground
     let libs = core.libraries().list_libraries().await.unwrap();
     let notes = libs.iter().find(|l| l.name == "笔记库").unwrap();
-    assert!(matches!(notes.status, LibraryStatus::Embedding { .. }));
+    assert_eq!(notes.status.status.code, status::RUNNING);
     let jobs = core.jobs().list_jobs().await.unwrap();
     assert_eq!(jobs.len(), 1);
-    assert!(matches!(
-        jobs[0].state,
-        JobState::Paused {
-            reason: PauseReason::Background
-        }
-    ));
+    assert_eq!(jobs[0].state.status.code, status::PAUSED_BACKGROUND);
     let changes = core.watch_changes();
     core.jobs().enter_foreground().await.unwrap();
     let done = wait_job(&core, &jobs[0].id).await;
-    assert!(
-        matches!(done.state, JobState::Completed),
-        "{:?}",
-        done.state
-    );
+    assert!(done.state.status.code == status::OK, "{:?}", done.state);
     let notes = core
         .libraries()
         .get_library(notes.id.clone())
         .await
         .unwrap();
-    assert!(matches!(notes.summary.status, LibraryStatus::Ready));
+    assert_eq!(notes.summary.status.status.code, status::OK);
     assert!(tokio::time::timeout(Duration::from_secs(2), changes.next())
         .await
         .unwrap()
@@ -163,7 +143,7 @@ async fn default_scenario_flow() {
         6
     );
     assert!(
-        matches!(core.search().search("nope".into(), "x".into(), 5).await, Err(CoreError::Failure { info }) if info.code == ErrorCode::NotFound)
+        matches!(core.search().search("nope".into(), "x".into(), 5).await, Err(CoreError::Failure { status: info }) if info.code == status::NOT_FOUND)
     );
 
     // 问答：流式输出，以 Finished 结束；引用已规范化
@@ -178,7 +158,7 @@ async fn default_scenario_flow() {
         .await
         .unwrap();
     assert!(
-        matches!(core.chats().ask(chat.id.clone(), "再问".into()).await, Err(CoreError::Failure { info }) if info.code == ErrorCode::ChatBusy)
+        matches!(core.chats().ask(chat.id.clone(), "再问".into()).await, Err(CoreError::Failure { status: info }) if info.code == status::CHAT_BUSY)
     );
     let (mut deltas, mut cites, mut finished) = (0, 0, None);
     while let Some(ev) = stream.next().await {
@@ -191,7 +171,7 @@ async fn default_scenario_flow() {
     }
     let turn = finished.expect("Finished");
     assert!(deltas > 3 && cites >= 1, "deltas={deltas} cites={cites}");
-    assert!(matches!(turn.status, TurnStatus::Complete));
+    assert_eq!(turn.status.status.code, status::OK);
     assert_eq!(turn.citation_spans.len(), turn.citations.len());
     let detail = core.chats().get_chat(chat.id.clone()).await.unwrap();
     assert_eq!(detail.turns.len(), 1);
@@ -210,11 +190,11 @@ async fn default_scenario_flow() {
             last = Some(turn);
         }
     }
-    assert!(matches!(last.unwrap().status, TurnStatus::Stopped));
+    assert_eq!(last.unwrap().status.status.code, status::CANCELLED);
     let again = core.chats().retry_last(chat.id.clone()).await.unwrap();
     while again.next().await.is_some() {}
     assert!(
-        matches!(core.chats().retry_last(chat.id.clone()).await, Err(CoreError::Failure { info }) if info.code == ErrorCode::NotAllowed)
+        matches!(core.chats().retry_last(chat.id.clone()).await, Err(CoreError::Failure { status: info }) if info.code == status::NOT_ALLOWED)
     );
 }
 
@@ -257,18 +237,16 @@ async fn import_dedupe_and_library_embedding() {
         .await
         .unwrap();
     let info = wait_job(&core, &job).await;
-    assert!(matches!(info.state, JobState::Completed));
+    assert_eq!(info.state.status.code, status::OK);
     let JobResult::Import { items } = core.jobs().job_result(job).await.unwrap() else {
         panic!()
     };
-    assert!(matches!(items[0].outcome, ImportOutcome::Imported { .. }));
+    assert_eq!(items[0].outcome.status.code, status::OK);
     assert!(
-        matches!(items[1].outcome, ImportOutcome::Skipped { .. }),
+        items[1].outcome.status.code == status::ALREADY_EXISTS,
         "重复内容应跳过"
     );
-    assert!(
-        matches!(&items[2].outcome, ImportOutcome::Failed { error } if error.code == ErrorCode::NotPdf)
-    );
+    assert_eq!(items[2].outcome.status.code, status::NOT_PDF);
     for f in [&a, &a2, &bad] {
         assert_eq!(
             *f.finish_count.lock().unwrap(),
@@ -307,24 +285,20 @@ async fn import_dedupe_and_library_embedding() {
         ch.download_job.expect("download"),
         ch.embed_job.expect("embed"),
     );
-    assert!(matches!(
-        wait_job(&core, &dl).await.state,
-        JobState::Completed
-    ));
-    assert!(matches!(
-        wait_job(&core, &emb).await.state,
-        JobState::Completed
-    ));
-    assert!(matches!(
+    assert_eq!(wait_job(&core, &dl).await.state.status.code, status::OK);
+    assert_eq!(wait_job(&core, &emb).await.state.status.code, status::OK);
+    assert_eq!(
         core.documents()
             .get_document(docs[0].id.clone())
             .await
             .unwrap()
-            .embedding,
-        EmbeddingState::Embedded
-    ));
+            .embedding
+            .status
+            .code,
+        status::OK
+    );
     assert!(
-        matches!(core.libraries().create_library("库".into(), vec![MemberSelection::Group { id: "group-default".into() }]).await, Err(CoreError::Failure { info }) if info.code == ErrorCode::NameConflict)
+        matches!(core.libraries().create_library("库".into(), vec![MemberSelection::Group { id: "group-default".into() }]).await, Err(CoreError::Failure { status: info }) if info.code == status::NAME_CONFLICT)
     );
 
     // 同一个 data_dir 不能被两个 Core 同时打开
@@ -345,7 +319,7 @@ async fn import_dedupe_and_library_embedding() {
     )
     .await;
     assert!(
-        matches!(second, Err(CoreError::Failure { info }) if info.code == ErrorCode::StorageLocked)
+        matches!(second, Err(CoreError::Failure { status: info }) if info.code == status::STORAGE_LOCKED)
     );
 
     // 删除文档后，向量库成员同步减少
@@ -354,7 +328,7 @@ async fn import_dedupe_and_library_embedding() {
         .await
         .unwrap();
     let libs = core.libraries().list_libraries().await.unwrap();
-    assert!(matches!(libs[0].status, LibraryStatus::Empty));
+    assert_eq!(libs[0].status.status.code, status::EMPTY);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -373,24 +347,21 @@ async fn model_switch_with_preemption() {
         .await
         .unwrap();
     assert!(
-        matches!(core.embedding_models().switch_model("multilingual-e5-small".into()).await, Err(CoreError::Failure { info }) if info.code == ErrorCode::JobConflict)
+        matches!(core.embedding_models().switch_model("multilingual-e5-small".into()).await, Err(CoreError::Failure { status: info }) if info.code == status::JOB_CONFLICT)
     );
-    assert!(matches!(
-        wait_job(&core, &job).await.state,
-        JobState::Completed
-    ));
+    assert_eq!(wait_job(&core, &job).await.state.status.code, status::OK);
     assert_eq!(
         core.embedding_models().current_model().await.unwrap().id,
         "multilingual-e5-small"
     );
     assert!(
-        matches!(core.embedding_models().switch_model("multilingual-e5-small".into()).await, Err(CoreError::Failure { info }) if info.code == ErrorCode::InvalidArgument)
+        matches!(core.embedding_models().switch_model("multilingual-e5-small".into()).await, Err(CoreError::Failure { status: info }) if info.code == status::INVALID_ARGUMENT)
     );
 }
 
-fn assert_error<T>(result: CoreResult<T>, code: ErrorCode) {
+fn assert_error<T>(result: CoreResult<T>, code: u32) {
     match result {
-        Err(CoreError::Failure { info }) => assert_eq!(info.code, code),
+        Err(CoreError::Failure { status: info }) => assert_eq!(info.code, code),
         Ok(_) => panic!("expected {code:?}"),
     }
 }
@@ -413,7 +384,7 @@ async fn pagination_rejects_malformed_cursor_without_overflow() {
                     },
                 )
                 .await,
-            ErrorCode::InvalidArgument,
+            status::INVALID_ARGUMENT,
         );
         assert_error(
             core.history()
@@ -422,17 +393,17 @@ async fn pagination_rejects_malformed_cursor_without_overflow() {
                     limit: 20,
                 })
                 .await,
-            ErrorCode::InvalidArgument,
+            status::INVALID_ARGUMENT,
         );
     }
     for limit in [0, 201] {
         assert_error(
             core.documents().list_documents(q(), page(limit)).await,
-            ErrorCode::InvalidArgument,
+            status::INVALID_ARGUMENT,
         );
         assert_error(
             core.history().list_history(page(limit)).await,
-            ErrorCode::InvalidArgument,
+            status::INVALID_ARGUMENT,
         );
     }
     for limit in [1, 200] {
@@ -485,7 +456,7 @@ async fn provider_inputs_are_validated_on_create_and_update() {
         core.providers()
             .update_custom_provider(provider.id.clone(), input("  ", "https://example.com"))
             .await,
-        ErrorCode::InvalidArgument,
+        status::INVALID_ARGUMENT,
     );
     for url in [
         "https:// ",
@@ -503,13 +474,13 @@ async fn provider_inputs_are_validated_on_create_and_update() {
             core.providers()
                 .create_custom_provider(input("测试", url))
                 .await,
-            ErrorCode::InvalidArgument,
+            status::INVALID_ARGUMENT,
         );
         assert_error(
             core.providers()
                 .update_custom_provider(provider.id.clone(), input("测试", url))
                 .await,
-            ErrorCode::InvalidArgument,
+            status::INVALID_ARGUMENT,
         );
         assert_error(
             core.providers()
@@ -521,7 +492,7 @@ async fn provider_inputs_are_validated_on_create_and_update() {
                     model_name: "model".into(),
                 })
                 .await,
-            ErrorCode::InvalidArgument,
+            status::INVALID_ARGUMENT,
         );
     }
     for url in [
@@ -582,7 +553,7 @@ async fn deletion_failure_keeps_document_and_membership_for_retry() {
         core.documents()
             .delete_documents(vec![doc.id.clone()])
             .await,
-        ErrorCode::Internal,
+        status::INTERNAL,
     );
     assert_eq!(
         core.documents()
@@ -610,7 +581,7 @@ async fn deletion_failure_keeps_document_and_membership_for_retry() {
     assert!(!std::path::Path::new(&path).exists());
     assert_error(
         core.documents().get_document(doc.id).await,
-        ErrorCode::NotFound,
+        status::NOT_FOUND,
     );
     assert!(core
         .libraries()
@@ -633,11 +604,15 @@ impl SecretStore for FailingSecrets {
         Ok(())
     }
     fn delete(&self, _: String) -> Result<(), AdapterError> {
-        Err(AdapterError::Unavailable)
+        Err(AdapterError::Failure {
+            code: status::SECRET_UNAVAILABLE,
+        })
     }
     fn list_keys(&self) -> Result<Vec<String>, AdapterError> {
         if self.fail_list {
-            Err(AdapterError::Unavailable)
+            Err(AdapterError::Failure {
+                code: status::SECRET_UNAVAILABLE,
+            })
         } else if self.orphan {
             Ok(vec!["mk.provider.orphan".into()])
         } else {
@@ -677,7 +652,7 @@ async fn opening_propagates_secret_failures_and_releases_directory_lock() {
                 Arc::new(Resolver),
             )
             .await,
-            ErrorCode::SecretUnavailable,
+            status::SECRET_UNAVAILABLE,
         );
         open_core(
             config(dir),
@@ -716,7 +691,7 @@ async fn deleting_provider_propagates_secret_failure_and_keeps_provider() {
         core.providers()
             .delete_custom_provider(provider.id.clone())
             .await,
-        ErrorCode::SecretUnavailable,
+        status::SECRET_UNAVAILABLE,
     );
     assert!(core
         .providers()
@@ -749,13 +724,13 @@ async fn names_and_search_limits_keep_their_contract_boundaries() {
     for name in [" ".to_string(), "字".repeat(201)] {
         assert_error(
             core.documents().rename_document(doc.id.clone(), name).await,
-            ErrorCode::InvalidArgument,
+            status::INVALID_ARGUMENT,
         );
     }
     for name in [" ", "\t"] {
         assert_error(
             core.groups().create_group(name.into()).await,
-            ErrorCode::InvalidArgument,
+            status::INVALID_ARGUMENT,
         );
         assert_error(
             core.libraries()
@@ -764,7 +739,7 @@ async fn names_and_search_limits_keep_their_contract_boundaries() {
                     vec![MemberSelection::Document { id: doc.id.clone() }],
                 )
                 .await,
-            ErrorCode::InvalidArgument,
+            status::INVALID_ARGUMENT,
         );
     }
     let library = core.libraries().list_libraries().await.unwrap().remove(0);
@@ -773,7 +748,7 @@ async fn names_and_search_limits_keep_their_contract_boundaries() {
             core.search()
                 .search(library.id.clone(), "检索".into(), limit)
                 .await,
-            ErrorCode::InvalidArgument,
+            status::INVALID_ARGUMENT,
         );
     }
     for limit in [1, 100] {
@@ -803,12 +778,12 @@ async fn failed_retry_keeps_the_previous_turn() {
     while stream.next().await.is_some() {}
     let before = core.chats().get_chat(chat.id.clone()).await.unwrap();
     assert_eq!(before.turns.len(), 1);
-    assert!(matches!(before.turns[0].status, TurnStatus::Stopped));
+    assert_eq!(before.turns[0].status.status.code, status::CANCELLED);
     let provider = before.turns[0].model.provider_id.clone();
     core.providers().clear_api_key(provider).await.unwrap();
     assert_error(
         core.chats().retry_last(chat.id.clone()).await,
-        ErrorCode::ApiKeyMissing,
+        status::API_KEY_MISSING,
     );
     let after = core.chats().get_chat(chat.id).await.unwrap();
     assert_eq!(after.turns.len(), 1);
@@ -836,7 +811,7 @@ async fn model_names_are_validated_and_defaults_remain_explicit() {
         core.providers()
             .update_model(provider.id.clone(), model.id.clone(), input("  "))
             .await,
-        ErrorCode::InvalidArgument,
+        status::INVALID_ARGUMENT,
     );
     let provider = core
         .providers()
@@ -877,13 +852,13 @@ async fn invalid_model_budgets_are_rejected_at_the_boundary() {
             core.providers()
                 .add_model(provider.id.clone(), input())
                 .await,
-            ErrorCode::InvalidArgument,
+            status::INVALID_ARGUMENT,
         );
         assert_error(
             core.providers()
                 .update_model(provider.id.clone(), model.clone(), input())
                 .await,
-            ErrorCode::InvalidArgument,
+            status::INVALID_ARGUMENT,
         );
     }
 }
@@ -941,9 +916,7 @@ async fn cancelled_import_does_not_fabricate_an_empty_report() {
         while let Some(event) = stream.next().await {
             if matches!(
                 event,
-                JobEvent::StateChanged {
-                    state: JobState::Cancelled
-                }
+                JobEvent::StateChanged { state } if state.status.code == status::CANCELLED
             ) {
                 return true;
             }
@@ -954,7 +927,7 @@ async fn cancelled_import_does_not_fabricate_an_empty_report() {
     let pending = core.jobs().job_result(job.clone()).await;
     *gate.0.lock().unwrap() = true;
     gate.1.notify_one();
-    assert_error(pending, ErrorCode::JobNotFinished);
+    assert_error(pending, status::JOB_NOT_FINISHED);
     assert!(
         premature.is_err(),
         "terminal event before import report: {premature:?}"
@@ -966,7 +939,9 @@ async fn cancelled_import_does_not_fabricate_an_empty_report() {
                     assert_eq!(items.len(), 1);
                     break;
                 }
-                Err(CoreError::Failure { info }) if info.code == ErrorCode::JobNotFinished => {
+                Err(CoreError::Failure { status: info })
+                    if info.code == status::JOB_NOT_FINISHED =>
+                {
                     tokio::time::sleep(Duration::from_millis(10)).await
                 }
                 other => panic!("unexpected import result: {other:?}"),
@@ -991,7 +966,7 @@ async fn opening_rejects_invalid_fake_speeds() {
                 Arc::new(Resolver),
             )
             .await,
-            ErrorCode::InvalidArgument,
+            status::INVALID_ARGUMENT,
         );
     }
     open_core(
@@ -1057,5 +1032,5 @@ async fn entering_background_waits_for_the_current_import_file() {
         .unwrap();
     assert_eq!(jobs.get_job(job.clone()).await.unwrap().progress.done, 1);
     jobs.enter_foreground().await.unwrap();
-    assert!(wait_job(&core, &job).await.state == JobState::Completed);
+    assert_eq!(wait_job(&core, &job).await.state.status.code, status::OK);
 }

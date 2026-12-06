@@ -16,33 +16,61 @@
     "steps": [
       {"call": "core.open", "expect": null},
       {"call": "groups.list_groups", "expect": [{"is_default": true}, {}, {}], "save": {"group": "/0/id"}},
-      {"call": "jobs.list_jobs", "expect": [{"kind": "Embed", "state": {"Paused": {"reason": "Background"}}}], "save": {"seed": "/0/id"}},
+      {"call": "jobs.list_jobs", "expect": [{"kind": "Embed", "state": {"status": {"code": 10300, "retryable": false}}}], "save": {"seed": "/0/id"}},
       {"call": "libraries.list_libraries", "expect": [{}, {"name": {"$fixture": "scenarios.json#/seeded_libraries/0/name"}}], "save": {"library": "/1/id"}},
       {"call": "jobs.watch_job", "args": [{"$var": "seed"}], "expect": {"$nonempty": true}, "save": {"seed_events": ""}},
       {"call": "jobs.enter_foreground", "expect": null},
-      {"call": "stream.drain", "args": [{"$var": "seed_events"}], "events": {"mode": "ordered", "sequence": [{"StateChanged": {"state": "Completed"}}, null]}},
+      {"call": "stream.drain", "args": [{"$var": "seed_events"}], "events": {"mode": "ordered", "sequence": [{"StateChanged": {"state": {"status": {"code": 20000, "retryable": false}}}}, null]}},
       {"call": "embedding_models.switch_model", "args": [{"$fixture": "embedding_models.json#/1/id"}], "expect": {"$nonempty": true}, "save": {"switch": ""}},
       {"call": "jobs.watch_job", "args": [{"$var": "switch"}], "expect": {"$nonempty": true}, "save": {"switch_events": ""}},
-      {"call": "stream.take_until", "args": [{"$var": "switch_events"}, {"StateChanged": {"state": "Running"}}], "expect": {"StateChanged": {"state": "Running"}}},
+      {"call": "stream.take_until", "args": [{"$var": "switch_events"}, {"StateChanged": {"state": {"status": {"code": 10200, "retryable": false}}}}], "expect": {"StateChanged": {"state": {"status": {"code": 10200, "retryable": false}}}}},
       {"call": "jobs.enter_background", "expect": null},
-      {"call": "jobs.get_job", "args": [{"$var": "switch"}], "expect": {"state": {"Paused": {"reason": "Background"}}}},
+      {"call": "jobs.get_job", "args": [{"$var": "switch"}], "expect": {"state": {"status": {"code": 10300, "retryable": false}}}},
       {"call": "jobs.enter_foreground", "expect": null},
-      {"call": "stream.take_until", "args": [{"$var": "switch_events"}, {"StateChanged": {"state": "Running"}}], "expect": {"StateChanged": {"state": "Running"}}},
+      {"call": "stream.take_until", "args": [{"$var": "switch_events"}, {"StateChanged": {"state": {"status": {"code": 10200, "retryable": false}}}}], "expect": {"StateChanged": {"state": {"status": {"code": 10200, "retryable": false}}}}},
       {"call": "documents.import_files", "args": [["incoming"], {"$var": "group"}], "expect": {"$nonempty": true}, "save": {"import": ""}},
       {"call": "jobs.watch_job", "args": [{"$var": "import"}], "expect": {"$nonempty": true}, "save": {"import_events": ""}},
       {"call": "file.await_read", "args": ["incoming"], "expect": null},
-      {"call": "jobs.get_job", "args": [{"$var": "import"}], "expect": {"state": "Running", "kind": {"Import": {}}}},
-      {"call": "jobs.get_job", "args": [{"$var": "switch"}], "expect": {"state": "Running", "kind": {"SwitchModel": {"to": {"$fixture": "embedding_models.json#/1/id"}}}}},
-      {"call": "jobs.job_result", "args": [{"$var": "import"}], "expect": {"error": {"code": "JobNotFinished", "retryable": true}}},
+      {"call": "jobs.get_job", "args": [{"$var": "import"}], "expect": {"state": {"status": {"code": 10200, "retryable": false}}, "kind": {"Import": {}}}},
+      {"call": "jobs.get_job", "args": [{"$var": "switch"}], "expect": {"state": {"status": {"code": 10200, "retryable": false}}, "kind": {"SwitchModel": {"to": {"$fixture": "embedding_models.json#/1/id"}}}}},
+      {"call": "jobs.job_result", "args": [{"$var": "import"}], "expect": {"error": {"code": 42500, "retryable": true}}},
       {"call": "file.release", "args": ["incoming"], "expect": null},
-      {"call": "stream.drain", "args": [{"$var": "import_events"}], "events": {"mode": "ordered", "sequence": [{"StateChanged": {"state": "Completed"}}, null]}},
-      {"call": "jobs.job_result", "args": [{"$var": "import"}], "expect": {"Import": {"items": [{"outcome": {"Imported": {}}}]}}, "save": {"doc": "/Import/items/0/outcome/Imported/doc_id"}},
+      {"call": "stream.drain", "args": [{"$var": "import_events"}], "events": {"mode": "ordered", "sequence": [{"StateChanged": {"state": {"status": {"code": 20000, "retryable": false}}}}, null]}},
+      {"call": "jobs.job_result", "args": [{"$var": "import"}], "expect": {"Import": {"items": [{"outcome": {"status": {"code": 20000, "retryable": false}, "doc_id": {"$nonempty": true}, "existing_doc_id": null, "existing_name": null}}]}}, "save": {"doc": "/Import/items/0/outcome/doc_id"}},
       {"call": "libraries.add_members", "args": [{"$var": "library"}, [{"Document": {"id": {"$var": "doc"}}}]], "expect": {"embed_job": {"$nonempty": true}}, "save": {"embed": "/embed_job"}},
       {"call": "jobs.watch_job", "args": [{"$var": "embed"}], "expect": {"$nonempty": true}, "save": {"embed_events": ""}},
-      {"call": "stream.take_until", "args": [{"$var": "switch_events"}, {"StateChanged": {"state": {"Paused": {"reason": "Preempted"}}}}], "expect": {"StateChanged": {"state": {"Paused": {"reason": "Preempted"}}}}},
-      {"call": "stream.drain", "args": [{"$var": "embed_events"}], "events": {"mode": "ordered", "sequence": [{"StateChanged": {"state": "Completed"}}]}},
-      {"call": "stream.drain", "args": [{"$var": "switch_events"}], "events": {"mode": "ordered", "sequence": [{"StateChanged": {"state": "Running"}}, {"StateChanged": {"state": "Completed"}}, null]}},
-      {"call": "embedding_models.current_model", "expect": {"id": {"$fixture": "embedding_models.json#/1/id"}, "download": "Downloaded"}}
+      {"call": "stream.take_until", "args": [{"$var": "switch_events"}, {"StateChanged": {"state": {"status": {"code": 10301, "retryable": false}}}}], "expect": {"StateChanged": {"state": {"status": {"code": 10301, "retryable": false}}}}},
+      {"call": "stream.drain", "args": [{"$var": "embed_events"}], "events": {"mode": "ordered", "sequence": [{"StateChanged": {"state": {"status": {"code": 20000, "retryable": false}}}}]}},
+      {"call": "stream.drain", "args": [{"$var": "switch_events"}], "events": {"mode": "ordered", "sequence": [{"StateChanged": {"state": {"status": {"code": 10200, "retryable": false}}}}, {"StateChanged": {"state": {"status": {"code": 20000, "retryable": false}}}}, null]}},
+      {"call": "embedding_models.current_model", "expect": {"id": {"$fixture": "embedding_models.json#/1/id"}, "download": {"status": {"code": 20000, "retryable": false}, "done_bytes": null, "total_bytes": null}}}
+    ]
+  },
+  {
+    "id": "embedding-progress-status-payload",
+    "scenario": "default",
+    "speed": 1,
+    "fake_only": true,
+    "steps": [
+      {"call": "core.open", "expect": null},
+      {
+        "call": "documents.get_document",
+        "args": ["doc-12"],
+        "expect": {"embedding": {"status": {"code": 10100, "retryable": false}, "done_chunks": null, "total_chunks": null}}
+      },
+      {"call": "jobs.list_jobs", "expect": [{"kind": "Embed"}], "save": {"embed": "/0/id"}},
+      {"call": "jobs.watch_job", "args": [{"$var": "embed"}], "expect": {"$nonempty": true}, "save": {"embed_events": ""}},
+      {"call": "jobs.enter_foreground", "expect": null},
+      {
+        "call": "stream.take_until",
+        "args": [{"$var": "embed_events"}, {"ProgressChanged": {"progress": {"done": 1, "unit": "Chunks"}}}],
+        "expect": {"ProgressChanged": {"progress": {"done": 1, "unit": "Chunks"}}}
+      },
+      {"call": "jobs.enter_background", "expect": null},
+      {
+        "call": "documents.get_document",
+        "args": ["doc-12"],
+        "expect": {"embedding": {"status": {"code": 10200, "retryable": false}, "done_chunks": {"$not": null}, "total_chunks": {"$not": null}}}
+      }
     ]
   },
   {
@@ -71,10 +99,10 @@
       {"call": "jobs.enter_foreground", "expect": null},
       {"call": "file.await_read", "args": ["sample"], "expect": null},
       {"call": "stream.cancel", "args": [{"$var": "observer"}], "expect": null},
-      {"call": "jobs.get_job", "args": [{"$var": "import"}], "expect": {"state": "Running"}},
+      {"call": "jobs.get_job", "args": [{"$var": "import"}], "expect": {"state": {"status": {"code": 10200, "retryable": false}}}},
       {"call": "jobs.watch_job", "args": [{"$var": "import"}], "expect": {"$nonempty": true}, "save": {"next_observer": ""}},
       {"call": "file.release", "args": ["sample"], "expect": null},
-      {"call": "stream.drain", "args": [{"$var": "next_observer"}], "events": {"mode": "ordered", "sequence": [{"StateChanged": {"state": "Completed"}}, null]}},
+      {"call": "stream.drain", "args": [{"$var": "next_observer"}], "events": {"mode": "ordered", "sequence": [{"StateChanged": {"state": {"status": {"code": 20000, "retryable": false}}}}, null]}},
       {"call": "stream.next", "args": [{"$var": "next_observer"}], "expect": null},
       {"call": "jobs.dismiss_job", "args": [{"$var": "import"}], "expect": null},
       {"call": "jobs.list_jobs", "expect": []},
@@ -82,8 +110,8 @@
       {"call": "documents.import_files", "args": [["other"], {"$var": "group"}], "expect": {"$nonempty": true}, "save": {"cancelled": ""}},
       {"call": "jobs.watch_job", "args": [{"$var": "cancelled"}], "expect": {"$nonempty": true}, "save": {"cancel_events": ""}},
       {"call": "jobs.cancel_job", "args": [{"$var": "cancelled"}], "expect": null},
-      {"call": "stream.drain", "args": [{"$var": "cancel_events"}], "events": {"mode": "ordered", "sequence": [{"StateChanged": {"state": {"Paused": {"reason": "Background"}}}}, {"StateChanged": {"state": "Cancelled"}}, null]}},
-      {"call": "jobs.job_result", "args": [{"$var": "cancelled"}], "expect": {"Import": {"items": [{"outcome": "NotProcessed"}]}}},
+      {"call": "stream.drain", "args": [{"$var": "cancel_events"}], "events": {"mode": "ordered", "sequence": [{"StateChanged": {"state": {"status": {"code": 10300, "retryable": false}}}}, {"StateChanged": {"state": {"status": {"code": 49900, "retryable": false}}}}, null]}},
+      {"call": "jobs.job_result", "args": [{"$var": "cancelled"}], "expect": {"Import": {"items": [{"outcome": {"status": {"code": 49901, "retryable": false}, "doc_id": null, "existing_doc_id": null, "existing_name": null}}]}}},
       {"call": "jobs.dismiss_job", "args": [{"$var": "cancelled"}], "expect": null},
       {"call": "jobs.list_jobs", "expect": []}
     ]
@@ -108,7 +136,7 @@
       {"call": "documents.import_files", "args": [["sample"], {"$var": "group"}], "expect": {"$nonempty": true}, "save": {"import": ""}},
       {"call": "jobs.watch_job", "args": [{"$var": "import"}], "expect": {"$nonempty": true}, "save": {"observer": ""}},
       {"call": "stream.cancel", "args": [{"$var": "observer"}], "expect": null},
-      {"call": "stream.drain", "args": [{"$var": "observer"}], "events": {"mode": "exact", "sequence": [{"StateChanged": {"state": {"Paused": {"reason": "Background"}}}}, {"ProgressChanged": {"progress": {"done": 0, "total": 1, "unit": "Files"}}}, null]}}
+      {"call": "stream.drain", "args": [{"$var": "observer"}], "events": {"mode": "exact", "sequence": [{"StateChanged": {"state": {"status": {"code": 10300, "retryable": false}}}}, {"ProgressChanged": {"progress": {"done": 0, "total": 1, "unit": "Files"}}}, null]}}
     ]
   }
 ]

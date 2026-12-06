@@ -6,21 +6,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use mk_ports::status;
 use sha2::{Digest, Sha256};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
 use tokio::sync::Mutex as AsyncMutex;
 
 use crate::adapters::{AdapterError, FileSource, FolderSource};
-use crate::error::{fail, CoreError, CoreResult, ErrorCode, ErrorInfo};
+use crate::error::{fail, CoreError, CoreResult, Status};
 use crate::state::*;
 use crate::types::*;
 use crate::validation::{BaseUrl, Limit, ModelInput, Name, ValidPage};
-
-fn info_of(e: AdapterError) -> ErrorInfo {
-    match CoreError::from(e) {
-        CoreError::Failure { info } => info,
-    }
-}
 
 /// 适配器是阻塞调用，放到 core 自己的阻塞线程池里（§13.2 第 1 条）
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {

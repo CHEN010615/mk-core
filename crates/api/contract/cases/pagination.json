@@ -11,10 +11,10 @@
       {"call": "documents.list_documents", "args": [{"group_id": null, "name_contains": null, "sort": "ImportedAtDesc"}, {"cursor": null, "limit": 1}], "expect": {"items": [{"id": {"$nonempty": true}}], "next_cursor": {"$nonempty": true}}, "save": {"cursor": "/next_cursor", "doc": "/items/0/id"}},
       {"call": "documents.list_documents", "args": [{"group_id": null, "name_contains": null, "sort": "ImportedAtDesc"}, {"cursor": {"$var": "cursor"}, "limit": 1}], "expect": {"items": [{"id": {"$not": {"$var": "doc"}}}], "next_cursor": {"$nonempty": true}}},
       {"call": "history.list_history", "args": [{"cursor": null, "limit": 1}], "expect": {"items": [{"$any": true}], "next_cursor": {"$nonempty": true}}},
-      {"call": "documents.list_documents", "args": [{"group_id": null, "name_contains": null, "sort": "ImportedAtDesc"}, {"cursor": null, "limit": 0}], "expect": {"error": {"code": "InvalidArgument", "retryable": false}}},
-      {"call": "documents.list_documents", "args": [{"group_id": null, "name_contains": null, "sort": "ImportedAtDesc"}, {"cursor": null, "limit": 201}], "expect": {"error": {"code": "InvalidArgument", "retryable": false}}},
-      {"call": "history.list_history", "args": [{"cursor": null, "limit": 0}], "expect": {"error": {"code": "InvalidArgument", "retryable": false}}},
-      {"call": "history.list_history", "args": [{"cursor": null, "limit": 201}], "expect": {"error": {"code": "InvalidArgument", "retryable": false}}}
+      {"call": "documents.list_documents", "args": [{"group_id": null, "name_contains": null, "sort": "ImportedAtDesc"}, {"cursor": null, "limit": 0}], "expect": {"error": {"code": 40000, "retryable": false}}},
+      {"call": "documents.list_documents", "args": [{"group_id": null, "name_contains": null, "sort": "ImportedAtDesc"}, {"cursor": null, "limit": 201}], "expect": {"error": {"code": 40000, "retryable": false}}},
+      {"call": "history.list_history", "args": [{"cursor": null, "limit": 0}], "expect": {"error": {"code": 40000, "retryable": false}}},
+      {"call": "history.list_history", "args": [{"cursor": null, "limit": 201}], "expect": {"error": {"code": 40000, "retryable": false}}}
     ]
   }
 ]

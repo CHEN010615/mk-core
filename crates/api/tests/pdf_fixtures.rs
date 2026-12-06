@@ -1,3 +1,4 @@
+use mk_ports::status;
 use mkcore::*;
 use serde_json::Value;
 
@@ -83,7 +84,7 @@ async fn live_and_seeded_citations_use_sample_pdf_coordinates() {
             break turn;
         }
     };
-    assert!(matches!(turn.status, TurnStatus::Complete));
+    assert_eq!(turn.status.status.code, status::OK);
     assert!(!turn.citations.is_empty());
     for citation in &turn.citations {
         assert_pdf_hit(&core, citation.source.as_ref().unwrap()).await;

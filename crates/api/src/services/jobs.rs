@@ -18,30 +18,24 @@ impl JobService {
 
     pub async fn get_job(&self, id: String) -> CoreResult<JobInfo> {
         let st = self.sh.lock();
-        let i = st
-            .job_idx(&id)
-            .ok_or_else(|| fail(ErrorCode::NotFound, "job"))?;
+        let i = st.job_idx(&id).ok_or_else(|| fail(status::NOT_FOUND))?;
         Ok(st.jobs[i].info.clone())
     }
 
     /// 任务结束（含失败、取消）后才能取
     pub async fn job_result(&self, id: String) -> CoreResult<JobResult> {
         let st = self.sh.lock();
-        let i = st
-            .job_idx(&id)
-            .ok_or_else(|| fail(ErrorCode::NotFound, "job"))?;
+        let i = st.job_idx(&id).ok_or_else(|| fail(status::NOT_FOUND))?;
         let j = &st.jobs[i];
         if !j.info.state.is_finished() {
-            return Err(fail(ErrorCode::JobNotFinished, "任务还没结束"));
+            return Err(fail(status::JOB_NOT_FINISHED));
         }
         Ok(j.result.as_ref().expect("已结束的任务必须写入结果").clone())
     }
 
     pub async fn cancel_job(&self, id: String) -> CoreResult<()> {
         self.sh.with(|st| {
-            let i = st
-                .job_idx(&id)
-                .ok_or_else(|| fail(ErrorCode::NotFound, "job"))?;
+            let i = st.job_idx(&id).ok_or_else(|| fail(status::NOT_FOUND))?;
             if st.jobs[i].info.state.is_finished() {
                 return Ok(());
             }
@@ -60,7 +54,8 @@ impl JobService {
                         let di = st
                             .doc_idx(&d)
                             .expect("队列仅引用现存文档，删除文档时同步移出队列");
-                        st.docs[di].emb = EmbeddingState::NotEmbedded;
+                        st.docs[di].emb =
+                            EmbeddingState::without_progress(Status::new(status::NOT_STARTED));
                     }
                     st.jobs[i].result = Some(JobResult::Embed {
                         failed_docs: vec![],
@@ -78,7 +73,7 @@ impl JobService {
                         .iter_mut()
                         .find(|m| m.id == model_id)
                         .expect("下载任务的模型来自固定目录");
-                    m.download = DownloadState::NotDownloaded;
+                    m.download = DownloadState::without_progress(status::NOT_STARTED);
                     st.jobs[i].result = Some(JobResult::DownloadModel);
                     // 依赖这个下载的向量化任务以 ModelDownloadFailed 结束（§10.3）
                     for k in 0..st.jobs.len() {
@@ -90,30 +85,19 @@ impl JobService {
                                 let di = st
                                     .doc_idx(&d)
                                     .expect("队列仅引用现存文档，删除文档时同步移出队列");
-                                st.docs[di].emb = EmbeddingState::Failed {
-                                    error: ErrorInfo::new(
-                                        ErrorCode::ModelDownloadFailed,
-                                        "下载被取消",
-                                    ),
-                                };
+                                st.docs[di].emb = EmbeddingState::without_progress(Status::new(
+                                    status::MODEL_DOWNLOAD_FAILED,
+                                ));
                             }
                             st.jobs[k].result = Some(JobResult::Embed {
                                 failed_docs: vec![],
                             });
-                            st.set_job_state(
-                                k,
-                                JobState::Failed {
-                                    error: ErrorInfo::new(
-                                        ErrorCode::ModelDownloadFailed,
-                                        "下载被取消",
-                                    ),
-                                },
-                            );
+                            st.set_job_state(k, JobState::new(status::MODEL_DOWNLOAD_FAILED));
                         }
                     }
                 }
             }
-            st.set_job_state(i, JobState::Cancelled);
+            st.set_job_state(i, JobState::new(status::CANCELLED));
             st.dirty.extend([
                 DataChange::Documents,
                 DataChange::Libraries,
@@ -128,11 +112,9 @@ impl JobService {
     /// 用户看过结果后调用，之后不再出现在 list_jobs
     pub async fn dismiss_job(&self, id: String) -> CoreResult<()> {
         self.sh.with(|st| {
-            let i = st
-                .job_idx(&id)
-                .ok_or_else(|| fail(ErrorCode::NotFound, "job"))?;
+            let i = st.job_idx(&id).ok_or_else(|| fail(status::NOT_FOUND))?;
             if !st.jobs[i].info.state.is_finished() {
-                return Err(fail(ErrorCode::JobNotFinished, "任务还没结束"));
+                return Err(fail(status::JOB_NOT_FINISHED));
             }
             st.jobs[i].dismissed = true;
             st.dirty.insert(DataChange::Jobs);
@@ -145,13 +127,11 @@ impl JobService {
         let model_finished = self.sh.with(|st| {
             st.background = true;
             for i in 0..st.jobs.len() {
-                if matches!(st.jobs[i].info.state, JobState::Queued | JobState::Running) {
-                    st.set_job_state(
-                        i,
-                        JobState::Paused {
-                            reason: PauseReason::Background,
-                        },
-                    );
+                if matches!(
+                    st.jobs[i].info.state.status.code,
+                    status::QUEUED | status::RUNNING
+                ) {
+                    st.set_job_state(i, JobState::new(status::PAUSED_BACKGROUND));
                 }
             }
             Ok(st.model_finished.clone())
@@ -181,12 +161,8 @@ impl JobService {
         self.sh.with(|st| {
             st.background = false;
             for i in 0..st.jobs.len() {
-                if st.jobs[i].info.state
-                    == (JobState::Paused {
-                        reason: PauseReason::Background,
-                    })
-                {
-                    st.set_job_state(i, JobState::Queued);
+                if st.jobs[i].info.state.status.code == status::PAUSED_BACKGROUND {
+                    st.set_job_state(i, JobState::new(status::QUEUED));
                 }
             }
             Ok(())
@@ -201,7 +177,9 @@ impl JobService {
         &self,
         _work: crate::adapters::BackgroundWork,
     ) -> CoreResult<BackgroundRunOutcome> {
-        Ok(BackgroundRunOutcome::Finished)
+        Ok(BackgroundRunOutcome {
+            status: Status::new(status::OK),
+        })
     }
 }
 
@@ -221,7 +199,7 @@ impl JobService {
         })
     }
 
-    /// 系统给的后台时间即将用完时调用：立即停止所有生成，已生成的部分以 Failed { NetworkInterrupted } 保存
+    /// 系统给的后台时间即将用完时调用：立即停止所有生成，已生成的部分以 50401 保存。
     pub fn suspend_streams(&self) {
         for a in self.sh.lock().active.values() {
             a.ctl.interrupt.store(true, Ordering::SeqCst);

@@ -4,22 +4,27 @@ use std::collections::BTreeSet;
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
+use mk_ports::status;
 use mkcore::*;
-use serde::Deserialize;
 use support::{open, Resolver, Sched, Secrets};
 
 #[derive(Default)]
-struct Coverage(BTreeSet<String>);
+struct Coverage(BTreeSet<u32>);
 
 impl Coverage {
-    fn record(&mut self, error: ErrorInfo, expected: ErrorCode) {
-        assert_eq!(error.code, expected);
-        assert_eq!(error.retryable, expected.retryable());
-        self.0.insert(format!("{:?}", error.code));
+    fn record(&mut self, error: Status, expected: u32) {
+        assert_eq!(
+            error,
+            Status {
+                code: expected,
+                retryable: status::retryable(expected)
+            }
+        );
+        self.0.insert(error.code);
     }
 
-    fn record_result<T>(&mut self, result: CoreResult<T>, expected: ErrorCode) {
-        let Err(CoreError::Failure { info }) = result else {
+    fn record_result<T>(&mut self, result: CoreResult<T>, expected: u32) {
+        let Err(CoreError::Failure { status: info }) = result else {
             panic!("expected {expected:?}, got success");
         };
         self.record(info, expected);
@@ -93,7 +98,9 @@ async fn import_outcome(core: &Core, id: &str) -> ImportOutcome {
         // A cancelled job publishes its terminal state before the file closes.
         loop {
             match jobs.job_result(id.into()).await {
-                Err(CoreError::Failure { info }) if info.code == ErrorCode::JobNotFinished => {
+                Err(CoreError::Failure { status: info })
+                    if info.code == status::JOB_NOT_FINISHED =>
+                {
                     tokio::time::sleep(Duration::from_millis(5)).await;
                 }
                 result => break result.unwrap(),
@@ -112,17 +119,15 @@ async fn import_outcome(core: &Core, id: &str) -> ImportOutcome {
 async fn import_document(core: &Core, name: &'static str) -> String {
     let job = start_import(core, Pdf::input(name)).await;
     let outcome = import_outcome(core, &job).await;
-    let ImportOutcome::Imported { doc_id } = outcome else {
-        panic!("expected imported document, got {outcome:?}");
-    };
-    doc_id
+    assert_eq!(outcome.status.code, status::OK);
+    assert!(outcome.existing_doc_id.is_none() && outcome.existing_name.is_none());
+    outcome.doc_id.expect("imported document ID")
 }
 
-fn import_failure(coverage: &mut Coverage, outcome: ImportOutcome, code: ErrorCode) {
-    let ImportOutcome::Failed { error } = outcome else {
-        panic!("expected {code:?}, got {outcome:?}");
-    };
-    coverage.record(error, code);
+fn import_failure(coverage: &mut Coverage, outcome: ImportOutcome, code: u32) {
+    assert!(outcome.doc_id.is_none());
+    assert!(outcome.existing_doc_id.is_none() && outcome.existing_name.is_none());
+    coverage.record(outcome.status, code);
 }
 
 async fn errors_scenario_reports_pdf_failures_in_import_results(coverage: &mut Coverage) {
@@ -131,11 +136,11 @@ async fn errors_scenario_reports_pdf_failures_in_import_results(coverage: &mut C
     let normal = open("/tmp/mk-a3-default-pdf", "default").await;
     normal.jobs().enter_foreground().await.unwrap();
     for (name, expected) in [
-        ("fake-encrypted.pdf", ErrorCode::PdfEncrypted),
-        ("fake-corrupted.pdf", ErrorCode::PdfCorrupted),
-        ("fake-no-text.pdf", ErrorCode::PdfNoText),
-        ("fake-internal.pdf", ErrorCode::Internal),
-        ("fake-storage-full.pdf", ErrorCode::StorageFull),
+        ("fake-encrypted.pdf", status::PDF_ENCRYPTED),
+        ("fake-corrupted.pdf", status::PDF_CORRUPTED),
+        ("fake-no-text.pdf", status::PDF_NO_TEXT),
+        ("fake-internal.pdf", status::INTERNAL),
+        ("fake-storage-full.pdf", status::STORAGE_FULL),
     ] {
         let id = start_import(&core, Pdf::input(name)).await;
         import_failure(coverage, import_outcome(&core, &id).await, expected);
@@ -148,20 +153,35 @@ async fn imports_surface_adapter_errors_and_non_pdf_content(coverage: &mut Cover
     core.jobs().enter_foreground().await.unwrap();
     for (file, expected) in [
         (
-            Pdf::new("unreadable.pdf", Err(AdapterError::NotFound)),
-            ErrorCode::FileUnreadable,
+            Pdf::new(
+                "unreadable.pdf",
+                Err(AdapterError::Failure {
+                    code: status::NOT_FOUND,
+                }),
+            ),
+            status::FILE_UNREADABLE,
         ),
         (
-            Pdf::new("permission.pdf", Err(AdapterError::PermissionDenied)),
-            ErrorCode::FilePermissionDenied,
+            Pdf::new(
+                "permission.pdf",
+                Err(AdapterError::Failure {
+                    code: status::FILE_PERMISSION_DENIED,
+                }),
+            ),
+            status::FILE_PERMISSION_DENIED,
         ),
         (
-            Pdf::new("cloud.pdf", Err(AdapterError::NotDownloaded)),
-            ErrorCode::FileNotDownloaded,
+            Pdf::new(
+                "cloud.pdf",
+                Err(AdapterError::Failure {
+                    code: status::FILE_NOT_DOWNLOADED,
+                }),
+            ),
+            status::FILE_NOT_DOWNLOADED,
         ),
         (
             Pdf::new("misnamed.pdf", Ok(b"not a PDF".to_vec())),
-            ErrorCode::NotPdf,
+            status::NOT_PDF,
         ),
     ] {
         let id = start_import(&core, file).await;
@@ -182,33 +202,33 @@ async fn cancelling_an_active_import_reports_the_discarded_file(coverage: &mut C
     jobs.cancel_job(id.clone()).await.unwrap();
     let pending = jobs.job_result(id.clone()).await;
     resume.send(()).unwrap();
-    coverage.record_result(pending, ErrorCode::JobNotFinished);
+    coverage.record_result(pending, status::JOB_NOT_FINISHED);
     import_failure(
         coverage,
         import_outcome(&core, &id).await,
-        ErrorCode::Cancelled,
+        status::CANCELLED,
     );
-    assert!(matches!(
-        jobs.get_job(id).await.unwrap().state,
-        JobState::Cancelled
-    ));
+    assert_eq!(
+        jobs.get_job(id).await.unwrap().state.status.code,
+        status::CANCELLED
+    );
     assert_eq!(
         core.groups().list_groups().await.unwrap()[0].document_count,
         0
     );
 }
 
-const CONNECTION_FAILURES: [(&str, ErrorCode); 10] = [
-    ("fake-api-key-invalid", ErrorCode::ApiKeyInvalid),
-    ("fake-rate-limited", ErrorCode::RateLimited),
-    ("fake-model-not-found", ErrorCode::ProviderModelNotFound),
-    ("fake-content-rejected", ErrorCode::ContentRejected),
-    ("fake-provider-unavailable", ErrorCode::ProviderUnavailable),
-    ("fake-provider-error", ErrorCode::ProviderError),
-    ("fake-network-unavailable", ErrorCode::NetworkUnavailable),
-    ("fake-network-timeout", ErrorCode::NetworkTimeout),
-    ("fake-network-interrupted", ErrorCode::NetworkInterrupted),
-    ("fake-tls-error", ErrorCode::TlsError),
+const CONNECTION_FAILURES: [(&str, u32); 10] = [
+    ("fake-api-key-invalid", status::API_KEY_INVALID),
+    ("fake-rate-limited", status::RATE_LIMITED),
+    ("fake-model-not-found", status::PROVIDER_MODEL_NOT_FOUND),
+    ("fake-content-rejected", status::CONTENT_REJECTED),
+    ("fake-provider-unavailable", status::PROVIDER_UNAVAILABLE),
+    ("fake-provider-error", status::PROVIDER_ERROR),
+    ("fake-network-unavailable", status::NETWORK_UNAVAILABLE),
+    ("fake-network-timeout", status::NETWORK_TIMEOUT),
+    ("fake-network-interrupted", status::NETWORK_INTERRUPTED),
+    ("fake-tls-error", status::TLS_ERROR),
 ];
 
 fn connection(model_name: &str) -> ConnectionTest {
@@ -230,27 +250,35 @@ async fn errors_scenario_reports_connection_failures_without_network(coverage: &
             .test_connection(connection(model))
             .await
             .unwrap();
-        assert!(!result.ok, "{model} unexpectedly passed");
         assert!(result.latency_ms.is_none());
-        let error = result.error.unwrap();
-        assert!(!error.detail.contains("fake-key"));
-        coverage.record(error, code);
-        assert!(
-            normal
-                .providers()
-                .test_connection(connection(model))
-                .await
-                .unwrap()
-                .ok
-        );
-    }
-    assert!(
-        core.providers()
-            .test_connection(connection("normal-model"))
+        coverage.record(result.status, code);
+        let success = normal
+            .providers()
+            .test_connection(connection(model))
             .await
-            .unwrap()
-            .ok
+            .unwrap();
+        assert_eq!(
+            success.status,
+            Status {
+                code: status::OK,
+                retryable: false
+            }
+        );
+        assert!(success.latency_ms.is_some());
+    }
+    let success = core
+        .providers()
+        .test_connection(connection("normal-model"))
+        .await
+        .unwrap();
+    assert_eq!(
+        success.status,
+        Status {
+            code: status::OK,
+            retryable: false
+        }
     );
+    assert!(success.latency_ms.is_some());
 }
 
 async fn collect_answer(stream: Arc<AnswerStream>, question: &str) -> (String, Turn) {
@@ -290,7 +318,7 @@ async fn errors_scenario_ends_failed_turns_and_keeps_partial_answers(coverage: &
         .unwrap();
     for (marker, code) in CONNECTION_FAILURES
         .into_iter()
-        .chain([("fake-context-too-small", ErrorCode::ContextTooSmall)])
+        .chain([("fake-context-too-small", status::CONTEXT_TOO_SMALL)])
     {
         let stream = core
             .chats()
@@ -298,29 +326,22 @@ async fn errors_scenario_ends_failed_turns_and_keeps_partial_answers(coverage: &
             .await
             .unwrap();
         let (deltas, turn) = collect_answer(stream, marker).await;
-        let TurnStatus::Failed { error } = turn.status else {
-            panic!("expected {code:?}, got {:?}", turn.status);
-        };
-        let partial = matches!(code, ErrorCode::RateLimited | ErrorCode::NetworkInterrupted);
+        let partial = matches!(code, status::RATE_LIMITED | status::NETWORK_INTERRUPTED);
         assert_eq!(!deltas.is_empty(), partial);
         assert_eq!(turn.answer, deltas);
-        assert!(!error.detail.contains(marker));
         let saved = core.chats().get_chat(chat.id.clone()).await.unwrap();
         let saved = saved.turns.last().unwrap();
         assert_eq!(saved.id, turn.id);
         assert_eq!(saved.answer, deltas);
-        let TurnStatus::Failed { error: saved_error } = &saved.status else {
-            panic!("failed turn was not saved");
-        };
-        assert_eq!(saved_error.code, error.code);
-        coverage.record(error, code);
+        assert_eq!(saved.status.status, turn.status.status);
+        coverage.record(turn.status.status, code);
         let stream = normal
             .chats()
             .ask(normal_chat.id.clone(), marker.into())
             .await
             .unwrap();
         let (complete, turn) = collect_answer(stream, marker).await;
-        assert!(matches!(turn.status, TurnStatus::Complete));
+        assert_eq!(turn.status.status.code, status::OK);
         assert!(!complete.is_empty());
         if partial {
             assert!(complete.starts_with(&deltas) && complete.len() > deltas.len());
@@ -329,7 +350,7 @@ async fn errors_scenario_ends_failed_turns_and_keeps_partial_answers(coverage: &
     let near_match = "fake-rate-limited ";
     let stream = core.chats().ask(chat.id, near_match.into()).await.unwrap();
     let (_, turn) = collect_answer(stream, near_match).await;
-    assert!(matches!(turn.status, TurnStatus::Complete));
+    assert_eq!(turn.status.status.code, status::OK);
 }
 
 async fn invalid_group_operations_report_natural_errors(coverage: &mut Coverage) {
@@ -337,21 +358,18 @@ async fn invalid_group_operations_report_natural_errors(coverage: &mut Coverage)
     let groups = core.groups();
     coverage.record_result(
         groups.delete_group("missing".into()).await,
-        ErrorCode::NotFound,
+        status::NOT_FOUND,
     );
     coverage.record_result(
         groups.create_group(" ".into()).await,
-        ErrorCode::InvalidArgument,
+        status::INVALID_ARGUMENT,
     );
     groups.create_group("Existing".into()).await.unwrap();
     coverage.record_result(
         groups.create_group("Existing".into()).await,
-        ErrorCode::NameConflict,
+        status::NAME_CONFLICT,
     );
-    coverage.record_result(
-        groups.delete_group(GROUP.into()).await,
-        ErrorCode::NotAllowed,
-    );
+    coverage.record_result(groups.delete_group(GROUP.into()).await, status::NOT_ALLOWED);
 }
 
 async fn chat_and_search_preconditions_report_natural_errors(coverage: &mut Coverage) {
@@ -366,7 +384,7 @@ async fn chat_and_search_preconditions_report_natural_errors(coverage: &mut Cove
     stream.next().await.expect("active turn");
     let pending = chats.ask(chat.id.clone(), "next".into()).await;
     stream.cancel();
-    coverage.record_result(pending, ErrorCode::ChatBusy);
+    coverage.record_result(pending, status::CHAT_BUSY);
     tokio::time::timeout(TIMEOUT, async { while stream.next().await.is_some() {} })
         .await
         .unwrap();
@@ -384,12 +402,12 @@ async fn chat_and_search_preconditions_report_natural_errors(coverage: &mut Cove
         core.search()
             .search(LIBRARY.into(), "query".into(), 5)
             .await,
-        ErrorCode::LibraryEmpty,
+        status::LIBRARY_EMPTY,
     );
     libraries.delete_library(LIBRARY.into()).await.unwrap();
     coverage.record_result(
         chats.ask(chat.id, "ordinary".into()).await,
-        ErrorCode::ChatReadOnly,
+        status::CHAT_READ_ONLY,
     );
 
     let empty = open("/tmp/mk-a3-errors-privacy", "empty").await;
@@ -407,7 +425,7 @@ async fn chat_and_search_preconditions_report_natural_errors(coverage: &mut Cove
         .id;
     coverage.record_result(
         empty.chats().create_chat(library_id.clone(), None).await,
-        ErrorCode::ModelNotConfigured,
+        status::MODEL_NOT_CONFIGURED,
     );
     let provider = empty.providers().list_providers().await.unwrap().remove(0);
     let model = ModelRef {
@@ -421,7 +439,7 @@ async fn chat_and_search_preconditions_report_natural_errors(coverage: &mut Cove
         .unwrap();
     coverage.record_result(
         empty.chats().ask(chat.id.clone(), "ordinary".into()).await,
-        ErrorCode::PrivacyNoticeRequired,
+        status::PRIVACY_NOTICE_REQUIRED,
     );
     empty
         .providers()
@@ -430,7 +448,7 @@ async fn chat_and_search_preconditions_report_natural_errors(coverage: &mut Cove
         .unwrap();
     coverage.record_result(
         empty.chats().ask(chat.id, "ordinary".into()).await,
-        ErrorCode::ApiKeyMissing,
+        status::API_KEY_MISSING,
     );
 }
 
@@ -446,7 +464,7 @@ async fn a_second_model_switch_conflicts(coverage: &mut Coverage) {
         .unwrap()
         .id;
     models.switch_model(id.clone()).await.unwrap();
-    coverage.record_result(models.switch_model(id).await, ErrorCode::JobConflict);
+    coverage.record_result(models.switch_model(id).await, status::JOB_CONFLICT);
 }
 
 fn config(root: &str, scenario: &str) -> CoreConfig {
@@ -474,19 +492,27 @@ struct LockedSecrets;
 
 impl SecretStore for LockedSecrets {
     fn get(&self, _: String) -> Result<Option<String>, AdapterError> {
-        Err(AdapterError::Unavailable)
+        Err(AdapterError::Failure {
+            code: status::SECRET_UNAVAILABLE,
+        })
     }
 
     fn set(&self, _: String, _: String) -> Result<(), AdapterError> {
-        Err(AdapterError::Unavailable)
+        Err(AdapterError::Failure {
+            code: status::SECRET_UNAVAILABLE,
+        })
     }
 
     fn delete(&self, _: String) -> Result<(), AdapterError> {
-        Err(AdapterError::Unavailable)
+        Err(AdapterError::Failure {
+            code: status::SECRET_UNAVAILABLE,
+        })
     }
 
     fn list_keys(&self) -> Result<Vec<String>, AdapterError> {
-        Err(AdapterError::Unavailable)
+        Err(AdapterError::Failure {
+            code: status::SECRET_UNAVAILABLE,
+        })
     }
 }
 
@@ -496,19 +522,19 @@ async fn open_reports_storage_and_secret_errors(coverage: &mut Coverage) {
     let core = open(root, "empty").await;
     coverage.record_result(
         open_with(config(root, "empty"), secrets.clone()).await,
-        ErrorCode::StorageLocked,
+        status::STORAGE_LOCKED,
     );
     drop(core);
     coverage.record_result(
         open_with(config(root, "empty"), Arc::new(LockedSecrets)).await,
-        ErrorCode::SecretUnavailable,
+        status::SECRET_UNAVAILABLE,
     );
 
     let mut request = config(root, "errors");
     request.data_dir = format!("{root}/fake-storage-corrupted");
     coverage.record_result(
         open_with(request.clone(), secrets.clone()).await,
-        ErrorCode::StorageCorrupted,
+        status::STORAGE_CORRUPTED,
     );
     request.fake.as_mut().unwrap().scenario = "default".into();
     open_with(request, secrets).await.unwrap();
@@ -545,25 +571,21 @@ async fn model_failures_mark_documents_and_retry_failed_recovers(coverage: &mut 
     for (name, download_error, embed_code) in [
         (
             "fake-model-download-failed.pdf",
-            Some(ErrorCode::ModelDownloadFailed),
-            ErrorCode::ModelDownloadFailed,
+            Some(status::MODEL_DOWNLOAD_FAILED),
+            status::MODEL_DOWNLOAD_FAILED,
         ),
         (
             "fake-model-checksum-mismatch.pdf",
-            Some(ErrorCode::ModelChecksumMismatch),
-            ErrorCode::ModelDownloadFailed,
+            Some(status::MODEL_CHECKSUM_MISMATCH),
+            status::MODEL_DOWNLOAD_FAILED,
         ),
         (
             "fake-model-not-downloaded.pdf",
             None,
-            ErrorCode::ModelNotDownloaded,
+            status::MODEL_NOT_DOWNLOADED,
         ),
-        (
-            "fake-embedding-failed.pdf",
-            None,
-            ErrorCode::EmbeddingFailed,
-        ),
-        ("fake-out-of-memory.pdf", None, ErrorCode::OutOfMemory),
+        ("fake-embedding-failed.pdf", None, status::EMBEDDING_FAILED),
+        ("fake-out-of-memory.pdf", None, status::OUT_OF_MEMORY),
     ] {
         let (doc, change) = add_for_embedding(&core, name).await;
         if let Some(code) = download_error {
@@ -572,27 +594,23 @@ async fn model_failures_mark_documents_and_retry_failed_recovers(coverage: &mut 
                 .as_deref()
                 .expect("download job for the marker");
             let state = finished_job(&core, job).await;
-            let JobState::Failed { error } = state else {
-                panic!("expected failed download, got {state:?}");
-            };
-            coverage.record(error, code);
-            assert!(matches!(
+            coverage.record(state.status, code);
+            assert_eq!(
                 core.embedding_models()
                     .current_model()
                     .await
                     .unwrap()
-                    .download,
-                DownloadState::NotDownloaded
-            ));
+                    .download
+                    .status
+                    .code,
+                status::NOT_STARTED
+            );
         } else {
             assert!(change.download_job.is_none());
         }
         let embed_job = change.embed_job.as_deref().unwrap();
         let state = finished_job(&core, embed_job).await;
-        let JobState::Failed { error } = state else {
-            panic!("expected failed embedding job, got {state:?}");
-        };
-        coverage.record(error, embed_code.clone());
+        coverage.record(state.status, embed_code);
         let JobResult::Embed { failed_docs } =
             core.jobs().job_result(embed_job.into()).await.unwrap()
         else {
@@ -605,53 +623,51 @@ async fn model_failures_mark_documents_and_retry_failed_recovers(coverage: &mut 
             .await
             .unwrap()
             .embedding;
-        let EmbeddingState::Failed { error } = state else {
-            panic!("expected failed document, got {state:?}");
-        };
-        coverage.record(error, embed_code);
+        coverage.record(state.status, embed_code);
+        assert!(state.done_chunks.is_none() && state.total_chunks.is_none());
         let retry = core
             .libraries()
             .retry_failed(change.library.id)
             .await
             .unwrap();
-        assert!(matches!(
-            finished_job(&core, retry.embed_job.as_deref().unwrap()).await,
-            JobState::Completed
-        ));
         assert_eq!(
-            core.documents().get_document(doc).await.unwrap().embedding,
-            EmbeddingState::Embedded
+            finished_job(&core, retry.embed_job.as_deref().unwrap())
+                .await
+                .status
+                .code,
+            status::OK
+        );
+        assert_eq!(
+            core.documents()
+                .get_document(doc)
+                .await
+                .unwrap()
+                .embedding
+                .status
+                .code,
+            status::OK
         );
 
         let (doc, change) = add_for_embedding(&normal, name).await;
         assert!(change.download_job.is_none());
-        assert!(matches!(
-            finished_job(&normal, change.embed_job.as_deref().unwrap()).await,
-            JobState::Completed
-        ));
+        assert_eq!(
+            finished_job(&normal, change.embed_job.as_deref().unwrap())
+                .await
+                .status
+                .code,
+            status::OK
+        );
         assert_eq!(
             normal
                 .documents()
                 .get_document(doc)
                 .await
                 .unwrap()
-                .embedding,
-            EmbeddingState::Embedded
+                .embedding
+                .status
+                .code,
+            status::OK
         );
-    }
-}
-
-#[derive(Debug, thiserror::Error)]
-#[error("unknown error code")]
-struct UnknownErrorCode(&'static [&'static str]);
-
-impl serde::de::Error for UnknownErrorCode {
-    fn custom<T: std::fmt::Display>(message: T) -> Self {
-        panic!("unexpected enum decoding error: {message}");
-    }
-
-    fn unknown_variant(_: &str, expected: &'static [&'static str]) -> Self {
-        Self(expected)
     }
 }
 
@@ -667,7 +683,7 @@ async fn an_answer_stream_keeps_its_session_until_finished() {
     let stream = core.chats().ask(chat.id, question.into()).await.unwrap();
     drop(core);
     let (_, turn) = collect_answer(stream, question).await;
-    assert!(matches!(turn.status, TurnStatus::Complete));
+    assert_eq!(turn.status.status.code, status::OK);
 }
 
 #[tokio::test]
@@ -684,15 +700,8 @@ async fn all_frozen_error_codes_have_scenarios() {
     a_second_model_switch_conflicts(&mut coverage).await;
     open_reports_storage_and_secret_errors(&mut coverage).await;
 
-    // Serde supplies the complete variant inventory when it sees an unknown code.
-    let unknown = serde::de::value::StrDeserializer::<UnknownErrorCode>::new("__unknown__");
-    let variants = ErrorCode::deserialize(unknown)
-        .unwrap_err()
-        .0
-        .iter()
-        .map(|code| (*code).to_owned())
-        .collect::<BTreeSet<_>>();
-    assert_eq!(coverage.0, variants);
+    // Keep one exercised scenario for each of the 41 general errors in docs/fake-scenarios.md.
+    assert_eq!(coverage.0.len(), 41, "observed statuses: {:?}", coverage.0);
 }
 
 #[tokio::test]
@@ -721,7 +730,7 @@ async fn failed_provider_deletion_reports_the_cleared_key() {
     let mut coverage = Coverage::default();
     coverage.record_result(
         providers.delete_custom_provider(provider.id.clone()).await,
-        ErrorCode::StorageFull,
+        status::STORAGE_FULL,
     );
     let remaining = providers
         .list_providers()

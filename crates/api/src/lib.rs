@@ -1,8 +1,10 @@
-//! mk-core 对外接口（UniFFI）。0.1.0 只有 Fake 实现（api-v0.md §14）。
+//! mk-core 对外接口（UniFFI）。当前只有 Fake 实现（api-v0.md §14）。
 
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
+
+use mk_ports::status;
 
 uniffi::setup_scaffolding!();
 
@@ -39,8 +41,8 @@ pub fn core_version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
 }
 
-/// 打开 core。同一个 data_dir 不能被两个 Core 同时打开，第二个返回 StorageLocked。
-/// 恢复的任务处于 Paused { Background } 状态，直到 App 调用 jobs().enter_foreground()。
+/// 打开 core。同一个 data_dir 不能被两个 Core 同时打开，第二个返回 42300。
+/// 恢复的任务处于 10300 状态，直到 App 调用 jobs().enter_foreground()。
 #[uniffi::export(async_runtime = "tokio")]
 pub async fn open_core(
     config: CoreConfig,
@@ -60,7 +62,7 @@ pub async fn open_core(
     fake.speed = speed;
     let dir = config.data_dir.clone();
     if dir.is_empty() {
-        return Err(fail(ErrorCode::InvalidArgument, "data_dir 为空"));
+        return Err(fail(status::INVALID_ARGUMENT));
     }
     let data_dir = PathBuf::from(&dir);
     if fake.scenario == "errors"
@@ -68,30 +70,23 @@ pub async fn open_core(
             .file_name()
             .is_some_and(|name| name == "fake-storage-corrupted")
     {
-        return Err(fail(ErrorCode::StorageCorrupted, "Fake 模拟快照损坏"));
+        return Err(fail(status::STORAGE_CORRUPTED));
     }
     if !open_dirs()
         .lock()
         .expect("data_dir 锁中毒，不能继续访问打开目录集合")
         .insert(dir.clone())
     {
-        return Err(fail(
-            ErrorCode::StorageLocked,
-            "data_dir 已被另一个 Core 打开",
-        ));
+        return Err(fail(status::STORAGE_LOCKED));
     }
     let prepared = (|| -> std::io::Result<()> {
         std::fs::create_dir_all(data_dir.join("files"))?;
         std::fs::create_dir_all(data_dir.join("samples"))?;
-        std::fs::write(data_dir.join("samples/sample.pdf"), fixtures::SAMPLE_PDF)?;
         std::fs::create_dir_all(&config.cache_dir)
     })();
-    if let Err(e) = prepared {
+    if prepared.is_err() {
         release_data_dir(&dir);
-        return Err(fail(
-            ErrorCode::StorageFull,
-            format!("准备数据目录失败：{:?}", e.kind()),
-        ));
+        return Err(fail(status::STORAGE_FULL));
     }
     let sh = match state::Shared::new(
         data_dir,
@@ -107,6 +102,9 @@ pub async fn open_core(
             return Err(error);
         }
     };
+    // 快照通过版本和完整性检查后才更新示例，避免打开旧快照时改写数据。
+    std::fs::write(sh.data_dir.join("samples/sample.pdf"), fixtures::SAMPLE_PDF)
+        .map_err(|_| fail(status::STORAGE_FULL))?;
 
     // 清理孤立的密钥，并恢复“已设置 Key”的标记（§13.2 第 5 条）
     let sh2 = sh.clone();

@@ -3,7 +3,8 @@ use std::pin::pin;
 use std::task::Poll;
 use std::time::Duration;
 
-use mkcore::{JobEvent, JobState, PauseReason};
+use mk_ports::status;
+use mkcore::JobEvent;
 
 mod support;
 
@@ -39,9 +40,7 @@ async fn cancelling_job_observation_drains_the_queue_and_leaves_the_job_running(
         while let Some(event) = live.next().await {
             if matches!(
                 event,
-                JobEvent::StateChanged {
-                    state: JobState::Completed
-                }
+                JobEvent::StateChanged { state } if state.status.code == status::OK
             ) {
                 return;
             }
@@ -51,17 +50,18 @@ async fn cancelling_job_observation_drains_the_queue_and_leaves_the_job_running(
     .await
     .expect("job completes independently of the cancelled observer");
     assert_eq!(
-        jobs.get_job(id).await.expect("read completed job").state,
-        JobState::Completed
+        jobs.get_job(id)
+            .await
+            .expect("read completed job")
+            .state
+            .status
+            .code,
+        status::OK
     );
 
     assert!(matches!(
         cancelled.next().await,
-        Some(JobEvent::StateChanged {
-            state: JobState::Paused {
-                reason: PauseReason::Background
-            }
-        })
+        Some(JobEvent::StateChanged { state }) if state.status.code == status::PAUSED_BACKGROUND
     ));
     assert!(matches!(
         cancelled.next().await,

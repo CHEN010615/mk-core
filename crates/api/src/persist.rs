@@ -5,12 +5,13 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+use mk_ports::status;
 use serde::{Deserialize, Serialize};
 
 use crate::state::{State, CHUNKS_PER_DOC, DEFAULT_GROUP_ID};
-use crate::{fail, CoreResult, ErrorCode, JobKind, JobResult};
+use crate::{fail, CoreResult, ImportItem, JobKind, JobResult, Status};
 
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 const SNAPSHOT: &str = "fake-state.json";
 const TEMPORARY: &str = "fake-state.tmp";
 
@@ -25,28 +26,70 @@ pub(crate) fn load(data_dir: &Path) -> CoreResult<Option<State>> {
     let bytes = match fs::read(data_dir.join(SNAPSHOT)) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => {
-            return Err(fail(
-                ErrorCode::StorageCorrupted,
-                format!("读取 Fake 快照失败：{:?}", error.kind()),
-            ));
+        Err(_) => {
+            return Err(fail(status::STORAGE_CORRUPTED));
         }
     };
-    let snapshot: Snapshot<State> = serde_json::from_slice(&bytes)
-        .map_err(|_| fail(ErrorCode::StorageCorrupted, "Fake 快照格式无效"))?;
+    let snapshot: Snapshot<State> =
+        serde_json::from_slice(&bytes).map_err(|_| fail(status::STORAGE_CORRUPTED))?;
     if snapshot.version != VERSION {
-        return Err(fail(ErrorCode::StorageCorrupted, "Fake 快照版本不匹配"));
+        return Err(fail(status::STORAGE_CORRUPTED));
     }
     if !valid(&snapshot.state) {
-        return Err(fail(ErrorCode::StorageCorrupted, "Fake 快照状态不一致"));
+        return Err(fail(status::STORAGE_CORRUPTED));
     }
-    recover_deletions(data_dir, &snapshot.state).map_err(|error| {
-        fail(
-            ErrorCode::StorageCorrupted,
-            format!("恢复 PDF 副本失败：{:?}", error.kind()),
-        )
-    })?;
+    recover_deletions(data_dir, &snapshot.state).map_err(|_| fail(status::STORAGE_CORRUPTED))?;
     Ok(Some(snapshot.state))
+}
+
+// A v2 snapshot can contain only statuses produced by the Fake service that saved it.
+const CHECKPOINT_FAILURES: &[u32] = &[status::INTERNAL, status::STORAGE_FULL];
+const CALLBACK_FAILURES: &[u32] = &[
+    status::FILE_UNREADABLE,
+    status::FILE_PERMISSION_DENIED,
+    status::FILE_NOT_DOWNLOADED,
+    status::SECRET_UNAVAILABLE,
+];
+const EMBEDDING_FAILURES: &[u32] = &[
+    status::MODEL_NOT_DOWNLOADED,
+    status::MODEL_DOWNLOAD_FAILED,
+    status::EMBEDDING_FAILED,
+    status::OUT_OF_MEMORY,
+];
+
+fn valid_status(value: Status, allowed: bool) -> bool {
+    allowed && value.retryable == status::retryable(value.code)
+}
+
+fn valid_progress<T>(code: u32, done: Option<T>, total: Option<T>) -> bool {
+    let running = code == status::RUNNING;
+    (done.is_some(), total.is_some()) == (running, running)
+}
+
+pub(crate) fn valid_import_item(item: &ImportItem) -> bool {
+    let outcome = &item.outcome;
+    let code = outcome.status.code;
+    let allowed = matches!(
+        code,
+        status::OK
+            | status::ALREADY_EXISTS
+            | status::SOURCE_GONE
+            | status::NOT_PROCESSED
+            | status::CANCELLED
+            | status::NOT_PDF
+            | status::PDF_CORRUPTED
+            | status::PDF_ENCRYPTED
+            | status::PDF_NO_TEXT
+    ) || CALLBACK_FAILURES.contains(&code)
+        || CHECKPOINT_FAILURES.contains(&code);
+    let imported = code == status::OK;
+    let skipped = code == status::ALREADY_EXISTS;
+    valid_status(outcome.status, allowed)
+        && (
+            outcome.doc_id.is_some(),
+            outcome.existing_doc_id.is_some(),
+            outcome.existing_name.is_some(),
+        ) == (imported, skipped, skipped)
 }
 
 fn numbered_id(id: &str, prefix: &str) -> bool {
@@ -72,10 +115,49 @@ fn valid(state: &State) -> bool {
     {
         return false;
     }
-    let document_paths_valid = state.docs.iter().all(|doc| {
+    let documents_valid = state.docs.iter().all(|doc| {
+        let embedding = &doc.emb;
+        let code = embedding.status.code;
+        let allowed = matches!(
+            code,
+            status::NOT_STARTED | status::QUEUED | status::RUNNING | status::OK
+        ) || EMBEDDING_FAILURES.contains(&code)
+            || CHECKPOINT_FAILURES.contains(&code);
         numbered_id(&doc.id, "doc-")
             && (doc.path == "samples/sample.pdf" || doc.path == format!("files/{}.pdf", doc.id))
             && groups.contains(doc.group_id.as_str())
+            && valid_status(embedding.status, allowed)
+            && valid_progress(code, embedding.done_chunks, embedding.total_chunks)
+    });
+    let model_statuses_valid = state.models.iter().all(|model| {
+        let download = &model.download;
+        let code = download.status.code;
+        valid_status(
+            download.status,
+            matches!(code, status::NOT_STARTED | status::RUNNING | status::OK),
+        ) && valid_progress(code, download.done_bytes, download.total_bytes)
+    });
+    let turn_statuses_valid = state.chats.iter().flat_map(|chat| &chat.turns).all(|turn| {
+        let value = turn.status.status;
+        let code = value.code;
+        let allowed = matches!(
+            code,
+            status::RUNNING
+                | status::OK
+                | status::CANCELLED
+                | status::CONTEXT_TOO_SMALL
+                | status::API_KEY_INVALID
+                | status::RATE_LIMITED
+                | status::PROVIDER_MODEL_NOT_FOUND
+                | status::CONTENT_REJECTED
+                | status::PROVIDER_UNAVAILABLE
+                | status::PROVIDER_ERROR
+                | status::NETWORK_UNAVAILABLE
+                | status::NETWORK_TIMEOUT
+                | status::NETWORK_INTERRUPTED
+                | status::TLS_ERROR
+        ) || CHECKPOINT_FAILURES.contains(&code);
+        valid_status(value, allowed)
     });
     let library_members_valid = state
         .libs
@@ -84,8 +166,13 @@ fn valid(state: &State) -> bool {
     let jobs_valid = state.jobs.iter().all(|job| {
         let pending_import = match (&job.info.kind, &job.result) {
             (JobKind::Import { .. }, None) => true,
-            (JobKind::Import { .. }, Some(JobResult::Import { .. }))
-            | (JobKind::Embed, Some(JobResult::Embed { .. }))
+            (JobKind::Import { .. }, Some(JobResult::Import { items })) => {
+                if !items.iter().all(valid_import_item) {
+                    return false;
+                }
+                false
+            }
+            (JobKind::Embed, Some(JobResult::Embed { .. }))
             | (JobKind::DownloadModel { .. }, Some(JobResult::DownloadModel))
             | (JobKind::SwitchModel { .. }, Some(JobResult::SwitchModel))
             | (_, None) => false,
@@ -98,9 +185,24 @@ fn valid(state: &State) -> bool {
             _ => true,
         };
         let progress = &job.info.progress;
+        let value = job.info.state.status;
+        let code = value.code;
+        let allowed = matches!(
+            code,
+            status::QUEUED
+                | status::RUNNING
+                | status::PAUSED_BACKGROUND
+                | status::PAUSED_PREEMPTED
+                | status::OK
+                | status::CANCELLED
+                | status::MODEL_CHECKSUM_MISMATCH
+        ) || EMBEDDING_FAILURES.contains(&code)
+            || CHECKPOINT_FAILURES.contains(&code)
+            || CALLBACK_FAILURES.contains(&code);
         numbered_id(&job.info.id, "job-")
             && model_valid
             && pending_import == job.import.is_some()
+            && valid_status(value, allowed)
             && job.info.state.is_finished() == job.result.is_some()
             && job
                 .import
@@ -110,7 +212,11 @@ fn valid(state: &State) -> bool {
             && (0..=progress.total).contains(&progress.done)
             && job.embed_queue.iter().all(|id| docs.contains(id.as_str()))
     });
-    document_paths_valid && library_members_valid && jobs_valid
+    documents_valid
+        && model_statuses_valid
+        && turn_statuses_valid
+        && library_members_valid
+        && jobs_valid
 }
 
 pub(crate) fn staged_deletion(path: &Path) -> PathBuf {
@@ -134,10 +240,7 @@ fn recover_deletions(data_dir: &Path, state: &State) -> io::Result<()> {
         if copied.contains(format!("files/{pdf}").as_str()) {
             let destination = files.join(pdf);
             if !entry.file_type()?.is_file() || destination.try_exists()? {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "PDF 暂存副本冲突",
-                ));
+                return Err(io::ErrorKind::InvalidData.into());
             }
             fs::rename(entry.path(), destination)?;
         } else {
@@ -152,7 +255,7 @@ pub(crate) fn save(data_dir: &Path, state: &State) -> CoreResult<()> {
         version: VERSION,
         state,
     })
-    .map_err(|_| fail(ErrorCode::Internal, "无法编码 Fake 快照"))?;
+    .map_err(|_| fail(status::INTERNAL))?;
 
     let temporary = data_dir.join(TEMPORARY);
     let write = || -> io::Result<()> {
@@ -162,19 +265,15 @@ pub(crate) fn save(data_dir: &Path, state: &State) -> CoreResult<()> {
         drop(file);
         fs::rename(temporary, data_dir.join(SNAPSHOT))
     };
-    write().map_err(|error| {
-        fail(
-            ErrorCode::StorageFull,
-            format!("写入 Fake 快照失败：{:?}", error.kind()),
-        )
-    })
+    write().map_err(|_| fail(status::STORAGE_FULL))
 }
 
 pub(crate) mod model_downloads {
+    use mk_ports::status;
     use serde::{de::Error, Deserialize, Deserializer, Serialize, Serializer};
 
     use crate::state::{catalog, ModelRec};
-    use crate::DownloadState;
+    use crate::{fail, DownloadState};
 
     pub fn serialize<S: Serializer>(models: &[ModelRec], serializer: S) -> Result<S::Ok, S::Error> {
         models
@@ -190,11 +289,11 @@ pub(crate) mod model_downloads {
         let saved = Vec::<(String, DownloadState)>::deserialize(deserializer)?;
         let mut models = catalog();
         if saved.len() != models.len() {
-            return Err(D::Error::custom("快照的模型目录长度不匹配"));
+            return Err(D::Error::custom(fail(status::STORAGE_CORRUPTED)));
         }
         for (model, (id, download)) in models.iter_mut().zip(saved) {
             if model.id != id {
-                return Err(D::Error::custom("快照的模型目录 ID 不匹配"));
+                return Err(D::Error::custom(fail(status::STORAGE_CORRUPTED)));
             }
             model.download = download;
         }

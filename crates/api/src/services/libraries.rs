@@ -8,13 +8,12 @@ fn expand(st: &State, selection: &[MemberSelection]) -> CoreResult<Vec<String>> 
     for s in selection {
         match s {
             MemberSelection::Document { id } => {
-                st.doc_idx(id)
-                    .ok_or_else(|| fail(ErrorCode::NotFound, "document"))?;
+                st.doc_idx(id).ok_or_else(|| fail(status::NOT_FOUND))?;
                 out.push(id.clone());
             }
             MemberSelection::Group { id } => {
                 if !st.groups.iter().any(|g| &g.id == id) {
-                    return Err(fail(ErrorCode::NotFound, "group"));
+                    return Err(fail(status::NOT_FOUND));
                 }
                 out.extend(
                     st.docs
@@ -40,9 +39,7 @@ impl VectorLibraryService {
 
     pub async fn get_library(&self, id: String) -> CoreResult<LibraryDetail> {
         let st = self.sh.lock();
-        let l = &st.libs[st
-            .lib_idx(&id)
-            .ok_or_else(|| fail(ErrorCode::NotFound, "library"))?];
+        let l = &st.libs[st.lib_idx(&id).ok_or_else(|| fail(status::NOT_FOUND))?];
         let mut members: Vec<LibraryMember> = l
             .members
             .iter()
@@ -69,10 +66,10 @@ impl VectorLibraryService {
         let change = self.sh.with(|st| {
             let docs = expand(st, &selection)?;
             if docs.is_empty() {
-                return Err(fail(ErrorCode::InvalidArgument, "selection 展开后为空"));
+                return Err(fail(status::INVALID_ARGUMENT));
             }
             if st.libs.iter().any(|l| l.name == name) {
-                return Err(fail(ErrorCode::NameConflict, "向量库重名"));
+                return Err(fail(status::NAME_CONFLICT));
             }
             let id = st.new_id("lib");
             let now = now_ms();
@@ -102,9 +99,7 @@ impl VectorLibraryService {
         selection: Vec<MemberSelection>,
     ) -> CoreResult<MembershipChange> {
         let change = self.sh.with(|st| {
-            let li = st
-                .lib_idx(&id)
-                .ok_or_else(|| fail(ErrorCode::NotFound, "library"))?;
+            let li = st.lib_idx(&id).ok_or_else(|| fail(status::NOT_FOUND))?;
             let docs = expand(st, &selection)?;
             for d in &docs {
                 if !st.libs[li].members.contains(d) {
@@ -130,9 +125,7 @@ impl VectorLibraryService {
         doc_ids: Vec<String>,
     ) -> CoreResult<LibrarySummary> {
         self.sh.with(|st| {
-            let li = st
-                .lib_idx(&id)
-                .ok_or_else(|| fail(ErrorCode::NotFound, "library"))?;
+            let li = st.lib_idx(&id).ok_or_else(|| fail(status::NOT_FOUND))?;
             st.libs[li].members.retain(|m| !doc_ids.contains(m));
             st.libs[li].updated_at = now_ms();
             // 向量化任务里只属于这个库的文档移出任务
@@ -156,7 +149,8 @@ impl VectorLibraryService {
                     let i = st
                         .doc_idx(d)
                         .expect("队列仅引用现存文档，删除文档时同步移出队列");
-                    st.docs[i].emb = EmbeddingState::NotEmbedded;
+                    st.docs[i].emb =
+                        EmbeddingState::without_progress(Status::new(status::NOT_STARTED));
                 }
             }
             st.dirty
@@ -168,11 +162,9 @@ impl VectorLibraryService {
     pub async fn rename_library(&self, id: String, name: String) -> CoreResult<LibrarySummary> {
         let Name(name) = Name::try_from(name)?;
         self.sh.with(|st| {
-            let li = st
-                .lib_idx(&id)
-                .ok_or_else(|| fail(ErrorCode::NotFound, "library"))?;
+            let li = st.lib_idx(&id).ok_or_else(|| fail(status::NOT_FOUND))?;
             if st.libs.iter().any(|l| l.name == name && l.id != id) {
-                return Err(fail(ErrorCode::NameConflict, "向量库重名"));
+                return Err(fail(status::NAME_CONFLICT));
             }
             st.libs[li].name = name.clone();
             st.libs[li].updated_at = now_ms();
@@ -192,9 +184,7 @@ impl VectorLibraryService {
     /// 只改成员表，不删除向量；对话变为只读
     pub async fn delete_library(&self, id: String) -> CoreResult<()> {
         self.sh.with(|st| {
-            let li = st
-                .lib_idx(&id)
-                .ok_or_else(|| fail(ErrorCode::NotFound, "library"))?;
+            let li = st.lib_idx(&id).ok_or_else(|| fail(status::NOT_FOUND))?;
             st.libs.remove(li);
             for c in st
                 .chats
@@ -211,17 +201,15 @@ impl VectorLibraryService {
 
     pub async fn retry_failed(&self, id: String) -> CoreResult<MembershipChange> {
         let change = self.sh.with(|st| {
-            let li = st
-                .lib_idx(&id)
-                .ok_or_else(|| fail(ErrorCode::NotFound, "library"))?;
+            let li = st.lib_idx(&id).ok_or_else(|| fail(status::NOT_FOUND))?;
             let failed: Vec<String> = st.libs[li]
                 .members
                 .iter()
                 .filter(|m| {
-                    matches!(
-                        st.docs[st.doc_idx(m).expect("向量库成员必然引用现存文档")].emb,
-                        EmbeddingState::Failed { .. }
-                    )
+                    st.docs[st.doc_idx(m).expect("向量库成员必然引用现存文档")]
+                        .emb
+                        .status
+                        .is_failure()
                 })
                 .cloned()
                 .collect();

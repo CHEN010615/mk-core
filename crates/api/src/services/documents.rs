@@ -114,25 +114,20 @@ fn read_pdf(
     file: &OpenFile,
     rel: &str,
     tmp: &std::path::Path,
-) -> Result<Option<(String, i64)>, ErrorInfo> {
-    let io_error = |error: std::io::Error| {
-        ErrorInfo::new(
-            ErrorCode::StorageFull,
-            format!("复制 PDF 失败：{:?}", error.kind()),
-        )
-    };
+) -> Result<Option<(String, i64)>, Status> {
+    let io_error = |_| Status::new(status::STORAGE_FULL);
     let mut out = std::fs::File::create(tmp).map_err(io_error)?;
     let mut hasher = Sha256::new();
     let (mut size, mut head) = (0_i64, Vec::<u8>::new());
     loop {
         if import_cancelled(&sh.lock().jobs[job_index]) {
-            return Err(ErrorInfo::new(ErrorCode::Cancelled, "复制时取消导入"));
+            return Err(Status::new(status::CANCELLED));
         }
         let bytes = match file.source.read(1 << 20) {
             Ok(bytes) => bytes,
             // 适配器可能到第一次 read 才取得访问权限（§13.2）。
             Err(_) if file.resumed && size == 0 => return Ok(None),
-            Err(error) => return Err(info_of(error)),
+            Err(error) => return Err(error.into()),
         };
         if bytes.is_empty() {
             break;
@@ -145,7 +140,7 @@ fn read_pdf(
         size += bytes.len() as i64;
     }
     if !head.starts_with(b"%PDF-") {
-        return Err(ErrorInfo::new(ErrorCode::NotPdf, "缺少 %PDF- 文件头"));
+        return Err(Status::new(status::NOT_PDF));
     }
     if sh.errors_scenario {
         let file_name = rel.rsplit('/').next().expect("split 总有第一段");
@@ -169,10 +164,7 @@ fn remove_part(path: &std::path::Path) -> CoreResult<()> {
         Ok(()) => Ok(()),
         // 成功导入已移动暂存文件；创建失败时暂存文件可能不存在。
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(fail(
-            ErrorCode::Internal,
-            format!("清理导入暂存文件失败：{:?}", error.kind()),
-        )),
+        Err(_) => Err(fail(status::INTERNAL)),
     }
 }
 
@@ -193,37 +185,34 @@ fn copy_import_file(
             (Some(file), staged)
         }
         Ok(None) => (None, Ok(None)),
-        Err(error) => (None, Err(info_of(error))),
+        Err(error) => (None, Err(error.into())),
     };
     let mut moved = None;
     let committed = sh.with(|st| {
         let job = &st.jobs[i];
         let cancelled = import_cancelled(job);
         let outcome = if cancelled {
-            ImportOutcome::Failed {
-                error: ErrorInfo::new(ErrorCode::Cancelled, "复制时取消导入"),
-            }
+            ImportOutcome::without_document(Status::new(status::CANCELLED))
         } else {
             match staged {
-                Ok(None) => ImportOutcome::Interrupted,
-                Err(error) => ImportOutcome::Failed { error },
+                Ok(None) => ImportOutcome::without_document(Status::new(status::SOURCE_GONE)),
+                Err(error) => ImportOutcome::without_document(error),
                 Ok(Some((sha, size))) => {
                     if let Some(doc) = st.docs.iter().find(|doc| doc.sha == sha) {
-                        ImportOutcome::Skipped {
-                            existing_doc_id: doc.id.clone(),
-                            existing_name: doc.name.clone(),
+                        ImportOutcome {
+                            status: Status::new(status::ALREADY_EXISTS),
+                            doc_id: None,
+                            existing_doc_id: Some(doc.id.clone()),
+                            existing_name: Some(doc.name.clone()),
                         }
                     } else {
                         let id = st.new_id("doc");
                         let path = format!("files/{id}.pdf");
                         let dest = sh.data_dir.join(&path);
                         match std::fs::rename(&tmp, &dest) {
-                            Err(error) => ImportOutcome::Failed {
-                                error: ErrorInfo::new(
-                                    ErrorCode::StorageFull,
-                                    format!("移动 PDF 失败：{:?}", error.kind()),
-                                ),
-                            },
+                            Err(_) => {
+                                ImportOutcome::without_document(Status::new(status::STORAGE_FULL))
+                            }
                             Ok(()) => {
                                 moved = Some(dest);
                                 let group = if st.groups.iter().any(|group| group.id == group_id) {
@@ -238,13 +227,20 @@ fn copy_import_file(
                                     page_count: 10,
                                     file_size: size,
                                     imported_at: now_ms(),
-                                    emb: EmbeddingState::NotEmbedded,
+                                    emb: EmbeddingState::without_progress(Status::new(
+                                        status::NOT_STARTED,
+                                    )),
                                     sha,
                                     path,
                                     pool_offset: st.docs.len(),
                                     switched: false,
                                 });
-                                ImportOutcome::Imported { doc_id: id }
+                                ImportOutcome {
+                                    status: Status::new(status::OK),
+                                    doc_id: Some(id),
+                                    existing_doc_id: None,
+                                    existing_name: None,
+                                }
                             }
                         }
                     }
@@ -264,12 +260,7 @@ fn copy_import_file(
     });
     if let Err(error) = committed {
         if let Some(dest) = moved {
-            std::fs::remove_file(dest).map_err(|e| {
-                fail(
-                    ErrorCode::Internal,
-                    format!("撤回 PDF 副本失败：{:?}", e.kind()),
-                )
-            })?;
+            std::fs::remove_file(dest).map_err(|_| fail(status::INTERNAL))?;
         }
         return Err(error);
     }
@@ -303,7 +294,7 @@ enum ImportStep {
 impl ImportCheckpoint {
     fn next(&self, job: &JobRec) -> ImportStep {
         if self.cancel_requested {
-            return ImportStep::Finish(JobState::Cancelled);
+            return ImportStep::Finish(JobState::new(status::CANCELLED));
         }
         let n = self.items.len();
         match &self.source {
@@ -323,7 +314,7 @@ impl ImportCheckpoint {
                 ..
             } => entries.get(n).cloned().map(ImportStep::FolderFile),
         }
-        .unwrap_or(ImportStep::Finish(JobState::Completed))
+        .unwrap_or(ImportStep::Finish(JobState::new(status::OK)))
     }
 
     pub(crate) fn valid(&self, progress: &JobProgress) -> bool {
@@ -338,11 +329,9 @@ impl ImportCheckpoint {
         progress.total == paths.len() as i64
             && progress.done == self.items.len() as i64
             && self.items.len() <= paths.len()
-            && self
-                .items
-                .iter()
-                .zip(paths)
-                .all(|(item, path)| item.relative_path == path)
+            && self.items.iter().zip(paths).all(|(item, path)| {
+                item.relative_path == path && crate::persist::valid_import_item(item)
+            })
     }
 
     pub(crate) fn remaining_tokens(&self) -> Vec<String> {
@@ -375,7 +364,7 @@ impl ImportCheckpoint {
         self.items
             .extend(names.into_iter().map(|relative_path| ImportItem {
                 relative_path,
-                outcome: ImportOutcome::NotProcessed,
+                outcome: ImportOutcome::without_document(Status::new(status::NOT_PROCESSED)),
             }));
     }
 }
@@ -485,17 +474,19 @@ fn process_import_step(
                             Ok(None) => {
                                 pending.items.push(ImportItem {
                                     relative_path: name,
-                                    outcome: ImportOutcome::Interrupted,
+                                    outcome: ImportOutcome::without_document(Status::new(
+                                        status::SOURCE_GONE,
+                                    )),
                                 });
-                                JobState::Completed
+                                JobState::new(status::OK)
                             }
-                            Err(error) => JobState::Failed {
-                                error: info_of(error),
+                            Err(error) => JobState {
+                                status: error.into(),
                             },
                         };
                         let live = st.jobs[i].live_import.take();
                         let state = if import_cancelled(&st.jobs[i]) {
-                            JobState::Cancelled
+                            JobState::new(status::CANCELLED)
                         } else {
                             terminal
                         };
@@ -520,11 +511,11 @@ fn process_import_step(
                 let pending = job.import.as_mut().expect("结束前存在导入记录");
                 let tokens = pending.remaining_tokens();
                 let state = if pending.cancel_requested {
-                    JobState::Cancelled
+                    JobState::new(status::CANCELLED)
                 } else {
                     state
                 };
-                if state == JobState::Cancelled {
+                if state.status.code == status::CANCELLED {
                     pending.cancel_remaining();
                 }
                 let live = job.live_import.take();
@@ -580,11 +571,11 @@ fn ensure_import_worker(sh: &Arc<Shared>) {
             let result = sh
                 .with(|st| {
                     if import_cancelled(&st.jobs[i]) {
-                        step = ImportStep::Finish(JobState::Cancelled);
+                        step = ImportStep::Finish(JobState::new(status::CANCELLED));
                     } else if st.background {
                         return Ok(false);
                     } else {
-                        st.set_job_state(i, JobState::Running);
+                        st.set_job_state(i, JobState::new(status::RUNNING));
                     }
                     st.import_in_flight = true;
                     Ok(true)
@@ -596,11 +587,11 @@ fn ensure_import_worker(sh: &Arc<Shared>) {
                         Ok(())
                     }
                 });
-            if let Err(CoreError::Failure { info }) = result {
+            if let Err(CoreError::Failure { status: error }) = result {
                 let live = {
                     let mut st = sh.lock();
                     let live = st.jobs[i].live_import.take();
-                    finish_import(&mut st, i, JobState::Failed { error: info });
+                    finish_import(&mut st, i, JobState { status: error });
                     st.dispatch_job_events();
                     live
                 };
@@ -667,7 +658,7 @@ impl DocumentService {
         group_id: String,
     ) -> CoreResult<String> {
         if files.is_empty() {
-            return Err(fail(ErrorCode::InvalidArgument, "files 为空"));
+            return Err(fail(status::INVALID_ARGUMENT));
         }
         self.start_import(group_id, ImportInput::Files(files)).await
     }
@@ -712,18 +703,14 @@ impl DocumentService {
 
     pub async fn get_document(&self, id: String) -> CoreResult<Document> {
         let st = self.sh.lock();
-        let i = st
-            .doc_idx(&id)
-            .ok_or_else(|| fail(ErrorCode::NotFound, "document"))?;
+        let i = st.doc_idx(&id).ok_or_else(|| fail(status::NOT_FOUND))?;
         Ok(st.document(&st.docs[i]))
     }
 
     pub async fn rename_document(&self, id: String, name: String) -> CoreResult<Document> {
         let Name(name) = Name::document(name)?;
         self.sh.with(|st| {
-            let i = st
-                .doc_idx(&id)
-                .ok_or_else(|| fail(ErrorCode::NotFound, "document"))?;
+            let i = st.doc_idx(&id).ok_or_else(|| fail(status::NOT_FOUND))?;
             st.docs[i].name = name;
             st.dirty.insert(DataChange::Documents);
             Ok(st.document(&st.docs[i]))
@@ -733,12 +720,10 @@ impl DocumentService {
     pub async fn move_documents(&self, ids: Vec<String>, group_id: String) -> CoreResult<()> {
         self.sh.with(|st| {
             if !st.groups.iter().any(|g| g.id == group_id) {
-                return Err(fail(ErrorCode::NotFound, "group"));
+                return Err(fail(status::NOT_FOUND));
             }
             for id in &ids {
-                let i = st
-                    .doc_idx(id)
-                    .ok_or_else(|| fail(ErrorCode::NotFound, "document"))?;
+                let i = st.doc_idx(id).ok_or_else(|| fail(status::NOT_FOUND))?;
                 st.docs[i].group_id = group_id.clone();
             }
             st.dirty.extend([DataChange::Documents, DataChange::Groups]);
@@ -748,17 +733,11 @@ impl DocumentService {
 
     pub async fn delete_documents(&self, ids: Vec<String>) -> CoreResult<()> {
         let ids = unique(ids);
-        let io_error = |error: std::io::Error| {
-            fail(
-                ErrorCode::Internal,
-                format!("删除 PDF 副本失败：{:?}", error.kind()),
-            )
-        };
+        let io_error = |_| fail(status::INTERNAL);
         let mut staged = Vec::new();
         let result = self.sh.with(|st| {
             for id in &ids {
-                st.doc_idx(id)
-                    .ok_or_else(|| fail(ErrorCode::NotFound, "document"))?;
+                st.doc_idx(id).ok_or_else(|| fail(status::NOT_FOUND))?;
             }
             for id in &ids {
                 let i = st.doc_idx(id).expect("删除前已验证文档存在，且持有状态锁");
@@ -772,7 +751,7 @@ impl DocumentService {
                             .map_err(io_error)?
                             .is_file()
                         {
-                            return Err(fail(ErrorCode::Internal, "PDF 副本不是普通文件"));
+                            return Err(fail(status::INTERNAL));
                         }
                         let pending = crate::persist::staged_deletion(&path);
                         std::fs::rename(&path, &pending).map_err(io_error)?;
@@ -798,9 +777,7 @@ impl DocumentService {
     /// PDF 副本在 data_dir 里的绝对路径；App 只能读取
     pub async fn pdf_file_path(&self, id: String) -> CoreResult<String> {
         let st = self.sh.lock();
-        let i = st
-            .doc_idx(&id)
-            .ok_or_else(|| fail(ErrorCode::NotFound, "document"))?;
+        let i = st.doc_idx(&id).ok_or_else(|| fail(status::NOT_FOUND))?;
         Ok(self
             .sh
             .data_dir
@@ -817,7 +794,7 @@ impl DocumentService {
             let (pending, live, total) = LiveImport::prepare(input);
             let result = sh.with(|st| {
                 if !st.groups.iter().any(|g| g.id == group_id) {
-                    return Err(fail(ErrorCode::NotFound, "group"));
+                    return Err(fail(status::NOT_FOUND));
                 }
                 let id = st.add_job(
                     JobKind::Import { group_id },

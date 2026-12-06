@@ -26,7 +26,7 @@ impl GroupService {
         let Name(name) = Name::try_from(name)?;
         self.sh.with(|st| {
             if st.groups.iter().any(|g| g.name == name) {
-                return Err(fail(ErrorCode::NameConflict, "分组重名"));
+                return Err(fail(status::NAME_CONFLICT));
             }
             let id = st.new_id("group");
             st.groups.push(GroupRec {
@@ -47,12 +47,12 @@ impl GroupService {
                 .groups
                 .iter()
                 .position(|g| g.id == id)
-                .ok_or_else(|| fail(ErrorCode::NotFound, "group"))?;
+                .ok_or_else(|| fail(status::NOT_FOUND))?;
             if st.groups[i].is_default {
-                return Err(fail(ErrorCode::NotAllowed, "“未分组”不能改名"));
+                return Err(fail(status::NOT_ALLOWED));
             }
             if st.groups.iter().any(|g| g.name == name && g.id != id) {
-                return Err(fail(ErrorCode::NameConflict, "分组重名"));
+                return Err(fail(status::NAME_CONFLICT));
             }
             st.groups[i].name = name;
             st.dirty.insert(DataChange::Groups);
@@ -67,9 +67,9 @@ impl GroupService {
                 .groups
                 .iter()
                 .position(|g| g.id == id)
-                .ok_or_else(|| fail(ErrorCode::NotFound, "group"))?;
+                .ok_or_else(|| fail(status::NOT_FOUND))?;
             if st.groups[i].is_default {
-                return Err(fail(ErrorCode::NotAllowed, "“未分组”不能删除"));
+                return Err(fail(status::NOT_ALLOWED));
             }
             st.groups.remove(i);
             for d in st.docs.iter_mut().filter(|d| d.group_id == id) {

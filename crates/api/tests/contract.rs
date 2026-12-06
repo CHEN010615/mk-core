@@ -269,6 +269,19 @@ async fn run_case(case: Case, fixtures: &Path, speed: f32) -> HarnessResult<Case
     Ok(CaseOutcome::Passed)
 }
 
+#[test]
+fn method_failure_serializes_only_status_fields() {
+    let status = mkcore::Status {
+        code: mk_ports::status::INVALID_ARGUMENT,
+        retryable: false,
+    };
+    let actual = view::result::<()>(Err(mkcore::CoreError::Failure { status }));
+    assert_eq!(
+        actual,
+        serde_json::json!({"error": {"code": 40000, "retryable": false}})
+    );
+}
+
 #[tokio::test]
 async fn contract_cases() -> HarnessResult<()> {
     let api = Path::new(env!("CARGO_MANIFEST_DIR"));

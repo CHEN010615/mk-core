@@ -1,106 +1,47 @@
-//! 错误（api-v0.md §1.6、§12）
+//! 状态码与错误（api-v0.md §1.6、§12）
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum, serde::Serialize, serde::Deserialize)]
-pub enum ErrorCode {
-    Internal,
-    Cancelled,
-    NotFound,
-    InvalidArgument,
-    NameConflict,
-    NotAllowed,
-    StorageFull,
-    StorageLocked,
-    StorageCorrupted,
-    SecretUnavailable,
-    FileUnreadable,
-    FilePermissionDenied,
-    FileNotDownloaded,
-    NotPdf,
-    PdfEncrypted,
-    PdfCorrupted,
-    PdfNoText,
-    ModelNotDownloaded,
-    ModelDownloadFailed,
-    ModelChecksumMismatch,
-    EmbeddingFailed,
-    OutOfMemory,
-    JobConflict,
-    JobNotFinished,
-    LibraryEmpty,
-    ChatReadOnly,
-    ChatBusy,
-    PrivacyNoticeRequired,
-    ModelNotConfigured,
-    ContextTooSmall,
-    ApiKeyMissing,
-    ApiKeyInvalid,
-    RateLimited,
-    ProviderModelNotFound,
-    ContentRejected,
-    ProviderUnavailable,
-    ProviderError,
-    NetworkUnavailable,
-    NetworkTimeout,
-    NetworkInterrupted,
-    TlsError,
-}
+use std::fmt;
 
-impl ErrorCode {
-    /// 原样重试是否可能成功（§12 表）
-    pub fn retryable(&self) -> bool {
-        use ErrorCode::*;
-        matches!(
-            self,
-            StorageFull
-                | SecretUnavailable
-                | FileUnreadable
-                | FileNotDownloaded
-                | ModelNotDownloaded
-                | ModelDownloadFailed
-                | ModelChecksumMismatch
-                | EmbeddingFailed
-                | OutOfMemory
-                | JobNotFinished
-                | ChatBusy
-                | RateLimited
-                | ProviderUnavailable
-                | NetworkUnavailable
-                | NetworkTimeout
-                | NetworkInterrupted
-        )
-    }
-}
-
-#[derive(Debug, Clone, uniffi::Record, serde::Serialize, serde::Deserialize)]
-pub struct ErrorInfo {
-    pub code: ErrorCode,
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, uniffi::Record, serde::Serialize, serde::Deserialize,
+)]
+pub struct Status {
+    pub code: u32,
     pub retryable: bool,
-    /// 只用于日志的脱敏说明，不含 API Key、文档正文、用户问题
-    pub detail: String,
 }
 
-impl ErrorInfo {
-    pub fn new(code: ErrorCode, detail: impl Into<String>) -> Self {
-        let retryable = code.retryable();
+impl Status {
+    pub(crate) fn new(code: u32) -> Self {
         Self {
             code,
-            retryable,
-            detail: detail.into(),
+            retryable: mk_ports::status::retryable(code),
         }
+    }
+
+    pub(crate) fn is_failure(self) -> bool {
+        matches!(self.code / 10000, 4 | 5)
     }
 }
 
-/// 所有方法抛出的错误；只有一个变体是有意的（§1.6）
-#[derive(Debug, thiserror::Error, uniffi::Error)]
+/// 所有方法抛出的错误；只有一个变体是有意的（§1.6）。
+#[derive(Debug, uniffi::Error)]
 pub enum CoreError {
-    #[error("{info:?}")]
-    Failure { info: ErrorInfo },
+    Failure { status: Status },
 }
+
+impl fmt::Display for CoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self::Failure { status } = self;
+        write!(f, "E{}", status.code)
+    }
+}
+
+impl std::error::Error for CoreError {}
 
 pub type CoreResult<T> = Result<T, CoreError>;
 
-pub fn fail(code: ErrorCode, detail: impl Into<String>) -> CoreError {
+pub(crate) fn fail(code: u32) -> CoreError {
     CoreError::Failure {
-        info: ErrorInfo::new(code, detail),
+        status: Status::new(code),
     }
 }

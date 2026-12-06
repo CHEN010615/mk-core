@@ -381,6 +381,15 @@ impl Driver {
                 let [] = input::<[Value; 0]>(args)?;
                 result(core.jobs().enter_foreground().await)
             }
+            "jobs.run_in_background" => {
+                let [work]: [String; 1] = input(args)?;
+                let work = match work.as_str() {
+                    "Import" => BackgroundWork::Import,
+                    "Embed" => BackgroundWork::Embed,
+                    _ => return Err(format!("unsupported background work {work:?}")),
+                };
+                result(core.jobs().run_in_background(work).await)
+            }
             "jobs.watch_job" => {
                 let [id] = input(args)?;
                 self.add_stream(Stream::Job(core.jobs().watch_job(id)))

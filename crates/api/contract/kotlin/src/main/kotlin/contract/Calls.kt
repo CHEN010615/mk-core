@@ -5,6 +5,7 @@ import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import java.nio.file.Path
 import uniffi.mkcore.ApiFormat
+import uniffi.mkcore.BackgroundWork
 import uniffi.mkcore.ConnectionTest
 import uniffi.mkcore.Core
 import uniffi.mkcore.CoreConfig
@@ -236,6 +237,7 @@ internal class Calls(
         "jobs.dismiss_job" -> core.jobs().use { it.dismissJob(args.string()) }
         "jobs.enter_background" -> core.jobs().use { it.enterBackground() }
         "jobs.enter_foreground" -> core.jobs().use { it.enterForeground() }
+        "jobs.run_in_background" -> core.jobs().use { it.runInBackground(parseEnum<BackgroundWork>(args.string())) }
         else -> error("Unsupported call $method")
     }
 

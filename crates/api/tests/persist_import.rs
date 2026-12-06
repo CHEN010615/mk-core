@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use adapters::{Sched, Secrets};
+use mk_ports::status;
 use mkcore::*;
 
 struct Source {
@@ -25,7 +26,9 @@ impl FileSource for Source {
     }
     fn read(&self, max_len: i32) -> Result<Vec<u8>, AdapterError> {
         if self.token == "lazy-expired" {
-            return Err(AdapterError::PermissionDenied);
+            return Err(AdapterError::Failure {
+                code: status::FILE_PERMISSION_DENIED,
+            });
         }
         if let Some(path) = &self.stop_file {
             std::fs::write(path, b"copy in progress").unwrap();
@@ -70,7 +73,9 @@ impl SourceResolver for Resolver {
         self.0.lock().unwrap().push(token.clone());
         match token.as_str() {
             "second" => Ok(source("second.pdf", "second", None)),
-            "expired" => Err(AdapterError::PermissionDenied),
+            "expired" => Err(AdapterError::Failure {
+                code: status::FILE_PERMISSION_DENIED,
+            }),
             "lazy-expired" => Ok(source("lazy-expired.pdf", "lazy-expired", None)),
             _ => panic!("already completed source must not be reopened"),
         }
@@ -173,12 +178,7 @@ async fn resumes_import_after_process_stops_mid_copy() {
     let core = open(&dir, resolver.clone()).await;
     let jobs = core.jobs();
     let paused = jobs.get_job(job.clone()).await.unwrap();
-    assert_eq!(
-        paused.state,
-        JobState::Paused {
-            reason: PauseReason::Background
-        }
-    );
+    assert_eq!(paused.state.status.code, status::PAUSED_BACKGROUND);
     assert_eq!(paused.progress.done, 1);
     assert!(resolver.0.lock().unwrap().is_empty());
     core.jobs().enter_foreground().await.unwrap();
@@ -189,21 +189,21 @@ async fn resumes_import_after_process_stops_mid_copy() {
     .await
     .expect("resumed import must finish");
     assert_eq!(
-        jobs.get_job(job.clone()).await.unwrap().state,
-        JobState::Completed
+        jobs.get_job(job.clone()).await.unwrap().state.status.code,
+        status::OK
     );
     let JobResult::Import { items } = jobs.job_result(job).await.unwrap() else {
         panic!("expected import result");
     };
     assert_eq!(items.len(), 4);
     assert_eq!(items[0].relative_path, "first.pdf");
-    assert!(matches!(items[0].outcome, ImportOutcome::Imported { .. }));
+    assert_eq!(items[0].outcome.status.code, status::OK);
     assert_eq!(items[1].relative_path, "second.pdf");
-    assert!(matches!(items[1].outcome, ImportOutcome::Imported { .. }));
+    assert_eq!(items[1].outcome.status.code, status::OK);
     assert_eq!(items[2].relative_path, "expired.pdf");
-    assert!(matches!(items[2].outcome, ImportOutcome::Interrupted));
+    assert_eq!(items[2].outcome.status.code, status::SOURCE_GONE);
     assert_eq!(items[3].relative_path, "lazy-expired.pdf");
-    assert!(matches!(items[3].outcome, ImportOutcome::Interrupted));
+    assert_eq!(items[3].outcome.status.code, status::SOURCE_GONE);
     assert_eq!(
         *resolver.0.lock().unwrap(),
         ["second", "expired", "lazy-expired"]
@@ -237,9 +237,9 @@ async fn snapshot_write_failure_keeps_the_document_and_its_pdf() {
     let JobResult::Import { items } = jobs.job_result(job).await.unwrap() else {
         panic!("expected import result");
     };
-    let ImportOutcome::Imported { doc_id } = &items[0].outcome else {
-        panic!("expected imported document");
-    };
+    let outcome = &items[0].outcome;
+    assert_eq!(outcome.status.code, status::OK);
+    let doc_id = outcome.doc_id.as_ref().expect("imported document ID");
     let path = core
         .documents()
         .pdf_file_path(doc_id.clone())
@@ -252,8 +252,8 @@ async fn snapshot_write_failure_keeps_the_document_and_its_pdf() {
         .delete_documents(vec![doc_id.clone()])
         .await
         .unwrap_err();
-    let CoreError::Failure { info } = error;
-    assert_eq!(info.code, ErrorCode::StorageFull);
+    let CoreError::Failure { status: info } = error;
+    assert_eq!(info.code, status::STORAGE_FULL);
     assert!(core.documents().get_document(doc_id.clone()).await.is_ok());
     assert_eq!(std::fs::read(&path).unwrap(), b"%PDF-1.4 first");
     std::fs::remove_dir(temp).unwrap();

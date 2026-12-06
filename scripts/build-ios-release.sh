@@ -33,8 +33,8 @@ private final class Adapters: SecretStore, BackgroundScheduler, SourceResolver {
     func listKeys() throws -> [String] { [] }
     func requestRun(work: BackgroundWork) throws {}
     func cancel(work: BackgroundWork) throws {}
-    func resolveFile(token: String) throws -> FileSource { throw AdapterError.NotFound }
-    func resolveFolder(token: String) throws -> FolderSource { throw AdapterError.NotFound }
+    func resolveFile(token: String) throws -> FileSource { throw AdapterError.Failure(code: 40400) }
+    func resolveFolder(token: String) throws -> FolderSource { throw AdapterError.Failure(code: 40400) }
     func release(token: String) {}
 }
 #endif

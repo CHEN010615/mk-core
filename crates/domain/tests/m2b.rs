@@ -603,3 +603,184 @@ async fn new_member_preempts_switch_at_a_batch_boundary_and_joins_target_profile
         );
     }
 }
+
+const SOURCE_SECOND: &str = "https://models.example/test-second";
+const TARGET_SECOND: &str = "https://models.example/target-second";
+const PARTIAL_BYTES: usize = 4;
+
+#[tokio::test]
+async fn switching_shared_sha_after_partial_on_source_second_mirror() {
+    switch_after_partial(&[TARGET_URL], &[(TARGET_URL, 0)]).await;
+}
+
+#[tokio::test]
+async fn switching_shared_sha_at_same_mirror_position_starts_from_zero() {
+    switch_after_partial(
+        &[TARGET_URL, TARGET_SECOND],
+        &[(TARGET_URL, 0), (TARGET_SECOND, 0)],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn switching_shared_sha_with_reordered_mirror_resumes_the_same_url() {
+    switch_after_partial(&[SOURCE_SECOND], &[(SOURCE_SECOND, PARTIAL_BYTES as u64)]).await;
+}
+
+struct MirrorRequests {
+    fake: FakeDownloader,
+    requests: Mutex<Vec<(String, u64)>>,
+}
+
+impl mk_ports::Downloader for MirrorRequests {
+    fn download(
+        &self,
+        url: &str,
+        dest: &Path,
+        progress: &mut dyn FnMut(u64, Option<u64>),
+        cancel: &CancelToken,
+    ) -> mk_ports::Result<()> {
+        let offset = match std::fs::metadata(dest) {
+            Ok(file) => file.len(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
+            Err(error) => return Err(PortError::Io(error.kind())),
+        };
+        self.requests.lock().unwrap().push((url.to_owned(), offset));
+        self.fake.download(url, dest, progress, cancel)
+    }
+}
+
+async fn open_shared_sha(
+    dir: &Path,
+    downloader: Arc<dyn mk_ports::Downloader>,
+    target_urls: &[&str],
+) -> Core {
+    let mut settings = embedding(Arc::new(mk_ports::fake::FakeEmbedderFactory), downloader);
+    settings.catalog[0]
+        .descriptor
+        .download_urls
+        .push(SOURCE_SECOND.into());
+    let mut target = settings.catalog[0].descriptor.clone();
+    target.profile.model_id = TARGET_ID.into();
+    target.download_urls = target_urls.iter().map(|url| (*url).into()).collect();
+    settings.catalog.push(ModelCatalogEntry {
+        descriptor: target,
+        download_size: GGUF.len() as u64,
+        languages: vec![],
+        is_default: false,
+    });
+    Core::open(
+        Config {
+            data_dir: dir.to_owned(),
+            max_threads: 2,
+            embedding: settings,
+        },
+        Arc::new(FakePdfExtractor::new(FakePdf::Pages(vec![page("first")]))),
+        Arc::new(TestIndex::default()),
+        Arc::new(Resolver),
+    )
+    .await
+    .unwrap()
+}
+
+async fn switch_after_partial(
+    target_urls: &'static [&'static str],
+    expected_requests: &[(&str, u64)],
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_owned();
+    tokio::task::spawn_blocking(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let downloader = FakeDownloader::new([
+                (
+                    URL.into(),
+                    FakeDownload::Error(PortError::NetworkUnavailable),
+                ),
+                (
+                    SOURCE_SECOND.into(),
+                    FakeDownload::Response {
+                        chunks: vec![
+                            Ok(GGUF[..PARTIAL_BYTES].to_vec()),
+                            Err(PortError::NetworkUnavailable),
+                        ],
+                        supports_range: true,
+                        total: Some(GGUF.len() as u64),
+                    },
+                ),
+            ]);
+            let core = open_shared_sha(&path, Arc::new(downloader), target_urls).await;
+            core.jobs().enter_foreground().await.unwrap();
+            let job = core
+                .embedding_models()
+                .download_current()
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(finished(&core, &job).await.0, status::NETWORK_UNAVAILABLE);
+        });
+    })
+    .await
+    .unwrap();
+
+    let (healthy_url, expected_offset) = *expected_requests.last().unwrap();
+    let downloader = Arc::new(MirrorRequests {
+        fake: FakeDownloader::new(target_urls.iter().map(|url| {
+            let response = if *url == healthy_url {
+                response(GGUF)
+            } else {
+                FakeDownload::Error(PortError::NetworkUnavailable)
+            };
+            ((*url).into(), response)
+        })),
+        requests: Mutex::new(Vec::new()),
+    });
+    let core = open_shared_sha(dir.path(), downloader.clone(), target_urls).await;
+    let models = core.embedding_models();
+    assert_eq!(
+        models
+            .estimate_switch(TARGET_ID)
+            .await
+            .unwrap()
+            .download_bytes,
+        GGUF.len() as i64 - expected_offset as i64
+    );
+    let switch = models.switch_model(TARGET_ID).await.unwrap();
+    let jobs = core.jobs();
+    let download = jobs
+        .list_jobs()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(
+            |job| matches!(&job.kind, JobKind::DownloadModel { model_id } if model_id == TARGET_ID),
+        )
+        .unwrap();
+    assert_eq!(download.progress.done, expected_offset as i64);
+    core.jobs().enter_foreground().await.unwrap();
+    assert_eq!(
+        finished(&core, &download.id).await,
+        (status::OK, JobResult::DownloadModel)
+    );
+    assert_eq!(
+        finished(&core, &switch).await,
+        (status::OK, JobResult::SwitchModel)
+    );
+    assert_eq!(models.current_model().await.unwrap().id, TARGET_ID);
+    assert_eq!(
+        *downloader.requests.lock().unwrap(),
+        expected_requests
+            .iter()
+            .map(|(url, offset)| ((*url).into(), *offset))
+            .collect::<Vec<_>>()
+    );
+    let paths: Vec<_> = std::fs::read_dir(dir.path().join("models"))
+        .unwrap()
+        .map(|file| file.unwrap().path())
+        .collect();
+    assert_eq!(paths.len(), 1);
+    assert_eq!(std::fs::read(&paths[0]).unwrap(), GGUF);
+}

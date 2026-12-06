@@ -146,18 +146,18 @@ impl Models {
     }
 
     pub fn remaining_bytes(&self, db: &Connection, dir: &Path, model: usize) -> Result<u64> {
+        let entry = self.entry(model);
         let sha = self.sha(model);
-        let remaining = match model_file(db, sha)? {
-            Some(file) if file.installed.is_some() || file.pending => 0,
-            Some(file) if file.source < self.entry(model).descriptor.download_urls.len() => {
-                let path = Paths::new(dir, sha);
-                self.entry(model)
-                    .download_size
-                    .saturating_sub(partial_size(&path.partial)?)
-            }
-            _ => self.entry(model).download_size,
-        };
-        Ok(remaining)
+        let checkpoint = model_file(db, sha)?;
+        if checkpoint
+            .as_ref()
+            .is_some_and(|file| file.installed.is_some() || file.pending)
+        {
+            return Ok(0);
+        }
+        let paths = Paths::new(dir, sha);
+        let partial = resumable_bytes(entry, checkpoint.as_ref(), &paths)?;
+        Ok(entry.download_size.saturating_sub(partial))
     }
 
     pub fn remove_file(&self, core: &Shared, model: usize) -> Result<()> {
@@ -186,9 +186,14 @@ impl Models {
             return Err(Status::new(status::STORAGE_CORRUPTED));
         }
         let paths = Paths::new(dir, sha);
-        let size = match installed_size(db, sha)? {
+        let checkpoint = model_file(db, sha)?;
+        let size = match checkpoint.as_ref().and_then(|file| file.installed) {
             Some(size) => size,
-            None => downloadable_progress(partial_size(&paths.partial)?)?,
+            None => downloadable_progress(resumable_bytes(
+                self.entry(model),
+                checkpoint.as_ref(),
+                &paths,
+            )?)?,
         };
         job.info.progress.done = size;
         job.info.progress.total = job.info.progress.total.max(size);
@@ -395,19 +400,44 @@ fn model_info(
 }
 
 struct ModelFile {
-    source: usize,
+    source_url: String,
     pending: bool,
     installed: Option<i64>,
+}
+
+impl ModelFile {
+    fn mirror_index(&self, entry: &ModelCatalogEntry) -> Option<usize> {
+        entry
+            .descriptor
+            .download_urls
+            .iter()
+            .position(|url| *url == self.source_url)
+    }
+}
+
+fn resumable_bytes(
+    entry: &ModelCatalogEntry,
+    checkpoint: Option<&ModelFile>,
+    paths: &Paths,
+) -> Result<u64> {
+    if checkpoint
+        .and_then(|file| file.mirror_index(entry))
+        .is_some()
+    {
+        partial_size(&paths.partial)
+    } else {
+        Ok(0)
+    }
 }
 
 fn model_file(db: &Connection, sha: &[u8; 32]) -> Result<Option<ModelFile>> {
     Ok(db
         .query_row(
-            "SELECT source, pending, installed_bytes FROM model_files WHERE sha = ?1",
+            "SELECT source_url, pending, installed_bytes FROM model_files WHERE sha = ?1",
             [sha.as_slice()],
             |row| {
                 Ok(ModelFile {
-                    source: row.get::<_, u32>(0)? as usize,
+                    source_url: row.get(0)?,
                     pending: row.get(1)?,
                     installed: row.get(2)?,
                 })
@@ -448,7 +478,7 @@ pub(crate) fn queue_download(
         return Ok((Some(job.info.id.clone()), None));
     }
     let path = Paths::new(&core.data_dir, &sha);
-    let partial = partial_size(&path.partial)?;
+    let partial = resumable_bytes(entry, checkpoint.as_ref(), &path)?;
     if !checkpoint.is_some_and(|file| file.pending) {
         check_space(core, entry, partial)?;
     }
@@ -504,20 +534,24 @@ pub(crate) fn download_step(core: &Arc<Shared>, job: &mut Job, cancel: &CancelTo
         if file.pending {
             done = partial_size(&path.partial)?;
         }
-    } else if done != 0 {
-        // Without a source checkpoint an existing file cannot be resumed safely.
+    }
+    let mirror = checkpoint
+        .as_ref()
+        .and_then(|file| file.mirror_index(entry));
+    let start = if done == 0 {
+        0
+    } else if let Some(index) = mirror {
+        index
+    } else {
+        // Clear the old bytes before a different URL can be checkpointed.
         remove_file(&path.partial)?;
         sync_directory(&path)?;
         done = 0;
-    }
+        0
+    };
     let full_part =
         done != 0 && (done == entry.download_size || done == job.info.progress.total as u64);
     if !full_part {
-        let start = if done == 0 {
-            0
-        } else {
-            checkpoint.expect("partial download source").source
-        };
         transfer(core, job, entry, &path, start, done, cancel)?;
     }
     check_cancel(cancel)?;
@@ -553,10 +587,6 @@ fn transfer(
     cancel: &CancelToken,
 ) -> Result<()> {
     let urls = &entry.descriptor.download_urls;
-    if start >= urls.len() {
-        return Err(Status::new(status::MODEL_NOT_CONFIGURED));
-    }
-
     for (source, url) in urls.iter().enumerate().skip(start) {
         check_cancel(cancel)?;
         // Once the source checkpoint changes, no bytes from the former mirror may survive.
@@ -568,11 +598,8 @@ fn transfer(
         check_space(core, entry, done)?;
         core.lock().db.execute(
             "INSERT INTO model_files VALUES (?1, ?2, 0, NULL)
-            ON CONFLICT(sha) DO UPDATE SET source = excluded.source",
-            params![
-                entry.descriptor.profile.model_sha256.as_slice(),
-                source as i64
-            ],
+            ON CONFLICT(sha) DO UPDATE SET source_url = excluded.source_url",
+            params![entry.descriptor.profile.model_sha256.as_slice(), url],
         )?;
         let mut invalid_progress = false;
         let mut progress = |done: u64, total: Option<u64>| {

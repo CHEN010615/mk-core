@@ -823,7 +823,7 @@ async fn deleting_a_document_during_inference_cannot_publish_its_batch() {
 
 #[tokio::test]
 async fn older_schemas_are_rejected_without_overwriting_metadata() {
-    for version in [2, 3] {
+    for version in [2, 3, 4] {
         let dir = tempfile::tempdir().unwrap();
         let metadata = dir.path().join("metadata.sqlite3");
         let db = rusqlite::Connection::open(&metadata).unwrap();

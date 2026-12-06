@@ -8,7 +8,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub(crate) const DEFAULT_GROUP: &str = "default";
-const METADATA_SCHEMA_VERSION: i32 = 4;
+const METADATA_SCHEMA_VERSION: i32 = 5;
 
 pub(crate) fn now_ms() -> i64 {
     SystemTime::now()
@@ -67,7 +67,7 @@ pub(crate) fn open(path: &Path) -> Result<(File, Connection)> {
                 SELECT * FROM documents d WHERE NOT EXISTS (SELECT 1 FROM deletions WHERE doc = d.id);
             CREATE TABLE current_model (singleton INTEGER PRIMARY KEY CHECK(singleton = 1), profile TEXT NOT NULL);
             CREATE TABLE model_files (
-                sha BLOB PRIMARY KEY, source INTEGER NOT NULL, pending INTEGER NOT NULL CHECK(pending IN (0, 1)),
+                sha BLOB PRIMARY KEY, source_url TEXT NOT NULL, pending INTEGER NOT NULL CHECK(pending IN (0, 1)),
                 installed_bytes INTEGER CHECK(installed_bytes >= 0)
             );
             CREATE TABLE libraries (

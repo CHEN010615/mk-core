@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 mod cancel;
 mod error;
+pub mod status;
 mod types;
 
 #[cfg(feature = "testing")]

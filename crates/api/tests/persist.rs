@@ -292,51 +292,46 @@ async fn reopening_marks_an_active_answer_interrupted_and_keeps_its_text() {
     let core = open(&dir.0, "default", true, secrets.clone())
         .await
         .unwrap();
-    core.providers()
-        .set_api_key("provider-openai".into(), "platform-only-answer-key".into())
-        .await
-        .unwrap();
-    let chat = core
-        .chats()
-        .create_chat("lib-1".into(), None)
-        .await
-        .unwrap();
-    let stream = core
-        .chats()
-        .ask(chat.id.clone(), "什么是混合检索？".into())
-        .await
-        .unwrap();
-    let (emitted, citation_index) =
-        tokio::time::timeout(std::time::Duration::from_secs(3), async {
-            let mut text = String::new();
-            while let Some(event) = stream.next().await {
-                match event {
-                    AnswerEvent::Delta { text: delta } => text.push_str(&delta),
-                    AnswerEvent::CitationAdded { citation } => return (text, citation.index),
-                    _ => {}
-                }
-            }
-            panic!("answer stream closed before its first citation");
-        })
-        .await
-        .unwrap();
-    drop(stream);
+    let chat_id = "chat-0";
+    let seeded = core.chats().get_chat(chat_id.into()).await.unwrap();
+    let citations = serde_json::to_value(&seeded.turns[0].citations).unwrap();
+    assert_eq!(citations.as_array().unwrap().len(), 1);
+    assert_eq!(citations[0]["index"], 1);
+    assert!(citations[0]["source"].is_object());
     drop(core);
 
+    // Model an interruption between saved answer deltas without racing the writer.
+    let snapshot = dir.snapshot();
+    let mut contents: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&snapshot).unwrap()).unwrap();
+    let chat = &mut contents["state"]["chats"][0];
+    assert_eq!(chat["id"], chat_id);
+    let turn = &mut chat["turns"][0];
+    let partial = "📚 参考[1]，未完成";
+    turn["answer"] = serde_json::json!(partial);
+    turn["citation_spans"] = serde_json::json!([]);
+    turn["status"] = serde_json::json!("InProgress");
+    std::fs::write(snapshot, serde_json::to_vec(&contents).unwrap()).unwrap();
+
     let reopened = open(&dir.0, "default", true, secrets).await.unwrap();
-    let detail = reopened.chats().get_chat(chat.id.clone()).await.unwrap();
+    let detail = reopened.chats().get_chat(chat_id.into()).await.unwrap();
     assert_eq!(detail.turns.len(), 1);
-    assert!(detail.turns[0].answer.starts_with(&emitted));
-    assert_eq!(detail.turns[0].citations[0].index, citation_index);
-    assert_eq!(detail.turns[0].citation_spans[0].index, citation_index);
+    let turn = &detail.turns[0];
+    assert_eq!(turn.answer, partial);
+    assert_eq!(serde_json::to_value(&turn.citations).unwrap(), citations);
+    assert_eq!(
+        serde_json::to_value(&turn.citation_spans).unwrap(),
+        serde_json::json!([{"index": 1, "range": {"start": 5, "end": 8}}])
+    );
 
     assert!(matches!(
-        &detail.turns[0].status,
-        TurnStatus::Failed { error } if error.code == ErrorCode::NetworkInterrupted
+        &turn.status,
+        TurnStatus::Failed { error }
+            if error.code == ErrorCode::NetworkInterrupted && error.retryable
     ));
     assert!(reopened
         .chats()
-        .watch_active_turn(chat.id)
+        .watch_active_turn(chat_id.into())
         .await
         .unwrap()
         .is_none());

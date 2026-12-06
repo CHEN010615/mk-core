@@ -19,6 +19,10 @@ HASHES = {
     "e5": "613d25eb9e37f15dcac006d3172dbce1b66b05e784fd96d5ef3c28417db84159",
 }
 MODES = ("body", "document", "query")
+NFC_PAIRS = (
+    (("e-decomposed", "e\u0301"), ("e-composed", "é")),
+    (("acute-then-dot", "a\u0301\u0323"), ("dot-then-acute", "a\u0323\u0301")),
+)
 
 
 def old_rows(model):
@@ -63,6 +67,8 @@ def prepare(args):
         rows.append(dict(id="nfc-0344-budget", layer="nfc-control", text="\u0344" * 249 + "甲"))
 
     if args.prepare_body:
+        rows.extend(dict(id=name, layer="nfc-control", text=text)
+                    for pair in NFC_PAIRS for name, text in pair)
         result = subprocess.run([args.prepare_body.resolve()], text=True, encoding="utf-8",
                                 input=json.dumps([row["text"] for row in rows]),
                                 stdout=subprocess.PIPE, check=True)

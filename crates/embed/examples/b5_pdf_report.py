@@ -7,7 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
-from b5_pdf_reference import MODES, native_ids
+from b5_pdf_reference import MODES, NFC_PAIRS, native_ids
 
 
 def cosine(a, b):
@@ -31,6 +31,12 @@ def summarize(rows, mode):
 
 def without_space_id(tail, trimmed):
     return tail[-2:-1] == [6] and tail[:-2] + tail[-1:] == trimmed
+
+
+def vector_agreement(left, right):
+    left, right = (np.asarray(vector, dtype=np.float32).astype(np.float64) for vector in (left, right))
+    return dict(equal=np.array_equal(left, right), cosine=cosine(left, right),
+                max_abs_delta=float(np.max(np.abs(left - right))))
 
 
 def qwen_length_analysis(groups):
@@ -119,6 +125,23 @@ def main():
                   pdf_failed_inputs=len({row["id"] for row in failures}), edges=edges)
     if ref["model"] == "qwen":
         report["pdf_length_analysis"] = qwen_length_analysis(groups)
+    if preprocessing == "nfc-rust-whitespace":
+        report["token_mismatches"] = [{key: row[key] for key in edge_fields}
+                                      for row in rows if row["hf_ids"] != row["gguf_ids"]]
+        measured_by_id = {row["id"]: row for row in actual}
+        tested_by_id = {row["id"]: row for row in rows}
+        report["canonical_pairs"] = []
+        for ((first, _), (second, _)) in NFC_PAIRS:
+            left, right = tested_by_id[first], tested_by_id[second]
+            same_ids = {key: left[key] == right[key] for key in ("hf_ids", "gguf_ids")}
+            vectors = {
+                "hf": {mode: vector_agreement(left[mode], right[mode]) for mode in MODES[1:]},
+                "core": {mode: vector_agreement(measured_by_id[first][mode], measured_by_id[second][mode])
+                         for mode in MODES[1:]},
+            }
+            report["canonical_pairs"].append(dict(inputs=[first, second],
+                                                  same_prepared_body=left["prepared_text"] == right["prepared_text"],
+                                                  same_ids=same_ids, vectors=vectors))
     args.output.write_text(json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     print(ref["model"], preprocessing)
     for group, values in summary.items():

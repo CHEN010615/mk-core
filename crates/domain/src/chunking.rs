@@ -74,14 +74,17 @@ pub fn split_page(
         } else {
             text.text.len()
         };
-        chunks.push(Chunk {
-            id: ChunkId::from_document(digest, CHUNKER_VERSION, document_offset + start as u64),
-            doc_id: doc.clone(),
-            page,
-            char_range: start..end,
-            text: text.text[byte_start..byte_end].to_owned(),
-            line_rects: line_rects(text, &scalars, start, end),
-        });
+        let chunk_text = &text.text[byte_start..byte_end];
+        if !chunk_text.trim().is_empty() {
+            chunks.push(Chunk {
+                id: ChunkId::from_document(digest, CHUNKER_VERSION, document_offset + start as u64),
+                doc_id: doc.clone(),
+                page,
+                char_range: start..end,
+                text: chunk_text.to_owned(),
+                line_rects: line_rects(text, &scalars, start, end),
+            });
+        }
         if end == total {
             break;
         }

@@ -86,3 +86,41 @@ fn compatibility_expansion_and_overlap_share_the_same_hard_budget() {
     assert_eq!(covered, 137);
     assert_eq!(chunks, split_page(&doc, [4; 32], 1, 100, &page));
 }
+
+fn page_text(text: String) -> PageText {
+    let chars = text
+        .chars()
+        .enumerate()
+        .map(|(offset, _)| CharBox {
+            offset,
+            loose_box: Rect {
+                x: 0.,
+                y: 0.,
+                width: 0.,
+                height: 0.,
+            },
+        })
+        .collect();
+    PageText { text, chars }
+}
+
+#[test]
+fn whitespace_only_page_produces_no_chunks() {
+    let page = page_text(" \t\n\u{2003}".repeat(130));
+    let doc = DocId("whitespace".into());
+    assert!(split_page(&doc, [3; 32], 0, 0, &page).is_empty());
+}
+
+#[test]
+fn skipping_whitespace_only_chunk_preserves_following_chunk() {
+    let page = page_text(format!("{}{}", " ".repeat(480), "中".repeat(80)));
+    let doc = DocId("mixed".into());
+    let chunks = split_page(&doc, [3; 32], 2, 10, &page);
+    assert_eq!(chunks.len(), 1);
+    assert_eq!(chunks[0].char_range, 432..560);
+    assert_eq!(chunks[0].id, ChunkId::from_document([3; 32], 1, 442));
+    assert_eq!(
+        chunks[0].text,
+        format!("{}{}", " ".repeat(48), "中".repeat(80))
+    );
+}

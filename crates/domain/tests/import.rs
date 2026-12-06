@@ -146,7 +146,7 @@ async fn copies_then_imports_once_and_keeps_pdf_and_scalar_coordinates() {
     let resolver = Arc::new(Resolver::default());
     let core = open(
         &dir,
-        vec![page("𠀀é\n中"), page("你好。")],
+        vec![page("𠀀é\n中"), page("\t\u{2003}\n"), page("你好。")],
         index.clone(),
         resolver.clone(),
     )
@@ -208,11 +208,14 @@ async fn copies_then_imports_once_and_keeps_pdf_and_scalar_coordinates() {
     );
     assert_eq!(*resolver.0.lock().unwrap(), ["bad", "first", "again"]);
     let chunks = index.document_chunks(doc_id).unwrap();
+    assert_eq!(chunks.len(), 2);
     assert_eq!(
         (chunks[0].char_range.clone(), chunks[1].char_range.clone()),
         (0..5, 0..3)
     );
-    assert!(chunks[1].id.0.ends_with(":1:5"));
+    assert!(chunks[0].id.0.ends_with(":1:0"));
+    assert_eq!(chunks[1].page, 2);
+    assert!(chunks[1].id.0.ends_with(":1:8"));
     assert_eq!(chunks[0].line_rects, [BOX, BOX]);
     let path = core.documents().pdf_file_path(doc_id).await.unwrap();
     assert_eq!(std::fs::read(&path).unwrap(), b"%PDF-body");
@@ -232,7 +235,7 @@ async fn copies_then_imports_once_and_keeps_pdf_and_scalar_coordinates() {
         .await
         .unwrap();
     assert_eq!(matching.items[0].id, *doc_id);
-    assert_eq!(matching.items[0].page_count, 2);
+    assert_eq!(matching.items[0].page_count, 3);
     core.groups().delete_group(&group.id).await.unwrap();
     assert!(core.groups().list_groups().await.unwrap()[0].is_default);
     assert_ne!(
@@ -456,11 +459,11 @@ async fn a_failed_page_never_publishes_a_partial_document_or_dedup_id() {
 }
 
 #[tokio::test]
-async fn empty_text_rejects_the_whole_pdf() {
+async fn whitespace_on_every_page_rejects_the_whole_pdf() {
     let dir = tempfile::tempdir().unwrap();
     let core = open(
         &dir,
-        vec![page(""), page("")],
+        vec![page(""), page(" \n"), page("\t\u{2003}\r")],
         Arc::new(FakeIndexStore::default()),
         Arc::new(Resolver::default()),
     )

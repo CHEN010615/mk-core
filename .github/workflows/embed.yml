@@ -1,0 +1,83 @@
+name: embed
+
+on:
+  push:
+    paths: ['crates/embed/**', 'crates/ports/**', 'Cargo.lock', 'rust-toolchain.toml', '.github/workflows/embed.yml']
+  pull_request:
+    paths: ['crates/embed/**', 'crates/ports/**', 'Cargo.lock', 'rust-toolchain.toml', '.github/workflows/embed.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: 安装原生构建工具
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build libclang-dev
+          rustup show active-toolchain
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/mk-embed-models
+          key: embed-fixtures-${{ hashFiles('crates/embed/tests/support/mod.rs') }}
+      - run: cargo clippy --locked -p mk-embed --all-targets -- -D warnings
+      - run: cargo test --locked -p mk-embed
+        env:
+          MK_EMBED_MODELS_DIR: ${{ runner.temp }}/mk-embed-models
+
+  android:
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    env:
+      NDK_VERSION: '28.2.13676358'
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: 安装原生构建工具与 NDK
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build libclang-dev
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION"
+          rustup target add aarch64-linux-android x86_64-linux-android
+          cargo install cargo-ndk --version 4.1.2 --locked
+      - name: 构建两个 Android ABI
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
+          cargo ndk --platform 34 -t arm64-v8a -t x86_64 build --locked -p mk-embed --release
+
+  reference:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        model: [qwen, e5]
+    env:
+      MODEL: ${{ matrix.model }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: 安装构建与参考实现依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build libclang-dev
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.9.1
+          python -m pip install transformers==4.57.6
+          rustup show active-toolchain
+      - name: 生成参考向量并对照
+        env:
+          HF_HOME: ${{ runner.temp }}/mk-embed-hf
+        run: |
+          python crates/embed/examples/generate_reference.py "$MODEL" "$RUNNER_TEMP/reference.json"
+          cargo run --locked --release -p mk-embed --example reference -- \
+            "$MODEL" "$RUNNER_TEMP/$MODEL.gguf" "$RUNNER_TEMP/reference.json"

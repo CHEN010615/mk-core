@@ -4,3 +4,11 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+mk-ports = { path = "../ports" }
+
+[dev-dependencies]
+mk-ports = { path = "../ports", features = ["testing"] }
+
+[build-dependencies]
+
+bindgen = "=0.73.2"

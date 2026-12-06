@@ -39,7 +39,7 @@ fn download_client_builder(timeout: Duration) -> ClientBuilder {
             {
                 attempt.follow()
             } else {
-                attempt.error("model download redirect rejected")
+                attempt.error(PortError::ModelDownloadFailed)
             }
         }))
         .referer(false)

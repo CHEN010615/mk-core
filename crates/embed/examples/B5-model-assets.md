@@ -149,7 +149,7 @@ Qwen 的官方 GGUF 词表覆盖 256 个 byte alphabet 符号，151,387 条合�
 | 查询前缀 | `"Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery:"`（末尾无空格，`\n` 为真实换行） |
 | 池化与量化 | `LastToken`、L2 归一化、`Q8_0` |
 | 语言 / 默认 / 许可证 | 多语种，官方说明 100+ 种 / 是 / Apache-2.0 |
-| 已知边缘偏差 | 原样组合附加符号与 U+0344 扩张会改变分词。原样空串仅凭前缀或 EOS 生成向量，边界与长输入的余弦可低于正常文本。参见[完整 ID 和实测余弦](B5-edge-cases.md#qwen3-embedding-06b-基线)。 |
+| 已知边缘偏差 | 统一 NFC 和去首尾空白后，组合附加符号及 U+0344 扩张对照的完整 ID 与 HF 一致，规整后为空的正文由两个推理入口拒绝。部分边缘余弦仍低于 0.999。参见[规整后的完整 ID 和实测余弦](B5-edge-cases.md#82-统一预处理)，[原样对照](B5-edge-cases.md#qwen3-embedding-06b-基线)保留。 |
 | 权重精度对照 | 同版本官方 F16 用于[原样精度诊断](B5-qwen-precision.md)。目录下载保留上方 Q8_0 固定版本。 |
 
 | 字段 | multilingual-e5-small |

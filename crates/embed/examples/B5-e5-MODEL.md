@@ -1,6 +1,6 @@
 # multilingual-e5-small-Q8_0.gguf
 
-This build is held pending a decision on E5 preprocessing and product acceptance.
+The candidate passed the recorded non-product thresholds with shared preprocessing. Physical-iPhone acceptance at C1 and hosting approval are pending.
 
 | Property | Value |
 | --- | --- |
@@ -34,18 +34,39 @@ at cosine ≥ 0.999. The CPU cosine minima were 0.953880255 for documents and
 boundaries. See the B5 validation record for the input cases, exact commands and
 comparison with the unquantized model.
 
+## B5 shared-preprocessing validation
+
+The `e710772c9ca03d79a2a0623a4b5484ef3c274de4` candidate and the FP32 reference both apply NFC and then trim leading and trailing Rust `char::is_whitespace` from the body, keeping prefixes as specified above. Across 150 fixed PDF-style chunks, all 450 complete body, document and query ID sequences match.
+
+| Backend | Mean cosine | Minimum | P5 | Vectors below 0.999 |
+| --- | ---: | ---: | ---: | ---: |
+| macOS CPU | 0.999884544 | 0.999817203 | 0.999851150 | 0/300 |
+| macOS Metal | 0.999944993 | 0.999926625 | 0.999934355 | 0/300 |
+| iOS Simulator Metal | 0.999883677 | 0.999824763 | 0.999849472 | 0/300 |
+
+The table below gives full body / document / query sequences. The cosine column gives document / query in CPU, macOS Metal and iOS Simulator Metal order. Each equivalence pair uses the first spelling's cosine.
+
+| Input | Complete token ID sequences | Cosine | Product impact |
+| --- | --- | --- | --- |
+| Combining sample `"e\u0301 n\u0303 a\u0323\u0301 é"` | HF = GGUF `[393 6 9461 125576 4868 393] / [0 46692 12 393 6 9461 125576 4868 393 2] / [0 41 1294 12 393 6 9461 125576 4868 393 2]` | 0.999906669 / 0.999879469 <br> 0.999954215 / 0.999940807 <br> 0.999902933 / 0.999877696 | Shared NFC aligns the accented text across tokenizers. |
+| `"e\u0301"` and `"é"` | HF = GGUF `[393] / [0 46692 12 393 2] / [0 41 1294 12 393 2]` | 0.999834640 / 0.999851363 <br> 0.999953883 / 0.999955330 <br> 0.999807973 / 0.999856979 | Equivalent spellings have identical IDs and query vectors. |
+| `"a\u0301\u0323"` and `"a\u0323\u0301"` | HF = GGUF `[125576 4868] / [0 46692 12 125576 4868 2] / [0 41 1294 12 125576 4868 2]` | 0.999864655 / 0.999884989 <br> 0.999949148 / 0.999945895 <br> 0.999862177 / 0.999877665 | Equivalent spellings have identical IDs and query vectors. |
+| `"a "` | HF = GGUF `[10] / [0 46692 12 10 2] / [0 41 1294 12 10 2]` | 0.999828179 / 0.999827938 <br> 0.999949829 / 0.999938356 <br> 0.999824004 / 0.999823577 | Leading and trailing whitespace is removed from the body. |
+| `""`, `" \t\n\u3000 "` and `"   "` | Prefix audit, HF `[] / [0 46692 12 6 2] / [0 41 1294 12 6 2]` <br> GGUF `[] / [0 46692 12 2] / [0 41 1294 12 2]` | `InvalidArgument` on each backend | Both embedding calls reject a body that is empty after preprocessing. |
+
+Both Metal backends produced element-wise identical document vectors for each pair of equivalent spellings. CPU single-document calls also matched exactly. The CPU document batch had maximum element differences of `7.45e-9` and `1.49e-8`, with pair cosines rounding to 1. Repeating the same spelling in each batch reproduced the same outputs.
+
 ## B5 raw PDF-style baseline
 
-The current normal-text layer evaluates 150 fixed PDF-style chunks and 300
-vectors per backend. E5 was below 0.999 on 71 vectors from 36 English chunks
+The raw normal-text baseline evaluated the same 150 fixed PDF-style chunks and
+300 vectors per backend. E5 was below 0.999 on 71 vectors from 36 English chunks
 on each of macOS CPU, macOS Metal and iOS Simulator Metal. The lowest scores
 were 0.968507186, 0.968702011 and 0.968103422 respectively. All 222 matched
 controls pass when the suffix space or line break is removed from both sides.
 The chunker can preserve trailing whitespace. On the raw PDF baseline, the three
 backends miss the observational targets of mean ≥ 0.999 and minimum ≥ 0.998.
 The matched suffix-removal controls describe the trailing-whitespace effect.
-Production preprocessing revalidation and physical-iPhone Metal acceptance at
-C1 are pending. Hosting is pending user approval.
+Physical-iPhone Metal acceptance at C1 and hosting approval are pending.
 
 ## Known edge differences on the raw baseline
 
@@ -65,7 +86,7 @@ for product impact. The numeric acceptance criteria apply to normal text.
 An isolated tokenizer probe also found that NFC changes the fixed E5 GGUF
 for `a\u0301\u0323` from body `[392 7035]` to `[125576 4868]`. The full
 prefixed sequences change at the same positions. The probe ran without model
-inference. Unified preprocessing is awaiting a decision on this behavior.
+inference. The shared-preprocessing results above show the matching HF IDs and measured cosines.
 
 For other edges and exact reproduction commands, see the
 [B5 validation in the draft pull request](https://github.com/CHEN010615/mk-core/pull/19).

@@ -1,92 +1,115 @@
-use std::io;
+use std::{error::Error, fmt, io};
+
+use crate::status;
 
 pub type Result<T> = std::result::Result<T, PortError>;
 
-/// Phase that raised an embedding error. Both phases map to api-v0 EmbeddingFailed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+/// Phase that raised an embedding error. Both phases use [`status::EMBEDDING_FAILED`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EmbeddingFailure {
-    #[error("model load")]
     Load,
-    #[error("inference")]
     Inference,
 }
 
+impl fmt::Display for EmbeddingFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&PortError::EmbeddingFailed(*self), f)
+    }
+}
+
+impl Error for EmbeddingFailure {}
+
 /// Errors safe to classify at the API boundary. Do not attach inputs or provider messages.
 ///
-/// | Variant | api-v0 §12 code |
+/// | Variant | Status constant |
 /// | --- | --- |
-/// | Cancelled | Cancelled |
-/// | Io | FileUnreadable |
-/// | InvalidArgument | InvalidArgument |
-/// | StorageFull | StorageFull |
-/// | StorageCorrupted | StorageCorrupted |
-/// | PdfEncrypted | PdfEncrypted |
-/// | PdfCorrupted | PdfCorrupted |
-/// | ModelNotDownloaded | ModelNotDownloaded |
-/// | ModelDownloadFailed | ModelDownloadFailed |
-/// | ModelChecksumMismatch | ModelChecksumMismatch |
-/// | EmbeddingFailed | EmbeddingFailed |
-/// | OutOfMemory | OutOfMemory |
-/// | ContextTooSmall | ContextTooSmall |
-/// | ApiKeyInvalid | ApiKeyInvalid |
-/// | RateLimited | RateLimited |
-/// | ProviderModelNotFound | ProviderModelNotFound |
-/// | ContentRejected | ContentRejected |
-/// | ProviderUnavailable | ProviderUnavailable |
-/// | ProviderError | ProviderError |
-/// | NetworkUnavailable | NetworkUnavailable |
-/// | NetworkTimeout | NetworkTimeout |
-/// | NetworkInterrupted | NetworkInterrupted |
-/// | TlsError | TlsError |
-/// | Internal | Internal |
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+/// | Cancelled | [`status::CANCELLED`] |
+/// | Io(_) | [`status::FILE_UNREADABLE`] |
+/// | InvalidArgument | [`status::INVALID_ARGUMENT`] |
+/// | StorageFull | [`status::STORAGE_FULL`] |
+/// | StorageCorrupted | [`status::STORAGE_CORRUPTED`] |
+/// | PdfEncrypted | [`status::PDF_ENCRYPTED`] |
+/// | PdfCorrupted | [`status::PDF_CORRUPTED`] |
+/// | ModelNotDownloaded | [`status::MODEL_NOT_DOWNLOADED`] |
+/// | ModelDownloadFailed | [`status::MODEL_DOWNLOAD_FAILED`] |
+/// | ModelChecksumMismatch | [`status::MODEL_CHECKSUM_MISMATCH`] |
+/// | EmbeddingFailed(_) | [`status::EMBEDDING_FAILED`] |
+/// | OutOfMemory | [`status::OUT_OF_MEMORY`] |
+/// | ContextTooSmall | [`status::CONTEXT_TOO_SMALL`] |
+/// | ApiKeyInvalid | [`status::API_KEY_INVALID`] |
+/// | RateLimited | [`status::RATE_LIMITED`] |
+/// | ProviderModelNotFound | [`status::PROVIDER_MODEL_NOT_FOUND`] |
+/// | ContentRejected | [`status::CONTENT_REJECTED`] |
+/// | ProviderUnavailable | [`status::PROVIDER_UNAVAILABLE`] |
+/// | ProviderError | [`status::PROVIDER_ERROR`] |
+/// | NetworkUnavailable | [`status::NETWORK_UNAVAILABLE`] |
+/// | NetworkTimeout | [`status::NETWORK_TIMEOUT`] |
+/// | NetworkInterrupted | [`status::NETWORK_INTERRUPTED`] |
+/// | TlsError | [`status::TLS_ERROR`] |
+/// | Internal | [`status::INTERNAL`] |
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PortError {
-    #[error("cancelled")]
     Cancelled,
-    #[error("I/O failed: {0}")]
     Io(io::ErrorKind),
-    #[error("invalid argument")]
     InvalidArgument,
-    #[error("storage full")]
     StorageFull,
-    #[error("storage corrupted")]
     StorageCorrupted,
-    #[error("PDF encrypted")]
     PdfEncrypted,
-    #[error("PDF corrupted")]
     PdfCorrupted,
-    #[error("model not downloaded")]
     ModelNotDownloaded,
-    #[error("model download failed")]
     ModelDownloadFailed,
-    #[error("model checksum mismatch")]
     ModelChecksumMismatch,
-    #[error("embedding failed during {0}")]
     EmbeddingFailed(EmbeddingFailure),
-    #[error("out of memory")]
     OutOfMemory,
-    #[error("model context too small")]
     ContextTooSmall,
-    #[error("API key invalid")]
     ApiKeyInvalid,
-    #[error("rate limited")]
     RateLimited,
-    #[error("provider model not found")]
     ProviderModelNotFound,
-    #[error("content rejected")]
     ContentRejected,
-    #[error("provider unavailable")]
     ProviderUnavailable,
-    #[error("provider error")]
     ProviderError,
-    #[error("network unavailable")]
     NetworkUnavailable,
-    #[error("network timeout")]
     NetworkTimeout,
-    #[error("network interrupted")]
     NetworkInterrupted,
-    #[error("TLS error")]
     TlsError,
-    #[error("internal error")]
     Internal,
 }
+
+impl PortError {
+    pub fn code(&self) -> u32 {
+        match self {
+            Self::Cancelled => status::CANCELLED,
+            Self::Io(_) => status::FILE_UNREADABLE,
+            Self::InvalidArgument => status::INVALID_ARGUMENT,
+            Self::StorageFull => status::STORAGE_FULL,
+            Self::StorageCorrupted => status::STORAGE_CORRUPTED,
+            Self::PdfEncrypted => status::PDF_ENCRYPTED,
+            Self::PdfCorrupted => status::PDF_CORRUPTED,
+            Self::ModelNotDownloaded => status::MODEL_NOT_DOWNLOADED,
+            Self::ModelDownloadFailed => status::MODEL_DOWNLOAD_FAILED,
+            Self::ModelChecksumMismatch => status::MODEL_CHECKSUM_MISMATCH,
+            Self::EmbeddingFailed(_) => status::EMBEDDING_FAILED,
+            Self::OutOfMemory => status::OUT_OF_MEMORY,
+            Self::ContextTooSmall => status::CONTEXT_TOO_SMALL,
+            Self::ApiKeyInvalid => status::API_KEY_INVALID,
+            Self::RateLimited => status::RATE_LIMITED,
+            Self::ProviderModelNotFound => status::PROVIDER_MODEL_NOT_FOUND,
+            Self::ContentRejected => status::CONTENT_REJECTED,
+            Self::ProviderUnavailable => status::PROVIDER_UNAVAILABLE,
+            Self::ProviderError => status::PROVIDER_ERROR,
+            Self::NetworkUnavailable => status::NETWORK_UNAVAILABLE,
+            Self::NetworkTimeout => status::NETWORK_TIMEOUT,
+            Self::NetworkInterrupted => status::NETWORK_INTERRUPTED,
+            Self::TlsError => status::TLS_ERROR,
+            Self::Internal => status::INTERNAL,
+        }
+    }
+}
+
+impl fmt::Display for PortError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "E{}", self.code())
+    }
+}
+
+impl Error for PortError {}

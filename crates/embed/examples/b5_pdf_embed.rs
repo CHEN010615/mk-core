@@ -44,9 +44,10 @@ struct Output<'a> {
 
 fn main() {
     let args: Vec<_> = env::args_os().skip(1).map(PathBuf::from).collect();
-    let [path, input, output] = args.as_slice() else {
-        panic!("usage: b5_pdf_embed <GGUF> <reference.json> <actual.json>");
+    let [path, input, output, threads] = args.as_slice() else {
+        panic!("usage: b5_pdf_embed <GGUF> <reference.json> <actual.json> <threads>");
     };
+    let threads: NonZeroUsize = threads.to_str().unwrap().parse().unwrap();
     let reference: Reference = serde_json::from_slice(&fs::read(input).unwrap()).unwrap();
     let profile = reference.profile;
     let mut digest = Sha256::new();
@@ -72,12 +73,12 @@ fn main() {
     };
     let load = Instant::now();
     let factory = LlamaEmbedderFactory::new(EmbedOptions {
-        threads: NonZeroUsize::new(4).unwrap(),
+        threads,
         batch_size: NonZeroUsize::new(16).unwrap(),
     });
     let embedder = factory.load(&descriptor, path).unwrap();
     println!(
-        "load {:.3}s, metal={}",
+        "load {:.3}s, metal={}, threads={threads}",
         load.elapsed().as_secs_f64(),
         cfg!(feature = "metal")
     );

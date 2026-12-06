@@ -300,6 +300,7 @@ pub enum JobResult {
     Import { items: Vec<ImportItem> },
     Embed { failed_docs: Vec<DocId> },
     DownloadModel,
+    SwitchModel,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -396,4 +397,11 @@ pub struct DownloadState {
     pub status: Status,
     pub done_bytes: Option<i64>,
     pub total_bytes: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SwitchEstimate {
+    pub download_bytes: i64,
+    pub extra_storage_bytes: i64,
+    pub docs_to_embed: i32,
 }

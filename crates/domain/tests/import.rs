@@ -1549,7 +1549,7 @@ async fn invalid_import_checkpoints_are_rejected_without_recovery_writes() {
         let version: i32 = db
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 3);
+        assert_eq!(version, 4);
         for (id, payload) in &original {
             db.execute(
                 "INSERT INTO jobs VALUES (?1, ?2)",

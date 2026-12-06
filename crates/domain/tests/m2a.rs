@@ -822,33 +822,36 @@ async fn deleting_a_document_during_inference_cannot_publish_its_batch() {
 }
 
 #[tokio::test]
-async fn schema_two_is_rejected_without_overwriting_metadata() {
-    let dir = tempfile::tempdir().unwrap();
-    let metadata = dir.path().join("metadata.sqlite3");
-    let db = rusqlite::Connection::open(&metadata).unwrap();
-    db.execute_batch(
-        "CREATE TABLE jobs (id TEXT PRIMARY KEY, payload TEXT NOT NULL);
-        INSERT INTO jobs VALUES ('old-job', 'retained data');
-        PRAGMA user_version = 2;",
-    )
-    .unwrap();
-    drop(db);
-    let bytes = std::fs::read(&metadata).unwrap();
-    let error = Core::open(
-        Config {
-            data_dir: dir.path().to_owned(),
-            max_threads: 1,
-            embedding: config(response(GGUF)),
-        },
-        Arc::new(FakePdfExtractor::new(FakePdf::Pages(vec![]))),
-        Arc::new(FakeIndexStore::default()),
-        Arc::new(Resolver),
-    )
-    .await
-    .err()
-    .unwrap();
-    assert_eq!(error.code, status::STORAGE_CORRUPTED);
-    assert_eq!(std::fs::read(metadata).unwrap(), bytes);
+async fn older_schemas_are_rejected_without_overwriting_metadata() {
+    for version in [2, 3] {
+        let dir = tempfile::tempdir().unwrap();
+        let metadata = dir.path().join("metadata.sqlite3");
+        let db = rusqlite::Connection::open(&metadata).unwrap();
+        db.execute_batch(
+            "CREATE TABLE jobs (id TEXT PRIMARY KEY, payload TEXT NOT NULL);
+            INSERT INTO jobs VALUES ('old-job', 'retained data');
+    ",
+        )
+        .unwrap();
+        db.pragma_update(None, "user_version", version).unwrap();
+        drop(db);
+        let bytes = std::fs::read(&metadata).unwrap();
+        let error = Core::open(
+            Config {
+                data_dir: dir.path().to_owned(),
+                max_threads: 1,
+                embedding: config(response(GGUF)),
+            },
+            Arc::new(FakePdfExtractor::new(FakePdf::Pages(vec![]))),
+            Arc::new(FakeIndexStore::default()),
+            Arc::new(Resolver),
+        )
+        .await
+        .err()
+        .unwrap();
+        assert_eq!(error.code, status::STORAGE_CORRUPTED);
+        assert_eq!(std::fs::read(metadata).unwrap(), bytes);
+    }
 }
 
 #[tokio::test]

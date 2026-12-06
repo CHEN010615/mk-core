@@ -8,7 +8,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub(crate) const DEFAULT_GROUP: &str = "default";
-const METADATA_SCHEMA_VERSION: i32 = 3;
+const METADATA_SCHEMA_VERSION: i32 = 4;
 
 pub(crate) fn now_ms() -> i64 {
     SystemTime::now()
@@ -297,6 +297,7 @@ pub(crate) fn load_jobs(
     db: &mut Connection,
     dir: &Path,
     models: &crate::models::Models,
+    current: usize,
 ) -> Result<BTreeMap<String, Job>> {
     let mut jobs = {
         let mut query = db.prepare("SELECT id, payload FROM jobs ORDER BY id")?;
@@ -312,13 +313,11 @@ pub(crate) fn load_jobs(
         })
         .collect::<Result<BTreeMap<_, _>>>()?
     };
-    crate::embedding::recover(db, &models.profile, &jobs)?;
+    crate::embedding::recover(db, models, current, &jobs)?;
     let dependencies: BTreeSet<_> = jobs
         .values()
-        .filter_map(|job| match &job.payload {
-            Payload::Embed(embed) if !job.info.state.terminal() => embed.download.clone(),
-            _ => None,
-        })
+        .filter(|job| !job.info.state.terminal())
+        .filter_map(|job| job.dependency().map(str::to_owned))
         .collect();
     let now = now_ms();
     let tx = db.transaction()?;
@@ -327,12 +326,16 @@ pub(crate) fn load_jobs(
         if job.expired(now) && !dependencies.contains(id) {
             tx.execute("DELETE FROM jobs WHERE id = ?1", [id])?;
             expired.push(id.clone());
-        } else if !job.info.state.terminal() {
+        } else if !job.info.state.terminal() || job.cleanup_pending() {
             match &job.payload {
                 Payload::Embed(_) => crate::embedding::update_progress(&tx, job)?,
+                Payload::Switch(switch) if switch.owns_work() => {
+                    crate::embedding::update_progress(&tx, job)?
+                }
                 Payload::Download(_) => models.recover_progress(&tx, dir, job)?,
-                Payload::Import(_) => {}
+                Payload::Import(_) | Payload::Switch(_) => {}
             }
+            job.info.finished_at = None;
             job.info.state = JobState::new(status::PAUSED_BACKGROUND);
             save_job(&tx, job)?;
         }

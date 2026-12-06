@@ -94,11 +94,14 @@ def encode(model, tokenizer, inputs, spec, device, batch_size):
     assert max(lengths) <= spec["context"], "input exceeds the model context"
     order = sorted(range(len(inputs)), key=lengths.__getitem__)
     vectors = np.empty((len(inputs), spec["dimensions"]), dtype="<f4")
+    # Bound the number of compiled shapes retained by MPS.
+    padding_multiple = 32 if device == "mps" else None
     with torch.inference_mode():
         for start in range(0, len(inputs), batch_size):
             rows = order[start : start + batch_size]
             batch = tokenizer(
-                [inputs[i] for i in rows], padding=True, return_tensors="pt",
+                [inputs[i] for i in rows], padding=True, pad_to_multiple_of=padding_multiple,
+                return_tensors="pt",
             ).to(device)
             mask = batch["attention_mask"]
             states = model(**batch).last_hidden_state

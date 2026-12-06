@@ -260,6 +260,10 @@ async fn copies_then_imports_once_and_keeps_pdf_and_scalar_coordinates() {
         .unwrap();
     assert!(!path.exists());
     assert!(index.document_chunks(doc_id).is_err());
+    core.jobs().enter_background().await.unwrap();
+    drop(core);
+    let core = open(&dir, vec![], index, resolver).await;
+    assert_eq!(finish(&core, &id).await, result);
     core.jobs().dismiss_job(&id).await.unwrap();
     assert!(core.jobs().list_jobs().await.unwrap().is_empty());
 }
@@ -1465,4 +1469,171 @@ async fn legacy_import_checkpoint_is_rejected_without_changing_data() {
     assert_eq!(std::fs::read(&metadata).unwrap(), before);
     assert_eq!(std::fs::read(&saved).unwrap(), b"%PDF-saved");
     assert_eq!(std::fs::read(&staged).unwrap(), b"%PDF-queued");
+}
+
+#[tokio::test]
+async fn invalid_v2_import_checkpoints_are_rejected_without_recovery_writes() {
+    use serde_json::{json, Value};
+
+    let outcome = |code, retryable| {
+        json!({
+            "status": {"code": code, "retryable": retryable},
+            "doc_id": null, "existing_doc_id": null, "existing_name": null
+        })
+    };
+    let mut missing_duplicate_name = outcome(status::ALREADY_EXISTS, false);
+    missing_duplicate_name["existing_doc_id"] = json!("doc-1");
+    missing_duplicate_name
+        .as_object_mut()
+        .unwrap()
+        .remove("existing_name");
+    let mut failure_with_doc_id = outcome(status::PDF_NO_TEXT, false);
+    failure_with_doc_id["doc_id"] = json!("doc-1");
+    let staged = json!({"Staged": {"digest": vec![0u8; 32], "size": 10, "doc_id": "doc-2"}});
+    let cases = [
+        (
+            "library-only job state",
+            status::EMPTY,
+            false,
+            staged.clone(),
+            false,
+        ),
+        ("unknown job class", 60000, false, staged.clone(), false),
+        ("unknown job error", 50199, false, staged.clone(), false),
+        (
+            "job retryability",
+            status::FILE_UNREADABLE,
+            false,
+            staged,
+            false,
+        ),
+        (
+            "expired import without doc ID",
+            status::OK,
+            false,
+            json!({"Done": outcome(status::OK, false)}),
+            true,
+        ),
+        (
+            "duplicate without name",
+            status::OK,
+            false,
+            json!({"Done": missing_duplicate_name}),
+            false,
+        ),
+        (
+            "running import outcome",
+            status::OK,
+            false,
+            json!({"Done": outcome(status::RUNNING, false)}),
+            false,
+        ),
+        (
+            "outcome retryability",
+            status::OK,
+            false,
+            json!({"Done": outcome(status::FILE_UNREADABLE, false)}),
+            false,
+        ),
+        (
+            "failure with doc ID",
+            status::OK,
+            false,
+            json!({"Done": failure_with_doc_id}),
+            false,
+        ),
+    ];
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let mut accepted = Vec::new();
+    for (label, code, retryable, phase, expired) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        drop(
+            open(
+                &dir,
+                vec![],
+                Arc::new(FakeIndexStore::default()),
+                Arc::new(Resolver::default()),
+            )
+            .await,
+        );
+        let db_path = dir.path().join("metadata.sqlite3");
+        let first = "import-0000000000000000001";
+        let target = "import-0000000000000000002";
+        let payload = |id, code, retryable, phase: Value, finished_at| {
+            json!({
+                "info": {
+                    "id": id, "kind": {"Import": {"group_id": "default"}},
+                    "state": {"status": {"code": code, "retryable": retryable}},
+                    "progress": {"done": i64::from(phase.get("Done").is_some()), "total": 1, "unit": "Files", "eta_seconds": null},
+                    "created_at": 1, "finished_at": finished_at
+                },
+                "entries": [{"path": "one.pdf", "token": null, "phase": phase}],
+                "folder": null, "cancelled": false, "dismissed": false
+            })
+            .to_string()
+        };
+        let original = [
+            (
+                first,
+                payload(first, status::QUEUED, false, json!("Pending"), None),
+            ),
+            (
+                target,
+                payload(
+                    target,
+                    code,
+                    retryable,
+                    phase,
+                    (code / 10_000 != 1 && code != 60000).then_some(if expired { 1 } else { now }),
+                ),
+            ),
+        ];
+        let db = rusqlite::Connection::open(&db_path).unwrap();
+        let version: i32 = db
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 2);
+        for (id, payload) in &original {
+            db.execute(
+                "INSERT INTO jobs VALUES (?1, ?2)",
+                rusqlite::params![id, payload],
+            )
+            .unwrap();
+        }
+        drop(db);
+        let stage = dir.path().join("staging").join(format!("{target}-0.part"));
+        std::fs::write(&stage, b"%PDF-stage").unwrap();
+
+        let result = Core::open(
+            Config {
+                data_dir: dir.path().to_owned(),
+                max_threads: 1,
+            },
+            Arc::new(FakePdfExtractor::new(FakePdf::Pages(vec![]))),
+            Arc::new(FakeIndexStore::default()),
+            Arc::new(Resolver::default()),
+        )
+        .await;
+        match result {
+            Ok(_) => accepted.push(label),
+            Err(error) => {
+                assert_eq!(error.code, status::STORAGE_CORRUPTED, "{label}");
+                assert!(!error.retryable, "{label}");
+                let db = rusqlite::Connection::open(&db_path).unwrap();
+                for (id, payload) in &original {
+                    let saved: String = db
+                        .query_row("SELECT payload FROM jobs WHERE id = ?1", [id], |row| {
+                            row.get(0)
+                        })
+                        .unwrap();
+                    assert_eq!(&saved, payload, "{label}: {id}");
+                }
+                assert_eq!(std::fs::read(&stage).unwrap(), b"%PDF-stage", "{label}");
+            }
+        }
+    }
+    assert!(accepted.is_empty(), "accepted corrupt cases: {accepted:?}");
 }

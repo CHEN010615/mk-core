@@ -24,11 +24,79 @@ pub(crate) struct ImportJob {
 }
 
 impl ImportJob {
+    pub(crate) fn validate_checkpoint(&self) -> Result<()> {
+        let state = &self.info.state.status;
+        let valid_state = matches!(
+            state.code,
+            status::QUEUED
+                | status::RUNNING
+                | status::PAUSED_BACKGROUND
+                | status::PAUSED_PREEMPTED
+                | status::OK
+        ) || is_import_failure(state.code);
+        if !valid_state
+            || state.retryable != status::retryable(state.code)
+            || self.entries.iter().any(|entry| match &entry.phase {
+                Phase::Done(outcome) => !valid_checkpoint_outcome(outcome),
+                Phase::Pending | Phase::Staged(_) => false,
+            })
+        {
+            return Err(Status::new(status::STORAGE_CORRUPTED));
+        }
+        Ok(())
+    }
+
     pub(crate) fn expired(&self, now: i64) -> bool {
         self.info
             .finished_at
             .is_some_and(|finished| now - finished >= 30 * 24 * 60 * 60 * 1000)
     }
+}
+
+// The failure codes the original M1 ErrorCode enum could store.
+fn is_import_failure(code: u32) -> bool {
+    matches!(
+        code,
+        status::INVALID_ARGUMENT
+            | status::NOT_FOUND
+            | status::NAME_CONFLICT
+            | status::NOT_ALLOWED
+            | status::CANCELLED
+            | status::FILE_UNREADABLE
+            | status::FILE_PERMISSION_DENIED
+            | status::FILE_NOT_DOWNLOADED
+            | status::NOT_PDF
+            | status::PDF_NO_TEXT
+            | status::PDF_ENCRYPTED
+            | status::PDF_CORRUPTED
+            | status::STORAGE_FULL
+            | status::STORAGE_LOCKED
+            | status::STORAGE_CORRUPTED
+            | status::OUT_OF_MEMORY
+            | status::JOB_NOT_FINISHED
+            | status::JOB_CONFLICT
+            | status::INTERNAL
+    )
+}
+
+fn valid_checkpoint_outcome(outcome: &ImportOutcome) -> bool {
+    let code = outcome.status.code;
+    if outcome.status.retryable != status::retryable(code) {
+        return false;
+    }
+    let fields = (
+        outcome.doc_id.is_some(),
+        outcome.existing_doc_id.is_some(),
+        outcome.existing_name.is_some(),
+    );
+    let expected = match code {
+        status::OK => (true, false, false),
+        status::ALREADY_EXISTS => (false, true, true),
+        status::SOURCE_GONE | status::NOT_PROCESSED => (false, false, false),
+        _ if is_import_failure(code) => (false, false, false),
+        _ => return false,
+    };
+    fields == expected
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]

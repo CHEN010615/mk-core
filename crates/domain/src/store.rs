@@ -238,16 +238,21 @@ pub(crate) fn save_job(db: &Connection, job: &ImportJob) -> Result<()> {
 pub(crate) fn load_jobs(
     db: &mut Connection,
 ) -> Result<std::collections::BTreeMap<String, ImportJob>> {
-    let mut query = db.prepare("SELECT payload FROM jobs ORDER BY id")?;
-    let jobs: Vec<_> = query
-        .query_map([], |row| row.get::<_, String>(0))?
-        .collect::<rusqlite::Result<_>>()?;
-    drop(query);
+    let jobs = {
+        let mut query = db.prepare("SELECT payload FROM jobs ORDER BY id")?;
+        let payloads = query.query_map([], |row| row.get::<_, String>(0))?;
+        payloads
+            .map(|payload| {
+                let job: ImportJob = serde_json::from_str(&payload?)
+                    .map_err(|_| Status::new(status::STORAGE_CORRUPTED))?;
+                job.validate_checkpoint()?;
+                Ok(job)
+            })
+            .collect::<Result<Vec<_>>>()?
+    };
     let tx = db.transaction()?;
     let mut recovered = std::collections::BTreeMap::new();
-    for payload in jobs {
-        let mut job: ImportJob =
-            serde_json::from_str(&payload).map_err(|_| Status::new(status::STORAGE_CORRUPTED))?;
+    for mut job in jobs {
         if job.expired(now_ms()) {
             tx.execute("DELETE FROM jobs WHERE id = ?1", [&job.info.id])?;
         } else {

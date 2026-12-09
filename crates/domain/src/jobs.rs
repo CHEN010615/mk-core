@@ -1,6 +1,6 @@
 use crate::documents::{remove_file, DocumentService};
 use crate::store::{self, now_ms};
-use crate::{background, embedding, models, split_page, types::*, Shared, State};
+use crate::{background, embedding, models, split_page, switching, types::*, Shared, State};
 use mk_ports::{status, ByteSource, CancelToken, DocId, PageGeometry, PortError};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -13,6 +13,7 @@ use std::sync::{
     Arc, Mutex,
 };
 use std::time::{Duration, Instant};
+use switching::SwitchPhase;
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Job {
@@ -27,6 +28,7 @@ pub(crate) enum Payload {
     Import(ImportJob),
     Embed(crate::embedding::EmbedJob),
     Download(crate::models::DownloadJob),
+    Switch(switching::SwitchJob),
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -81,6 +83,20 @@ impl Job {
         self.info.finished_at = Some(now_ms());
     }
 
+    pub(crate) fn dependency(&self) -> Option<&str> {
+        match &self.payload {
+            Payload::Embed(embed) => embed.download.as_deref(),
+            Payload::Switch(switch) if switch.phase == SwitchPhase::Recompute => {
+                switch.target.download.as_deref()
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn cleanup_pending(&self) -> bool {
+        matches!(&self.payload, Payload::Switch(switch) if matches!(switch.phase, SwitchPhase::Abort(_) | SwitchPhase::Committed))
+    }
+
     pub(crate) fn validate_checkpoint(&self, id: &str) -> Result<()> {
         let (prefix, kind_matches) = match (&self.payload, &self.info.kind, self.info.progress.unit)
         {
@@ -88,6 +104,9 @@ impl Job {
             (Payload::Embed(_), JobKind::Embed, ProgressUnit::Chunks) => ("embed", true),
             (Payload::Download(_), JobKind::DownloadModel { .. }, ProgressUnit::Bytes) => {
                 ("download", true)
+            }
+            (Payload::Switch(_), JobKind::SwitchModel { .. }, ProgressUnit::Chunks) => {
+                ("switch", true)
             }
             _ => ("", false),
         };
@@ -107,6 +126,28 @@ impl Job {
                         Phase::Done(outcome) => valid_checkpoint_outcome(outcome),
                         Phase::Pending | Phase::Staged(_) => true,
                     })
+            }
+            Payload::Switch(switch) => {
+                let code = state.status.code;
+                let phase_valid = match &switch.phase {
+                    SwitchPhase::Recompute => !state.terminal(),
+                    SwitchPhase::Committed => !self.cancelled && code != status::OK,
+                    SwitchPhase::Abort(reason) => {
+                        embedding::model_failure(reason.code)
+                            && reason.retryable == status::retryable(reason.code)
+                            && code != status::OK
+                    }
+                    SwitchPhase::Done => state.terminal(),
+                };
+                phase_valid
+                    && (matches!(
+                        code,
+                        status::QUEUED
+                            | status::RUNNING
+                            | status::PAUSED_BACKGROUND
+                            | status::PAUSED_PREEMPTED
+                            | status::OK
+                    ) || embedding::model_failure(code))
             }
             _ => {
                 matches!(
@@ -132,9 +173,11 @@ impl Job {
     }
 
     pub(crate) fn expired(&self, now: i64) -> bool {
-        self.info
-            .finished_at
-            .is_some_and(|finished| now - finished >= 30 * 24 * 60 * 60 * 1000)
+        !self.cleanup_pending()
+            && self
+                .info
+                .finished_at
+                .is_some_and(|finished| now - finished >= 30 * 24 * 60 * 60 * 1000)
     }
 }
 
@@ -311,6 +354,7 @@ impl JobService {
                         failed_docs: embed.failed().iter().cloned().map(DocId).collect(),
                     },
                     Payload::Download(_) => JobResult::DownloadModel,
+                    Payload::Switch(_) => JobResult::SwitchModel,
                 })
             })
             .await
@@ -338,15 +382,27 @@ impl JobService {
         self.0
             .with(move |core, state| {
                 let mut job = find_job(state, &id)?.clone();
+                if matches!(&job.payload, Payload::Switch(switch) if switch.phase == SwitchPhase::Committed) {
+                    return Err(Status::new(status::NOT_ALLOWED));
+                }
                 if !job.info.state.terminal() {
                     job.cancelled = true;
-                    store::save_job(&state.db, &job)?;
-                    if let Some((_, token)) =
-                        state.active.values().find(|(active, _)| *active == id)
-                    {
-                        token.cancel();
+                    let download = switching::prepare_abort(core, state, &job);
+                    let tx = state.db.transaction()?;
+                    store::save_job(&tx, &job)?;
+                    if let Some(download) = &download {
+                        store::save_job(&tx, download)?;
                     }
+                    tx.commit()?;
                     let lane = job.info.kind.queue();
+                    if let Some((active, token)) = state.active.get(&lane) {
+                        if *active == id || download.as_ref().is_some_and(|download| *active == download.info.id) {
+                            token.cancel();
+                        }
+                    }
+                    if let Some(download) = download {
+                        state.jobs.insert(download.info.id.clone(), download);
+                    }
                     state.jobs.insert(id, job);
                     kick(core, state, lane);
                 }
@@ -599,16 +655,44 @@ async fn submit(core: &Arc<Shared>, live: LiveSources, group: &str) -> Result<St
     .await
 }
 
-fn runnable(job: &Job, state: &State, lane: BackgroundWork) -> bool {
-    job.info.kind.queue() == lane
-        && !job.info.state.terminal()
-        && (job.cancelled
-            || embedding::dependency_failed(job, &state.jobs)
-            || (!state.paused(lane) && embedding::ready(job, &state.jobs)))
+fn preempting(core: &Shared, state: &State, job: &Job) -> bool {
+    matches!(&job.payload, Payload::Switch(switch) if switch.phase == SwitchPhase::Recompute)
+        && job.info.state.status.code == status::RUNNING
+        && switching::pending_old_work(core, state)
+        && !state.paused(BackgroundWork::Embed)
+}
+
+fn runnable(core: &Shared, job: &Job, state: &State, lane: BackgroundWork) -> bool {
+    if job.info.kind.queue() != lane || job.info.state.terminal() {
+        return false;
+    }
+    if let Payload::Switch(switch) = &job.payload {
+        match switch.phase {
+            SwitchPhase::Abort(_) => return true,
+            SwitchPhase::Committed => return !state.paused(lane) && switch.can_run(core, state),
+            SwitchPhase::Recompute
+                if !job.cancelled
+                    && !embedding::dependency_failed(job, &state.jobs)
+                    && switching::pending_old_work(core, state) =>
+            {
+                return preempting(core, state, job)
+            }
+            SwitchPhase::Recompute => {}
+            SwitchPhase::Done => unreachable!("finished switch is terminal"),
+        }
+    }
+    job.cancelled
+        || embedding::dependency_failed(job, &state.jobs)
+        || (!state.paused(lane) && embedding::ready(job, &state.jobs))
 }
 
 pub(crate) fn kick(core: &Arc<Shared>, state: &mut State, lane: BackgroundWork) {
-    if state.workers.contains(&lane) || !state.jobs.values().any(|job| runnable(job, state, lane)) {
+    if state.workers.contains(&lane)
+        || !state
+            .jobs
+            .values()
+            .any(|job| runnable(core, job, state, lane))
+    {
         return;
     }
     state.workers.insert(lane);
@@ -640,8 +724,13 @@ fn run_one(core: &Arc<Shared>, lane: BackgroundWork) -> bool {
         let Some((id, job)) = state
             .jobs
             .iter()
-            .filter(|(_, job)| runnable(job, &state, lane))
-            .min_by_key(|(id, _)| id.rsplit_once('-').expect("monotonic job ID").1)
+            .filter(|(_, job)| runnable(core, job, &state, lane))
+            .min_by_key(|(id, job)| {
+                (
+                    !preempting(core, &state, job),
+                    id.rsplit_once('-').expect("monotonic job ID").1,
+                )
+            })
         else {
             state.workers.remove(&lane);
             core.idle.notify_waiters();
@@ -686,7 +775,13 @@ fn run_one(core: &Arc<Shared>, lane: BackgroundWork) -> bool {
     let progress_before = job.info.progress.clone();
     if lane == BackgroundWork::Embed {
         let result = started.and_then(|()| match &job.payload {
-            Payload::Embed(_) => embedding::step(core, &mut job, &cancel),
+            Payload::Embed(_) => {
+                if embedding::step(core, &mut job, &cancel)? {
+                    job.finish(status::OK);
+                }
+                Ok(())
+            }
+            Payload::Switch(_) => switching::step(core, &mut job, &cancel),
             Payload::Download(_) => models::download_step(core, &mut job, &cancel),
             Payload::Import(_) => unreachable!("embedding lane handles model jobs"),
         });
@@ -800,19 +895,26 @@ fn finish_model_step(
     let previous_state = previous.info.state.clone();
     job.cancelled |= previous.cancelled;
     let paused = state.paused(BackgroundWork::Embed);
-    let failed = match result {
-        Ok(()) if job.info.state.status.code == status::OK => None,
-        _ if job.cancelled => Some(status::CANCELLED),
-        Err(error) if !(paused && error.code == status::CANCELLED) => Some(error.code),
-        _ => None,
-    };
     let download = matches!(job.payload, Payload::Download(_));
+    let failed = match &job.payload {
+        Payload::Switch(switch) if switch.phase != SwitchPhase::Recompute => {
+            result.err().map(|error| error.code)
+        }
+        _ => match result {
+            Ok(()) if job.info.state.status.code == status::OK => None,
+            _ if job.cancelled => Some(status::CANCELLED),
+            Err(error) if !(paused && error.code == status::CANCELLED) => Some(error.code),
+            _ => None,
+        },
+    };
     if paused && failed.is_none() && !job.info.state.terminal() {
         job.info.state = JobState::new(status::PAUSED_BACKGROUND);
     }
     let updated = (|| -> Result<()> {
         let tx = state.db.transaction()?;
-        if let Some(code) = failed {
+        if matches!(job.payload, Payload::Switch(_)) {
+            switching::checkpoint(&mut job, failed);
+        } else if let Some(code) = failed {
             if !download {
                 embedding::fail(&tx, &mut job, code)?;
             }
@@ -823,7 +925,11 @@ fn finish_model_step(
         Ok(())
     })();
     if let Err(error) = updated {
-        // A failed metadata write leaves the prior durable checkpoint for reopening.
+        // Keep the durable switch intent exclusive until a later open can finish cleanup.
+        if matches!(job.payload, Payload::Switch(_)) {
+            job = state.jobs[&id].clone();
+            switching::checkpoint(&mut job, failed.or(Some(error.code)));
+        }
         job.finish(error.code);
     }
     if progress_before != &job.info.progress {

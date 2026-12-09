@@ -7,6 +7,7 @@ mod libraries;
 mod models;
 mod store;
 mod streams;
+mod switching;
 mod types;
 
 pub use chunking::{split_page, CHUNKER_VERSION};
@@ -55,13 +56,16 @@ impl Core {
         background(move || {
             let (directory_lock, mut db) = store::open(&config.data_dir)?;
             documents::resume_deletions(&mut db, &config.data_dir, index.as_ref())?;
-            let models = models::Models::open(config.embedding, &mut db, &config.data_dir)?;
-            let jobs = store::load_jobs(&mut db, &config.data_dir, &models)?;
+            let (models, current_model) =
+                models::Models::open(config.embedding, &mut db, &config.data_dir)?;
+            let jobs = store::load_jobs(&mut db, &config.data_dir, &models, current_model)?;
             jobs::reap_staging(&config.data_dir, &jobs)?;
             Ok(Self(Arc::new(Shared {
                 state: Mutex::new(State {
                     db,
                     jobs,
+                    current_model,
+                    profile_readers: BTreeMap::new(),
                     live: BTreeMap::new(),
                     background: true,
                     workers: BTreeSet::new(),
@@ -197,6 +201,8 @@ pub(crate) fn pdf_path(dir: &Path, id: &mk_ports::DocId) -> PathBuf {
 pub(crate) struct State {
     db: Connection,
     jobs: BTreeMap<String, Job>,
+    current_model: usize,
+    profile_readers: BTreeMap<usize, usize>,
     embedding_chunks: Option<(mk_ports::DocId, Arc<Vec<mk_ports::Chunk>>)>,
     live: BTreeMap<String, LiveSources>,
     background: bool,

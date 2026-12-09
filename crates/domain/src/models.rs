@@ -34,13 +34,12 @@ pub struct EmbeddingConfig {
 
 pub(crate) struct Models {
     config: EmbeddingConfig,
-    current: usize,
-    pub profile: String,
-    loaded: Mutex<Option<Arc<dyn Embedder>>>,
+    keys: Vec<String>,
+    loaded: Mutex<BTreeMap<usize, Arc<dyn Embedder>>>,
 }
 
 impl Models {
-    pub fn open(config: EmbeddingConfig, db: &mut Connection, dir: &Path) -> Result<Self> {
+    pub fn open(config: EmbeddingConfig, db: &mut Connection, dir: &Path) -> Result<(Self, usize)> {
         let mut ids = BTreeSet::new();
         if config.catalog.iter().any(|entry| {
             let profile = &entry.descriptor.profile;
@@ -92,9 +91,8 @@ impl Models {
         };
         let models = Self {
             config,
-            current,
-            profile: profiles[current].clone(),
-            loaded: Mutex::new(None),
+            keys: profiles,
+            loaded: Mutex::default(),
         };
         fs::create_dir_all(dir.join("models")).map_err(disk_error)?;
         for entry in &models.config.catalog {
@@ -114,11 +112,64 @@ impl Models {
                 _ => {}
             }
         }
-        Ok(models)
+        Ok((models, current))
     }
 
-    fn current(&self) -> &ModelCatalogEntry {
-        &self.config.catalog[self.current]
+    pub fn entry(&self, model: usize) -> &ModelCatalogEntry {
+        &self.config.catalog[model]
+    }
+
+    pub fn find(&self, id: &str) -> Option<usize> {
+        self.config
+            .catalog
+            .iter()
+            .position(|entry| entry.descriptor.profile.model_id == id)
+    }
+
+    pub fn key(&self, model: usize) -> &str {
+        &self.keys[model]
+    }
+
+    pub fn index(&self, key: &str) -> Option<usize> {
+        self.keys.iter().position(|candidate| candidate == key)
+    }
+
+    pub fn sha(&self, model: usize) -> &[u8; 32] {
+        &self.entry(model).descriptor.profile.model_sha256
+    }
+
+    pub fn check_space(&self, dir: &Path, required: u64) -> Result<()> {
+        if (self.config.available_space)(dir)? < required {
+            return Err(Status::new(status::STORAGE_FULL));
+        }
+        Ok(())
+    }
+
+    pub fn remaining_bytes(&self, db: &Connection, dir: &Path, model: usize) -> Result<u64> {
+        let entry = self.entry(model);
+        let sha = self.sha(model);
+        let checkpoint = model_file(db, sha)?;
+        if checkpoint
+            .as_ref()
+            .is_some_and(|file| file.installed.is_some() || file.pending)
+        {
+            return Ok(0);
+        }
+        let paths = Paths::new(dir, sha);
+        let partial = resumable_bytes(entry, checkpoint.as_ref(), &paths)?;
+        Ok(entry.download_size.saturating_sub(partial))
+    }
+
+    pub fn remove_file(&self, core: &Shared, model: usize) -> Result<()> {
+        let sha = self.sha(model);
+        // A restarted Core must not find an installation record for a missing file.
+        core.lock()
+            .db
+            .execute("DELETE FROM model_files WHERE sha = ?1", [sha.as_slice()])?;
+        let paths = Paths::new(&core.data_dir, sha);
+        remove_file(&paths.final_file)?;
+        remove_file(&paths.partial)?;
+        sync_directory(&paths)
     }
 
     pub fn recover_progress(&self, db: &Connection, dir: &Path, job: &mut Job) -> Result<()> {
@@ -127,15 +178,22 @@ impl Models {
         else {
             unreachable!("download job payload");
         };
-        let entry = self.current();
-        let sha = &entry.descriptor.profile.model_sha256;
-        if &download.sha != sha || *model_id != entry.descriptor.profile.model_id {
+        let model = self
+            .find(model_id)
+            .ok_or_else(|| Status::new(status::STORAGE_CORRUPTED))?;
+        let sha = self.sha(model);
+        if &download.sha != sha {
             return Err(Status::new(status::STORAGE_CORRUPTED));
         }
         let paths = Paths::new(dir, sha);
-        let size = match installed_size(db, sha)? {
+        let checkpoint = model_file(db, sha)?;
+        let size = match checkpoint.as_ref().and_then(|file| file.installed) {
             Some(size) => size,
-            None => downloadable_progress(partial_size(&paths.partial)?)?,
+            None => downloadable_progress(resumable_bytes(
+                self.entry(model),
+                checkpoint.as_ref(),
+                &paths,
+            )?)?,
         };
         job.info.progress.done = size;
         job.info.progress.total = job.info.progress.total.max(size);
@@ -146,31 +204,34 @@ impl Models {
         self.config.batch_size.get()
     }
 
-    pub fn descriptor(&self) -> &ModelDescriptor {
-        &self.current().descriptor
+    pub fn installed(&self, db: &Connection, model: usize) -> Result<bool> {
+        Ok(installed_size(db, self.sha(model))?.is_some())
     }
 
-    pub fn installed(&self, db: &Connection) -> Result<bool> {
-        Ok(installed_size(db, &self.descriptor().profile.model_sha256)?.is_some())
-    }
-
-    pub fn load(&self, core: &Shared) -> Result<Arc<dyn Embedder>> {
+    pub fn load(&self, core: &Shared, model: usize) -> Result<Arc<dyn Embedder>> {
         let mut loaded = self.loaded.lock().expect("embedder cache mutex");
-        if let Some(embedder) = loaded.as_ref() {
+        if let Some(embedder) = loaded.get(&model) {
             return Ok(embedder.clone());
         }
-        if !self.installed(&core.lock().db)? {
+        if !self.installed(&core.lock().db, model)? {
             return Err(Status::new(status::MODEL_NOT_DOWNLOADED));
         }
-        let descriptor = self.descriptor();
-        let path = Paths::new(&core.data_dir, &descriptor.profile.model_sha256);
+        let descriptor = &self.entry(model).descriptor;
+        let path = Paths::new(&core.data_dir, self.sha(model));
         let embedder = self.config.factory.load(descriptor, &path.final_file)?;
-        *loaded = Some(embedder.clone());
+        loaded.insert(model, embedder.clone());
         Ok(embedder)
     }
 
     pub fn unload(&self) {
-        *self.loaded.lock().expect("embedder cache mutex") = None;
+        self.loaded.lock().expect("embedder cache mutex").clear();
+    }
+
+    pub fn evict(&self, model: usize) {
+        self.loaded
+            .lock()
+            .expect("embedder cache mutex")
+            .remove(&model);
     }
 }
 
@@ -191,7 +252,7 @@ fn profile_key(profile: &EmbeddingProfile) -> String {
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct DownloadJob {
-    sha: [u8; 32],
+    pub sha: [u8; 32],
 }
 
 pub struct EmbeddingModelService(pub(crate) Arc<Shared>);
@@ -206,7 +267,7 @@ impl EmbeddingModelService {
                     .iter()
                     .enumerate()
                     .map(|(index, entry)| {
-                        model_info(&state.db, &state.jobs, entry, index == core.models.current)
+                        model_info(&state.db, &state.jobs, entry, index == state.current_model)
                     })
                     .collect()
             })
@@ -215,7 +276,14 @@ impl EmbeddingModelService {
 
     pub async fn current_model(&self) -> Result<EmbeddingModelInfo> {
         self.0
-            .with(|core, state| model_info(&state.db, &state.jobs, core.models.current(), true))
+            .with(|core, state| {
+                model_info(
+                    &state.db,
+                    &state.jobs,
+                    core.models.entry(state.current_model),
+                    true,
+                )
+            })
             .await
     }
 
@@ -224,7 +292,8 @@ impl EmbeddingModelService {
             .with(|core, state| {
                 let paused = state.paused(BackgroundWork::Embed);
                 let tx = state.db.transaction()?;
-                let (id, new) = queue_download(&tx, core, &state.jobs, paused)?;
+                let (id, new) =
+                    queue_download(&tx, core, &state.jobs, state.current_model, paused)?;
                 tx.commit()?;
                 if let Some(job) = new {
                     state.jobs.insert(job.info.id.clone(), job);
@@ -236,10 +305,39 @@ impl EmbeddingModelService {
             .await
     }
 
+    pub async fn estimate_switch(&self, id: &str) -> Result<SwitchEstimate> {
+        let id = id.to_owned();
+        self.0
+            .with(move |core, state| {
+                let target = core
+                    .models
+                    .find(&id)
+                    .ok_or_else(|| Status::new(status::NOT_FOUND))?;
+                crate::switching::estimate(core, state, target)
+            })
+            .await
+    }
+
+    pub async fn switch_model(&self, id: &str) -> Result<String> {
+        let id = id.to_owned();
+        self.0
+            .with(move |core, state| {
+                let target = core
+                    .models
+                    .find(&id)
+                    .ok_or_else(|| Status::new(status::NOT_FOUND))?;
+                crate::switching::enqueue(core, state, target)
+            })
+            .await
+    }
+
     pub async fn preload(&self) -> Result<()> {
+        let core = self.0.clone();
+        let lease = background(move || Ok(core.profile_lease())).await?;
+        let model = lease.model();
         if !self
             .0
-            .with(|core, state| core.models.installed(&state.db))
+            .with(move |core, state| core.models.installed(&state.db, model))
             .await?
         {
             return Ok(());
@@ -255,7 +353,7 @@ impl EmbeddingModelService {
         let core = self.0.clone();
         background(move || {
             let _operation = operation;
-            core.models.load(&core)?;
+            core.models.load(&core, lease.model())?;
             Ok(())
         })
         .await
@@ -302,19 +400,44 @@ fn model_info(
 }
 
 struct ModelFile {
-    source: usize,
+    source_url: String,
     pending: bool,
     installed: Option<i64>,
+}
+
+impl ModelFile {
+    fn mirror_index(&self, entry: &ModelCatalogEntry) -> Option<usize> {
+        entry
+            .descriptor
+            .download_urls
+            .iter()
+            .position(|url| *url == self.source_url)
+    }
+}
+
+fn resumable_bytes(
+    entry: &ModelCatalogEntry,
+    checkpoint: Option<&ModelFile>,
+    paths: &Paths,
+) -> Result<u64> {
+    if checkpoint
+        .and_then(|file| file.mirror_index(entry))
+        .is_some()
+    {
+        partial_size(&paths.partial)
+    } else {
+        Ok(0)
+    }
 }
 
 fn model_file(db: &Connection, sha: &[u8; 32]) -> Result<Option<ModelFile>> {
     Ok(db
         .query_row(
-            "SELECT source, pending, installed_bytes FROM model_files WHERE sha = ?1",
+            "SELECT source_url, pending, installed_bytes FROM model_files WHERE sha = ?1",
             [sha.as_slice()],
             |row| {
                 Ok(ModelFile {
-                    source: row.get::<_, u32>(0)? as usize,
+                    source_url: row.get(0)?,
                     pending: row.get(1)?,
                     installed: row.get(2)?,
                 })
@@ -338,9 +461,10 @@ pub(crate) fn queue_download(
     db: &Connection,
     core: &Shared,
     jobs: &BTreeMap<String, Job>,
+    model: usize,
     paused: bool,
 ) -> Result<(Option<String>, Option<Job>)> {
-    let entry = core.models.current();
+    let entry = core.models.entry(model);
     let profile = &entry.descriptor.profile;
     let sha = profile.model_sha256;
     let checkpoint = model_file(db, &sha)?;
@@ -354,7 +478,7 @@ pub(crate) fn queue_download(
         return Ok((Some(job.info.id.clone()), None));
     }
     let path = Paths::new(&core.data_dir, &sha);
-    let partial = partial_size(&path.partial)?;
+    let partial = resumable_bytes(entry, checkpoint.as_ref(), &path)?;
     if !checkpoint.is_some_and(|file| file.pending) {
         check_space(core, entry, partial)?;
     }
@@ -378,11 +502,17 @@ pub(crate) fn queue_download(
 }
 
 pub(crate) fn download_step(core: &Arc<Shared>, job: &mut Job, cancel: &CancelToken) -> Result<()> {
-    let Payload::Download(download) = &job.payload else {
+    let (Payload::Download(download), JobKind::DownloadModel { model_id }) =
+        (&job.payload, &job.info.kind)
+    else {
         unreachable!("download job payload")
     };
     let sha = download.sha;
-    let entry = core.models.current();
+    let entry = core.models.entry(
+        core.models
+            .find(model_id)
+            .expect("job model is in the catalog"),
+    );
     let path = Paths::new(&core.data_dir, &sha);
 
     check_cancel(cancel)?;
@@ -404,20 +534,24 @@ pub(crate) fn download_step(core: &Arc<Shared>, job: &mut Job, cancel: &CancelTo
         if file.pending {
             done = partial_size(&path.partial)?;
         }
-    } else if done != 0 {
-        // Without a source checkpoint an existing file cannot be resumed safely.
+    }
+    let mirror = checkpoint
+        .as_ref()
+        .and_then(|file| file.mirror_index(entry));
+    let start = if done == 0 {
+        0
+    } else if let Some(index) = mirror {
+        index
+    } else {
+        // Clear the old bytes before a different URL can be checkpointed.
         remove_file(&path.partial)?;
         sync_directory(&path)?;
         done = 0;
-    }
+        0
+    };
     let full_part =
         done != 0 && (done == entry.download_size || done == job.info.progress.total as u64);
     if !full_part {
-        let start = if done == 0 {
-            0
-        } else {
-            checkpoint.expect("partial download source").source
-        };
         transfer(core, job, entry, &path, start, done, cancel)?;
     }
     check_cancel(cancel)?;
@@ -453,10 +587,6 @@ fn transfer(
     cancel: &CancelToken,
 ) -> Result<()> {
     let urls = &entry.descriptor.download_urls;
-    if start >= urls.len() {
-        return Err(Status::new(status::MODEL_NOT_CONFIGURED));
-    }
-
     for (source, url) in urls.iter().enumerate().skip(start) {
         check_cancel(cancel)?;
         // Once the source checkpoint changes, no bytes from the former mirror may survive.
@@ -468,11 +598,8 @@ fn transfer(
         check_space(core, entry, done)?;
         core.lock().db.execute(
             "INSERT INTO model_files VALUES (?1, ?2, 0, NULL)
-            ON CONFLICT(sha) DO UPDATE SET source = excluded.source",
-            params![
-                entry.descriptor.profile.model_sha256.as_slice(),
-                source as i64
-            ],
+            ON CONFLICT(sha) DO UPDATE SET source_url = excluded.source_url",
+            params![entry.descriptor.profile.model_sha256.as_slice(), url],
         )?;
         let mut invalid_progress = false;
         let mut progress = |done: u64, total: Option<u64>| {
@@ -525,11 +652,8 @@ fn mirror_failure(error: &PortError) -> bool {
 }
 
 fn check_space(core: &Shared, entry: &ModelCatalogEntry, partial: u64) -> Result<()> {
-    let required = entry.download_size.saturating_sub(partial);
-    if (core.models.config.available_space)(&core.data_dir)? < required {
-        return Err(Status::new(status::STORAGE_FULL));
-    }
-    Ok(())
+    core.models
+        .check_space(&core.data_dir, entry.download_size.saturating_sub(partial))
 }
 
 fn downloadable_progress(bytes: u64) -> Result<i64> {

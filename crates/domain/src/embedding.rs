@@ -16,6 +16,17 @@ pub(crate) struct EmbedJob {
 }
 
 impl EmbedJob {
+    pub fn new(profile: String, download: Option<String>) -> Self {
+        Self {
+            profile,
+            download,
+            started: false,
+            failed: Vec::new(),
+            settled_done: 0,
+            settled_total: 0,
+        }
+    }
+
     pub fn failed(&self) -> &[String] {
         &self.failed
     }
@@ -31,6 +42,7 @@ pub(crate) fn enqueue(
     db: &Connection,
     core: &Shared,
     jobs: &BTreeMap<String, Job>,
+    current: usize,
     paused: bool,
     docs: &[String],
 ) -> Result<Queued> {
@@ -39,7 +51,7 @@ pub(crate) fn enqueue(
         embed_job: None,
         jobs: vec![],
     };
-    let profile = &core.models.profile;
+    let profile = core.models.key(current);
     let mut unclaimed = Vec::new();
     let mut existing = None;
     let mut lookup =
@@ -63,7 +75,7 @@ pub(crate) fn enqueue(
     if unclaimed.is_empty() {
         return match existing {
             Some(id) => Ok(Queued {
-                download_job: if core.models.installed(db)? {
+                download_job: if core.models.installed(db, current)? {
                     None
                 } else {
                     payload(&jobs[&id]).download.clone()
@@ -77,16 +89,13 @@ pub(crate) fn enqueue(
 
     let (mut job, download_job, new_download) = if let Some(queued) = jobs.values().find(|job| {
         !job.cancelled && !job.info.state.terminal() && !dependency_failed(job, jobs)
-            && matches!(&job.payload, Payload::Embed(embed) if !embed.started && embed.profile == *profile)
+            && matches!(&job.payload, Payload::Embed(embed) if !embed.started && embed.profile == profile)
     }) {
-        let download = if core.models.installed(db)? { None } else { payload(queued).download.clone() };
+        let download = if core.models.installed(db, current)? { None } else { payload(queued).download.clone() };
         (queued.clone(), download, None)
     } else {
-        let (download, new_download) = models::queue_download(db, core, jobs, paused)?;
-        let job = Job::new(store::next_id(db, "embed")?, JobKind::Embed, Payload::Embed(EmbedJob {
-            profile: profile.clone(), download: download.clone(), started: false, failed: Vec::new(),
-            settled_done: 0, settled_total: 0,
-        }), JobProgress { done: 0, total: 0, unit: ProgressUnit::Chunks, eta_seconds: None }, paused);
+        let (download, new_download) = models::queue_download(db, core, jobs, current, paused)?;
+        let job = Job::new(store::next_id(db, "embed")?, JobKind::Embed, Payload::Embed(EmbedJob::new(profile.to_owned(), download.clone())), JobProgress { done: 0, total: 0, unit: ProgressUnit::Chunks, eta_seconds: None }, paused);
         store::save_job(db, &job)?;
         (job, download, new_download)
     };
@@ -110,38 +119,48 @@ pub(crate) fn enqueue(
 }
 
 pub(crate) fn dependency_failed(job: &Job, jobs: &BTreeMap<String, Job>) -> bool {
-    let Payload::Embed(embed) = &job.payload else {
-        return false;
-    };
-    embed.download.as_ref().is_some_and(|id| {
+    job.dependency().is_some_and(|id| {
         let dependency = &jobs[id];
         dependency.info.state.terminal() && dependency.info.state.status.code != status::OK
     })
 }
 
 pub(crate) fn ready(job: &Job, jobs: &BTreeMap<String, Job>) -> bool {
-    let Payload::Embed(embed) = &job.payload else {
-        return true;
-    };
-    embed
-        .download
-        .as_ref()
+    job.dependency()
         .is_none_or(|id| jobs[id].info.state.terminal())
 }
 
-pub(crate) fn recover(db: &Connection, model: &str, jobs: &BTreeMap<String, Job>) -> Result<()> {
+pub(crate) fn recover(
+    db: &Connection,
+    models: &models::Models,
+    current: usize,
+    jobs: &BTreeMap<String, Job>,
+) -> Result<()> {
+    let current_key = models.key(current);
+    let mut switch = None;
     for job in jobs.values() {
-        if let Payload::Embed(embed) = &job.payload {
-            if embed.profile != model
-                || (!job.info.state.terminal()
-                    && embed.download.as_ref().is_some_and(|id| {
-                        !jobs.get(id).is_some_and(|dependency| {
-                            matches!(dependency.payload, Payload::Download(_))
-                        })
-                    }))
-            {
+        if let Some(id) = job.dependency().filter(|_| !job.info.state.terminal()) {
+            let matching_download = jobs.get(id).is_some_and(|dependency| {
+                let key = &payload(job).profile;
+                matches!(&dependency.payload, Payload::Download(download)
+                    if models.index(key).is_some_and(|model| *models.sha(model) == download.sha))
+            });
+            if !matching_download {
                 return Err(Status::new(status::STORAGE_CORRUPTED));
             }
+        }
+        match &job.payload {
+            Payload::Embed(embed) if !job.info.state.terminal() && embed.profile != current_key => {
+                return Err(Status::new(status::STORAGE_CORRUPTED));
+            }
+            Payload::Switch(next) if next.pending() => {
+                if switch.is_some() {
+                    return Err(Status::new(status::STORAGE_CORRUPTED));
+                }
+                next.validate_models(models, current, &job.info.kind)?;
+                switch = Some(next);
+            }
+            _ => {}
         }
     }
     let mut query = db.prepare("SELECT DISTINCT job, profile, code FROM document_embeddings")?;
@@ -154,11 +173,21 @@ pub(crate) fn recover(db: &Connection, model: &str, jobs: &BTreeMap<String, Job>
     })?;
     for row in rows {
         let (owner, profile, code) = row?;
-        let valid = profile == model
+        let known = profile == current_key
+            || switch.is_some_and(|switch| switch.retired_or_target() == profile);
+        let valid = known
             && match (owner, code) {
-                (Some(id), status::QUEUED | status::RUNNING) => jobs.get(&id).is_some_and(|job| {
-                    matches!(job.payload, Payload::Embed(_)) && !job.info.state.terminal()
-                }),
+                (Some(id), status::QUEUED | status::RUNNING) => {
+                    jobs.get(&id).is_some_and(|job| match &job.payload {
+                        Payload::Embed(embed) => {
+                            !job.info.state.terminal() && embed.profile == profile
+                        }
+                        Payload::Switch(switch) => {
+                            switch.owns_work() && switch.target.profile == profile
+                        }
+                        _ => false,
+                    })
+                }
                 (None, code) => code == status::OK || model_failure(code),
                 _ => false,
             };
@@ -192,17 +221,19 @@ pub(crate) fn model_failure(code: u32) -> bool {
 }
 
 fn payload(job: &Job) -> &EmbedJob {
-    let Payload::Embed(embed) = &job.payload else {
-        unreachable!("embed job payload")
-    };
-    embed
+    match &job.payload {
+        Payload::Embed(embed) => embed,
+        Payload::Switch(switch) => &switch.target,
+        _ => unreachable!("job has embedding work"),
+    }
 }
 
 fn payload_mut(job: &mut Job) -> &mut EmbedJob {
-    let Payload::Embed(embed) = &mut job.payload else {
-        unreachable!("embed job payload")
-    };
-    embed
+    match &mut job.payload {
+        Payload::Embed(embed) => embed,
+        Payload::Switch(switch) => &mut switch.target,
+        _ => unreachable!("job has embedding work"),
+    }
 }
 
 pub(crate) fn update_progress(db: &Connection, job: &mut Job) -> Result<()> {
@@ -228,16 +259,20 @@ fn work(row: &Row<'_>) -> rusqlite::Result<Work> {
     })
 }
 
-pub(crate) fn step(core: &Arc<Shared>, job: &mut Job, cancel: &CancelToken) -> Result<()> {
+pub(crate) fn step(core: &Arc<Shared>, job: &mut Job, cancel: &CancelToken) -> Result<bool> {
     check_cancel(cancel)?;
     let profile = payload(job).profile.clone();
+    let model = core
+        .models
+        .index(&profile)
+        .expect("job profile is in the catalog");
     let next = {
         let state = core.lock();
         if dependency_failed(job, &state.jobs) {
             return Err(Status::new(status::MODEL_DOWNLOAD_FAILED));
         }
         if state.paused(BackgroundWork::Embed) {
-            return Ok(());
+            return Ok(false);
         }
         let next = state.db.query_row("SELECT doc, done, total FROM document_embeddings WHERE job = ?1 ORDER BY position LIMIT 1",
             [&job.info.id], work).optional()?;
@@ -256,17 +291,17 @@ pub(crate) fn step(core: &Arc<Shared>, job: &mut Job, cancel: &CancelToken) -> R
         next
     };
     let Some(next) = next else {
-        job.finish(status::OK);
-        return Ok(());
+        return Ok(true);
     };
     if next.done == next.total {
-        return publish(core, job, &profile, &next, cancel);
+        publish(core, job, model, &next, cancel)?;
+        return Ok(false);
     }
 
-    let result = infer(core, &next, cancel);
+    let result = infer(core, model, &next, cancel);
     let mut state = core.lock();
     if !owns(&state.db, job, &profile, &next.doc)? {
-        return Ok(());
+        return Ok(false);
     }
     check_cancel(cancel)?;
     match result {
@@ -293,10 +328,15 @@ pub(crate) fn step(core: &Arc<Shared>, job: &mut Job, cancel: &CancelToken) -> R
         Err(_) if state.paused(BackgroundWork::Embed) => {}
         Err(error) => settle(core, &mut state, job, &profile, &next, error.code)?,
     }
-    Ok(())
+    Ok(false)
 }
 
-fn infer(core: &Shared, next: &Work, cancel: &CancelToken) -> Result<Option<Vec<Vector>>> {
+fn infer(
+    core: &Shared,
+    model: usize,
+    next: &Work,
+    cancel: &CancelToken,
+) -> Result<Option<Vec<Vector>>> {
     let chunks = core
         .lock()
         .embedding_chunks
@@ -323,13 +363,13 @@ fn infer(core: &Shared, next: &Work, cancel: &CancelToken) -> Result<Option<Vec<
     if core.lock().paused(BackgroundWork::Embed) {
         return Ok(None);
     }
-    let embedder = core.models.load(core)?;
+    let embedder = core.models.load(core, model)?;
     check_cancel(cancel)?;
     if core.lock().paused(BackgroundWork::Embed) {
         return Ok(None);
     }
     let vectors = embedder.embed_documents(&texts, cancel)?;
-    let dimensions = core.models.descriptor().profile.dimensions.get();
+    let dimensions = core.models.entry(model).descriptor.profile.dimensions.get();
     if vectors.len() != texts.len() || vectors.iter().any(|vector| vector.0.len() != dimensions) {
         return Err(Status::new(status::EMBEDDING_FAILED));
     }
@@ -348,7 +388,7 @@ fn owns(db: &Connection, job: &Job, profile: &str, doc: &DocId) -> Result<bool> 
 fn publish(
     core: &Arc<Shared>,
     job: &mut Job,
-    key: &str,
+    model: usize,
     next: &Work,
     cancel: &CancelToken,
 ) -> Result<()> {
@@ -356,7 +396,8 @@ fn publish(
         .document_writes
         .lock()
         .expect("document publication mutex");
-    let profile = &core.models.descriptor().profile;
+    let profile = &core.models.entry(model).descriptor.profile;
+    let key = core.models.key(model);
     {
         let state = core.lock();
         if !owns(&state.db, job, key, &next.doc)? || state.paused(BackgroundWork::Embed) {
@@ -429,6 +470,9 @@ fn settle(
     next: &Work,
     code: u32,
 ) -> Result<()> {
+    if code != status::OK && matches!(job.payload, Payload::Switch(_)) {
+        return Err(Status::new(code));
+    }
     let mut committed = job.clone();
     committed.cancelled |= state.jobs[&job.info.id].cancelled;
     let tx = state.db.transaction()?;

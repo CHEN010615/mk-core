@@ -205,7 +205,7 @@ fn apply_edit(
             (id, docs, false)
         }
     };
-    let queued = embedding::enqueue(&tx, core, &state.jobs, paused, &docs)?;
+    let queued = embedding::enqueue(&tx, core, &state.jobs, state.current_model, paused, &docs)?;
     let library = summary(&tx, &id)?;
     tx.commit()?;
     let scheduled = !queued.jobs.is_empty();
@@ -277,7 +277,9 @@ fn insert_members(db: &Connection, id: &str, docs: BTreeSet<String>) -> Result<V
 fn drop_unneeded(db: &Connection, doc: &str) -> Result<()> {
     db.execute(
         "DELETE FROM document_embeddings WHERE doc = ?1 AND code != ?2
-        AND NOT EXISTS (SELECT 1 FROM library_members WHERE doc = ?1)",
+        AND NOT EXISTS (SELECT 1 FROM library_members WHERE doc = ?1)
+        AND (profile = (SELECT profile FROM current_model WHERE singleton = 1)
+             OR NOT EXISTS (SELECT 1 FROM document_info WHERE id = ?1 AND code = ?2))",
         params![doc, status::OK],
     )?;
     Ok(())

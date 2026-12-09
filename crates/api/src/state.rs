@@ -976,7 +976,8 @@ impl State {
                 JobResult::DownloadModel
             }
             JobKind::Embed => {
-                let failed_docs: Vec<_> = self.jobs[ji].embed_queue.drain(..).collect();
+                let mut failed_docs: Vec<_> = self.jobs[ji].embed_queue.drain(..).collect();
+                failed_docs.sort_unstable();
                 for id in &failed_docs {
                     let index = self.doc_idx(id).expect("embedding document must exist");
                     self.docs[index].emb = EmbeddingState::without_progress(error);

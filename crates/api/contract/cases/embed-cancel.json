@@ -1,0 +1,93 @@
+[
+  {
+    "id": "cancel-queued-embedding-and-retry",
+    "scenario": "empty",
+    "speed": 8,
+    "fake_only": false,
+    "adapters": {"files": {"sample": {"name": "contract-sample.pdf", "pdf": "pdf/sample.pdf", "block_read": true}}},
+    "steps": [
+      {"call": "core.open", "expect": null},
+      {"call": "groups.list_groups", "expect": [{"is_default": true}], "save": {"group": "/0/id"}},
+      {"call": "jobs.enter_foreground", "expect": null},
+      {"call": "documents.import_files", "args": [["sample"], {"$var": "group"}], "expect": {"$nonempty": true}, "save": {"import": ""}},
+      {"call": "jobs.watch_job", "args": [{"$var": "import"}], "expect": {"$nonempty": true}, "save": {"import_events": ""}},
+      {"call": "file.release", "args": ["sample"], "expect": null},
+      {"call": "stream.drain", "args": [{"$var": "import_events"}], "events": {"mode": "ordered", "sequence": [{"StateChanged": {"state": {"status": {"code": 20000, "retryable": false}}}}, null]}},
+      {"call": "jobs.job_result", "args": [{"$var": "import"}], "expect": {"Import": {"items": [{"outcome": {"status": {"code": 20000, "retryable": false}, "doc_id": {"$nonempty": true}}}]}}, "save": {"doc": "/Import/items/0/outcome/doc_id"}},
+      {"call": "jobs.enter_background", "expect": null},
+      {"call": "libraries.create_library", "args": ["排队取消", [{"Document": {"id": {"$var": "doc"}}}]], "expect": {"library": {"member_count": 1}, "embed_job": {"$nonempty": true}}, "save": {"library": "/library/id", "embed": "/embed_job"}},
+      {"call": "jobs.watch_job", "args": [{"$var": "embed"}], "expect": {"$nonempty": true}, "save": {"embed_events": ""}},
+      {"call": "jobs.cancel_job", "args": [{"$var": "embed"}], "expect": null},
+      {"call": "stream.drain", "args": [{"$var": "embed_events"}], "events": {"mode": "ordered", "sequence": [{"StateChanged": {"state": {"status": {"code": 10300, "retryable": false}}}}, {"StateChanged": {"state": {"status": {"code": 49900, "retryable": false}}}}, null]}},
+      {
+        "call": "libraries.get_library",
+        "args": [{"$var": "library"}],
+        "expect": {
+          "summary": {"status": {"status": {"code": 20600, "retryable": false}, "done_docs": null, "total_docs": null, "failed_docs": 1}},
+          "members": [{"doc_id": {"$var": "doc"}, "embedding": {"status": {"code": 49900, "retryable": false}, "done_chunks": null, "total_chunks": null}}]
+        }
+      },
+      {"call": "jobs.job_result", "args": [{"$var": "embed"}], "expect": {"Embed": {"failed_docs": [{"$var": "doc"}]}}},
+      {"call": "libraries.retry_failed", "args": [{"$var": "library"}], "expect": {"embed_job": {"$nonempty": true}}, "save": {"retry": "/embed_job"}},
+      {"call": "jobs.get_job", "args": [{"$var": "retry"}], "expect": {"id": {"$not": {"$var": "embed"}}}},
+      {"call": "jobs.watch_job", "args": [{"$var": "retry"}], "expect": {"$nonempty": true}, "save": {"retry_events": ""}},
+      {"call": "jobs.enter_foreground", "expect": null},
+      {"call": "stream.drain", "args": [{"$var": "retry_events"}], "events": {"mode": "ordered", "sequence": [{"StateChanged": {"state": {"status": {"code": 20000, "retryable": false}}}}, null]}},
+      {
+        "call": "libraries.get_library",
+        "args": [{"$var": "library"}],
+        "expect": {
+          "summary": {"status": {"status": {"code": 20000, "retryable": false}, "done_docs": null, "total_docs": null, "failed_docs": null}},
+          "members": [{"doc_id": {"$var": "doc"}, "embedding": {"status": {"code": 20000, "retryable": false}, "done_chunks": null, "total_chunks": null}}]
+        }
+      }
+    ]
+  },
+  {
+    "id": "cancel-running-embedding-and-retry",
+    "scenario": "empty",
+    "speed": 1,
+    "fake_only": false,
+    "adapters": {"files": {"sample": {"name": "contract-sample.pdf", "pdf": "pdf/sample.pdf", "block_read": true}}},
+    "steps": [
+      {"call": "core.open", "expect": null},
+      {"call": "groups.list_groups", "expect": [{"is_default": true}], "save": {"group": "/0/id"}},
+      {"call": "jobs.enter_foreground", "expect": null},
+      {"call": "documents.import_files", "args": [["sample"], {"$var": "group"}], "expect": {"$nonempty": true}, "save": {"import": ""}},
+      {"call": "jobs.watch_job", "args": [{"$var": "import"}], "expect": {"$nonempty": true}, "save": {"import_events": ""}},
+      {"call": "file.release", "args": ["sample"], "expect": null},
+      {"call": "stream.drain", "args": [{"$var": "import_events"}], "events": {"mode": "ordered", "sequence": [{"StateChanged": {"state": {"status": {"code": 20000, "retryable": false}}}}, null]}},
+      {"call": "jobs.job_result", "args": [{"$var": "import"}], "expect": {"Import": {"items": [{"outcome": {"status": {"code": 20000, "retryable": false}, "doc_id": {"$nonempty": true}}}]}}, "save": {"doc": "/Import/items/0/outcome/doc_id"}},
+      {"call": "jobs.enter_background", "expect": null},
+      {"call": "libraries.create_library", "args": ["运行中取消", [{"Document": {"id": {"$var": "doc"}}}]], "expect": {"library": {"member_count": 1}, "embed_job": {"$nonempty": true}}, "save": {"library": "/library/id", "embed": "/embed_job"}},
+      {"call": "jobs.watch_job", "args": [{"$var": "embed"}], "expect": {"$nonempty": true}, "save": {"embed_events": ""}},
+      {"call": "jobs.enter_foreground", "expect": null},
+      {"call": "stream.take_until", "args": [{"$var": "embed_events"}, {"StateChanged": {"state": {"status": {"code": 10200, "retryable": false}}}}], "expect": {"StateChanged": {"state": {"status": {"code": 10200, "retryable": false}}}}},
+      {"call": "jobs.cancel_job", "args": [{"$var": "embed"}], "expect": null},
+      {"call": "stream.drain", "args": [{"$var": "embed_events"}], "events": {"mode": "ordered", "sequence": [{"StateChanged": {"state": {"status": {"code": 49900, "retryable": false}}}}, null]}},
+      {
+        "call": "libraries.get_library",
+        "args": [{"$var": "library"}],
+        "expect": {
+          "summary": {"status": {"status": {"code": 20600, "retryable": false}, "done_docs": null, "total_docs": null, "failed_docs": 1}},
+          "members": [{"doc_id": {"$var": "doc"}, "embedding": {"status": {"code": 49900, "retryable": false}, "done_chunks": null, "total_chunks": null}}]
+        }
+      },
+      {"call": "jobs.job_result", "args": [{"$var": "embed"}], "expect": {"Embed": {"failed_docs": [{"$var": "doc"}]}}},
+      {"call": "jobs.enter_background", "expect": null},
+      {"call": "libraries.retry_failed", "args": [{"$var": "library"}], "expect": {"embed_job": {"$nonempty": true}}, "save": {"retry": "/embed_job"}},
+      {"call": "jobs.get_job", "args": [{"$var": "retry"}], "expect": {"id": {"$not": {"$var": "embed"}}}},
+      {"call": "jobs.watch_job", "args": [{"$var": "retry"}], "expect": {"$nonempty": true}, "save": {"retry_events": ""}},
+      {"call": "jobs.enter_foreground", "expect": null},
+      {"call": "stream.drain", "args": [{"$var": "retry_events"}], "events": {"mode": "ordered", "sequence": [{"StateChanged": {"state": {"status": {"code": 20000, "retryable": false}}}}, null]}},
+      {
+        "call": "libraries.get_library",
+        "args": [{"$var": "library"}],
+        "expect": {
+          "summary": {"status": {"status": {"code": 20000, "retryable": false}, "done_docs": null, "total_docs": null, "failed_docs": null}},
+          "members": [{"doc_id": {"$var": "doc"}, "embedding": {"status": {"code": 20000, "retryable": false}, "done_chunks": null, "total_chunks": null}}]
+        }
+      }
+    ]
+  }
+]

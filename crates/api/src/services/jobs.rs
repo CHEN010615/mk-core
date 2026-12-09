@@ -39,70 +39,15 @@ impl JobService {
             if st.jobs[i].info.state.is_finished() {
                 return Ok(());
             }
-            match st.jobs[i].info.kind.clone() {
-                JobKind::Import { .. } => {
-                    st.jobs[i]
-                        .import
-                        .as_mut()
-                        .expect("未结束的导入任务有检查点")
-                        .cancel_requested = true;
-                    return Ok(());
-                }
-                JobKind::Embed => {
-                    let q: Vec<String> = st.jobs[i].embed_queue.drain(..).collect();
-                    for d in q {
-                        let di = st
-                            .doc_idx(&d)
-                            .expect("队列仅引用现存文档，删除文档时同步移出队列");
-                        st.docs[di].emb =
-                            EmbeddingState::without_progress(Status::new(status::NOT_STARTED));
-                    }
-                    st.jobs[i].result = Some(JobResult::Embed {
-                        failed_docs: vec![],
-                    });
-                }
-                JobKind::SwitchModel { .. } => {
-                    for d in st.docs.iter_mut() {
-                        d.switched = false;
-                    }
-                    st.jobs[i].result = Some(JobResult::SwitchModel);
-                }
-                JobKind::DownloadModel { model_id } => {
-                    let m = st
-                        .models
-                        .iter_mut()
-                        .find(|m| m.id == model_id)
-                        .expect("下载任务的模型来自固定目录");
-                    m.download = DownloadState::without_progress(status::NOT_STARTED);
-                    st.jobs[i].result = Some(JobResult::DownloadModel);
-                    // 依赖这个下载的向量化任务以 ModelDownloadFailed 结束（§10.3）
-                    for k in 0..st.jobs.len() {
-                        if matches!(st.jobs[k].info.kind, JobKind::Embed)
-                            && !st.jobs[k].info.state.is_finished()
-                        {
-                            let q: Vec<String> = st.jobs[k].embed_queue.drain(..).collect();
-                            for d in q {
-                                let di = st
-                                    .doc_idx(&d)
-                                    .expect("队列仅引用现存文档，删除文档时同步移出队列");
-                                st.docs[di].emb = EmbeddingState::without_progress(Status::new(
-                                    status::MODEL_DOWNLOAD_FAILED,
-                                ));
-                            }
-                            st.jobs[k].result = Some(JobResult::Embed {
-                                failed_docs: vec![],
-                            });
-                            st.set_job_state(k, JobState::new(status::MODEL_DOWNLOAD_FAILED));
-                        }
-                    }
-                }
+            if matches!(st.jobs[i].info.kind, JobKind::Import { .. }) {
+                st.jobs[i]
+                    .import
+                    .as_mut()
+                    .expect("未结束的导入任务有检查点")
+                    .cancel_requested = true;
+            } else {
+                st.fail_model_job(i, Status::new(status::CANCELLED));
             }
-            st.set_job_state(i, JobState::new(status::CANCELLED));
-            st.dirty.extend([
-                DataChange::Documents,
-                DataChange::Libraries,
-                DataChange::EmbeddingModels,
-            ]);
             Ok(())
         })?;
         ensure_import_worker(&self.sh);

@@ -562,6 +562,319 @@ async fn add_for_embedding(core: &Core, name: &'static str) -> (String, Membersh
     (id, change)
 }
 
+async fn queued_embedding(core: &Core, names: &[&'static str]) -> (Vec<String>, MembershipChange) {
+    let jobs = core.jobs();
+    jobs.enter_foreground().await.unwrap();
+    // Complete the seeded embedding job before creating the job under test.
+    for job in jobs.list_jobs().await.unwrap() {
+        assert_eq!(finished_job(core, &job.id).await.status.code, status::OK);
+    }
+    let mut docs = Vec::new();
+    for name in names {
+        docs.push(import_document(core, name).await);
+    }
+    jobs.enter_background().await.unwrap();
+    let selection = docs
+        .iter()
+        .map(|id| MemberSelection::Document { id: id.clone() })
+        .collect();
+    let change = core
+        .libraries()
+        .create_library("取消验证".into(), selection)
+        .await
+        .unwrap();
+    (docs, change)
+}
+
+async fn open_running_embedding_case(name: &str) -> Arc<Core> {
+    let root = format!("/tmp/mk-a9-{name}-{}", std::process::id());
+    let mut config = config(&root, "default");
+    config.fake.as_mut().unwrap().speed = 2.0;
+    open_with(config, Arc::new(Secrets(Mutex::new(vec![]))))
+        .await
+        .unwrap()
+}
+
+async fn assert_cancelled_embedding(core: &Core, job: &str, library: &str, doc: &str) {
+    let jobs = core.jobs();
+    let job_state = jobs.get_job(job.into()).await.unwrap().state;
+    assert_eq!(job_state.status.code, status::CANCELLED);
+    let JobResult::Embed { failed_docs } = jobs.job_result(job.into()).await.unwrap() else {
+        panic!("expected an embedding result");
+    };
+    assert_eq!(failed_docs, [doc]);
+
+    let detail = core.libraries().get_library(library.into()).await.unwrap();
+    let member = detail
+        .members
+        .iter()
+        .find(|member| member.doc_id == doc)
+        .unwrap();
+    assert_eq!(member.embedding.status.code, status::CANCELLED);
+    assert!(!member.embedding.status.retryable);
+    assert!(member.embedding.done_chunks.is_none() && member.embedding.total_chunks.is_none());
+    assert_eq!(detail.summary.status.status.code, status::PARTIALLY_FAILED);
+    assert_eq!(detail.summary.status.failed_docs, Some(1));
+}
+
+async fn retry_cancelled_embedding(core: &Core, library: &str, previous_job: &str) -> String {
+    let libraries = core.libraries();
+    let retry = libraries.retry_failed(library.into()).await.unwrap();
+    let job = retry
+        .embed_job
+        .expect("cancelled member must be queued again");
+    assert_ne!(job, previous_job);
+    core.jobs().enter_foreground().await.unwrap();
+    assert_eq!(finished_job(core, &job).await.status.code, status::OK);
+    let detail = libraries.get_library(library.into()).await.unwrap();
+    assert_eq!(detail.summary.status.status.code, status::OK);
+    assert!(detail.summary.status.failed_docs.is_none());
+    assert!(detail
+        .members
+        .iter()
+        .all(|member| member.embedding.status.code == status::OK));
+    job
+}
+
+#[tokio::test]
+async fn embedding_cancel_while_queued_can_retry_and_is_idempotent() {
+    let core = open("/tmp/mk-a9-queued-embedding", "default").await;
+    let (docs, change) = queued_embedding(&core, &["cancel-queued.pdf"]).await;
+    let job = change.embed_job.unwrap();
+    let library = change.library.id;
+    let jobs = core.jobs();
+    let info = jobs.get_job(job.clone()).await.unwrap();
+    assert_eq!(info.state.status.code, status::PAUSED_BACKGROUND);
+    assert_eq!(info.progress.done, 0);
+    jobs.cancel_job(job.clone()).await.unwrap();
+    assert_cancelled_embedding(&core, &job, &library, &docs[0]).await;
+
+    jobs.cancel_job(job.clone()).await.unwrap();
+    assert_cancelled_embedding(&core, &job, &library, &docs[0]).await;
+    let retry = retry_cancelled_embedding(&core, &library, &job).await;
+    jobs.cancel_job(retry.clone()).await.unwrap();
+    assert_eq!(
+        jobs.get_job(retry).await.unwrap().state.status.code,
+        status::OK
+    );
+    assert_eq!(
+        core.libraries()
+            .get_library(library)
+            .await
+            .unwrap()
+            .summary
+            .status
+            .status
+            .code,
+        status::OK
+    );
+}
+
+#[tokio::test]
+async fn embedding_cancel_while_running_can_retry() {
+    let core = open_running_embedding_case("running").await;
+    let (docs, change) = queued_embedding(&core, &["cancel-running.pdf"]).await;
+    let job = change.embed_job.unwrap();
+    let jobs = core.jobs();
+    let events = jobs.watch_job(job.clone());
+    jobs.enter_foreground().await.unwrap();
+    tokio::time::timeout(TIMEOUT, async {
+        let mut states = Vec::new();
+        while let Some(event) = events.next().await {
+            if let JobEvent::StateChanged { state } = event {
+                if state.status.code == status::RUNNING {
+                    jobs.cancel_job(job.clone()).await.unwrap();
+                }
+                states.push(state.status.code);
+            }
+        }
+        assert_eq!(
+            states,
+            [
+                status::PAUSED_BACKGROUND,
+                status::QUEUED,
+                status::RUNNING,
+                status::CANCELLED
+            ]
+        );
+    })
+    .await
+    .expect("running cancellation must end the stream");
+    assert_cancelled_embedding(&core, &job, &change.library.id, &docs[0]).await;
+    retry_cancelled_embedding(&core, &change.library.id, &job).await;
+}
+
+#[tokio::test]
+async fn embedding_cancel_keeps_completed_members() {
+    let core = open_running_embedding_case("partly-done").await;
+    let (docs, change) = queued_embedding(&core, &["first.pdf", "second.pdf"]).await;
+    let job = change.embed_job.unwrap();
+    let jobs = core.jobs();
+    let events = jobs.watch_job(job.clone());
+    jobs.enter_foreground().await.unwrap();
+    tokio::time::timeout(TIMEOUT, async {
+        while let Some(event) = events.next().await {
+            if let JobEvent::ProgressChanged { progress } = event {
+                if progress.done >= progress.total / 2 && progress.done < progress.total {
+                    jobs.cancel_job(job.clone()).await.unwrap();
+                    return;
+                }
+            }
+        }
+        panic!("no progress between the first and second completion");
+    })
+    .await
+    .expect("first document must finish");
+    assert_cancelled_embedding(&core, &job, &change.library.id, &docs[1]).await;
+    assert_eq!(
+        core.documents()
+            .get_document(docs[0].clone())
+            .await
+            .unwrap()
+            .embedding
+            .status
+            .code,
+        status::OK
+    );
+}
+
+#[tokio::test]
+async fn embedding_cancel_latches_the_simulated_error_until_retry() {
+    let core = open("/tmp/mk-a9-errors-embedding", "errors").await;
+    let (docs, change) = queued_embedding(&core, &["fake-embedding-failed.pdf"]).await;
+    let job = change.embed_job.unwrap();
+    core.jobs().cancel_job(job.clone()).await.unwrap();
+    assert_cancelled_embedding(&core, &job, &change.library.id, &docs[0]).await;
+    retry_cancelled_embedding(&core, &change.library.id, &job).await;
+}
+
+#[tokio::test]
+async fn embedding_cancel_survives_reopening_a_persisted_fake() {
+    let root = format!("/tmp/mk-a9-persisted-embedding-{}", std::process::id());
+    let mut request = config(&root, "default");
+    request.fake.as_mut().unwrap().persist = true;
+    let secrets = Arc::new(Secrets(Mutex::new(vec![])));
+    let core = open_with(request.clone(), secrets.clone()).await.unwrap();
+    let job = core
+        .jobs()
+        .list_jobs()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|job| job.kind == JobKind::Embed)
+        .expect("fixture embedding job")
+        .id;
+    let before = core.libraries().get_library("lib-2".into()).await.unwrap();
+    let mut queued: Vec<_> = before
+        .members
+        .into_iter()
+        .filter(|member| member.embedding.status.code == status::QUEUED)
+        .map(|member| member.doc_id)
+        .collect();
+    queued.sort_unstable();
+    assert!(!queued.is_empty());
+    core.jobs().cancel_job(job.clone()).await.unwrap();
+    drop(core);
+
+    let reopened = open_with(request, secrets).await.unwrap();
+    let JobResult::Embed { failed_docs } = reopened.jobs().job_result(job.clone()).await.unwrap()
+    else {
+        panic!("expected a restored embedding result");
+    };
+    assert_eq!(failed_docs, queued);
+    let restored = reopened
+        .libraries()
+        .get_library("lib-2".into())
+        .await
+        .unwrap();
+    assert_eq!(
+        restored.summary.status.status.code,
+        status::PARTIALLY_FAILED
+    );
+    assert_eq!(
+        restored.summary.status.failed_docs,
+        Some(queued.len() as i32)
+    );
+    for member in restored.members {
+        if queued.contains(&member.doc_id) {
+            assert_eq!(member.embedding.status.code, status::CANCELLED);
+            assert!(!member.embedding.status.retryable);
+        }
+    }
+    retry_cancelled_embedding(&reopened, "lib-2", &job).await;
+}
+
+#[tokio::test]
+async fn cancelled_download_reports_the_failed_embedding_members() {
+    let core = open("/tmp/mk-a9-cancelled-current-download", "empty").await;
+    let (docs, change) = queued_embedding(&core, &["dependent.pdf"]).await;
+    let download = change.download_job.unwrap();
+    let embed = change.embed_job.unwrap();
+    let jobs = core.jobs();
+    jobs.cancel_job(download.clone()).await.unwrap();
+    assert_eq!(
+        jobs.get_job(download).await.unwrap().state.status.code,
+        status::CANCELLED
+    );
+    assert_eq!(
+        jobs.get_job(embed.clone()).await.unwrap().state.status.code,
+        status::MODEL_DOWNLOAD_FAILED
+    );
+    let JobResult::Embed { failed_docs } = jobs.job_result(embed).await.unwrap() else {
+        panic!("expected an embedding result");
+    };
+    assert_eq!(failed_docs, docs);
+    let library = core
+        .libraries()
+        .get_library(change.library.id)
+        .await
+        .unwrap();
+    assert_eq!(
+        library.members[0].embedding.status.code,
+        status::MODEL_DOWNLOAD_FAILED
+    );
+    assert_eq!(library.summary.status.failed_docs, Some(1));
+}
+
+#[tokio::test]
+async fn cancelled_target_download_only_fails_the_dependent_switch() {
+    let core = open("/tmp/mk-a9-cancelled-target-download", "default").await;
+    let (_, change) = queued_embedding(&core, &["unrelated.pdf"]).await;
+    let jobs = core.jobs();
+    let models = core.embedding_models();
+    let current = models.current_model().await.unwrap().id;
+    let target = models
+        .list_models()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|model| !model.is_current)
+        .unwrap()
+        .id;
+    let switch = models.switch_model(target.clone()).await.unwrap();
+    let download = jobs
+        .list_jobs()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|job| matches!(&job.kind, JobKind::DownloadModel { model_id } if *model_id == target))
+        .unwrap()
+        .id;
+    jobs.cancel_job(download).await.unwrap();
+    assert_eq!(
+        jobs.get_job(switch).await.unwrap().state.status.code,
+        status::MODEL_DOWNLOAD_FAILED
+    );
+    let embed = change.embed_job.unwrap();
+    assert_eq!(
+        jobs.get_job(embed.clone()).await.unwrap().state.status.code,
+        status::PAUSED_BACKGROUND
+    );
+    jobs.enter_foreground().await.unwrap();
+    assert_eq!(finished_job(&core, &embed).await.status.code, status::OK);
+    assert_eq!(models.current_model().await.unwrap().id, current);
+}
+
 async fn model_failures_mark_documents_and_retry_failed_recovers(coverage: &mut Coverage) {
     let core = open("/tmp/mk-a3-errors-embedding", "errors").await;
     let normal = open("/tmp/mk-a3-default-embedding", "default").await;

@@ -120,7 +120,7 @@ fn valid(state: &State) -> bool {
         let code = embedding.status.code;
         let allowed = matches!(
             code,
-            status::NOT_STARTED | status::QUEUED | status::RUNNING | status::OK
+            status::NOT_STARTED | status::QUEUED | status::RUNNING | status::OK | status::CANCELLED
         ) || EMBEDDING_FAILURES.contains(&code)
             || CHECKPOINT_FAILURES.contains(&code);
         numbered_id(&doc.id, "doc-")

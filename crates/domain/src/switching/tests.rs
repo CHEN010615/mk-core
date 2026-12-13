@@ -1,4 +1,7 @@
-use crate::{types::*, Config, Core, EmbeddingConfig, ModelCatalogEntry};
+#[path = "../../tests/support/chat.rs"]
+mod chat;
+
+use crate::{types::*, ChatConfig, Config, Core, EmbeddingConfig, ModelCatalogEntry};
 use mk_ports::fake::{
     FakeDownload, FakeDownloader, FakeEmbedder, FakeEmbedderFactory, FakeIndexStore, FakePdf,
     FakePdfExtractor,
@@ -63,6 +66,7 @@ async fn open_fixture(path: &Path, index: Arc<FakeIndexStore>, bytes: [&[u8]; 2]
     Core::open(
         Config {
             data_dir: path.into(),
+            chat: chat::chat(),
             max_threads: 1,
             embedding: EmbeddingConfig {
                 batch_size: NonZeroUsize::new(1).unwrap(),

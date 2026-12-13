@@ -71,7 +71,7 @@ impl<T> Subscription<T> {
             .receivers
             .remove(&self.id);
     }
-    async fn next(&self) -> Option<T> {
+    pub(crate) async fn next(&self) -> Option<T> {
         self.receiver.lock().await.recv().await
     }
 }

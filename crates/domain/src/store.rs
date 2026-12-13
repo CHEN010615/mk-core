@@ -8,7 +8,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub(crate) const DEFAULT_GROUP: &str = "default";
-const METADATA_SCHEMA_VERSION: i32 = 6;
+const METADATA_SCHEMA_VERSION: i32 = 7;
 
 pub(crate) fn now_ms() -> i64 {
     SystemTime::now()
@@ -90,6 +90,27 @@ pub(crate) fn open(path: &Path) -> Result<(File, Connection)> {
                 PRIMARY KEY(search, rank), CHECK ((doc IS NULL) = (snapshot IS NULL))
             );
             CREATE INDEX search_hits_by_doc ON search_hits(doc);
+            CREATE TABLE chats (
+                id TEXT PRIMARY KEY, title TEXT NOT NULL,
+                library_id TEXT REFERENCES libraries(id) ON DELETE SET NULL, library_name TEXT NOT NULL,
+                provider TEXT NOT NULL, model TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+            );
+            CREATE INDEX chats_by_time ON chats(updated_at, id);
+            CREATE TABLE turns (
+                id TEXT PRIMARY KEY, chat TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+                question TEXT NOT NULL, answer TEXT NOT NULL, spans TEXT NOT NULL, code INTEGER NOT NULL,
+                provider TEXT NOT NULL, model TEXT NOT NULL, created_at INTEGER NOT NULL
+            );
+            CREATE INDEX turns_by_chat ON turns(chat, id);
+            CREATE TABLE citations (
+                turn TEXT NOT NULL REFERENCES turns(id) ON DELETE CASCADE,
+                position INTEGER NOT NULL, number INTEGER NOT NULL, doc TEXT REFERENCES documents(id), snapshot TEXT,
+                PRIMARY KEY(turn, position), CHECK ((doc IS NULL) = (snapshot IS NULL))
+            );
+            CREATE INDEX citations_by_doc ON citations(doc);
+            CREATE VIEW history AS
+                SELECT id, updated_at AS used_at, 1 AS is_chat FROM chats
+                UNION ALL SELECT id, created_at, 0 FROM searches;
             CREATE TABLE document_embeddings (
                 doc TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE, profile TEXT NOT NULL,
                 job TEXT REFERENCES jobs(id), position INTEGER NOT NULL, code INTEGER NOT NULL,
@@ -109,9 +130,14 @@ pub(crate) fn open(path: &Path) -> Result<(File, Connection)> {
                 LEFT JOIN document_embeddings e ON e.doc = d.id AND e.profile = c.profile;
 
         ")?;
+        crate::providers::init(&tx)?;
         tx.pragma_update(None, "user_version", METADATA_SCHEMA_VERSION)?;
         tx.commit()?;
     }
+    db.execute(
+        "UPDATE turns SET code = ?1 WHERE code = ?2",
+        params![status::NETWORK_INTERRUPTED, status::RUNNING],
+    )?;
     Ok((lock, db))
 }
 

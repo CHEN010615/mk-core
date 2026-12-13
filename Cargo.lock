@@ -1091,6 +1091,8 @@ dependencies = [
  "tempfile",
  "tokio",
  "unicode-normalization",
+ "unicode-script",
+ "url",
 ]
 
 [[package]]

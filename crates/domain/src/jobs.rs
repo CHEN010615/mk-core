@@ -497,8 +497,12 @@ impl JobService {
         self.0.idle.notify_waiters();
     }
 
-    /// M1 has no answer streams to interrupt.
-    pub fn suspend_streams(&self) {}
+    pub fn suspend_streams(&self) {
+        let mut state = self.0.lock();
+        while let Some(id) = state.answers.keys().next().cloned() {
+            crate::chats::stop(&self.0, &mut state, &id, status::NETWORK_INTERRUPTED);
+        }
+    }
 }
 
 fn stop_paused_download(state: &State) {

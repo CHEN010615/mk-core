@@ -1,3 +1,4 @@
+use crate::ModelRef;
 use mk_ports::{status, DocId, PortError};
 use serde::{Deserialize, Serialize};
 
@@ -45,26 +46,7 @@ impl From<rusqlite::Error> for Status {
 
 impl From<PortError> for Status {
     fn from(error: PortError) -> Self {
-        let code = match error {
-            PortError::Cancelled
-            | PortError::Io(_)
-            | PortError::InvalidArgument
-            | PortError::StorageFull
-            | PortError::OutOfMemory
-            | PortError::StorageCorrupted
-            | PortError::PdfEncrypted
-            | PortError::PdfCorrupted
-            | PortError::ModelNotDownloaded
-            | PortError::ModelDownloadFailed
-            | PortError::ModelChecksumMismatch
-            | PortError::EmbeddingFailed(_)
-            | PortError::NetworkUnavailable
-            | PortError::NetworkTimeout
-            | PortError::NetworkInterrupted
-            | PortError::TlsError => error.code(),
-            _ => status::INTERNAL,
-        };
-        Self::new(code)
+        Self::new(error.code())
     }
 }
 
@@ -93,6 +75,13 @@ impl From<AdapterError> for Status {
         };
         Self::new(code)
     }
+}
+
+pub trait SecretStore: Send + Sync {
+    fn get(&self, key: &str) -> std::result::Result<Option<String>, AdapterError>;
+    fn set(&self, key: &str, value: &str) -> std::result::Result<(), AdapterError>;
+    fn delete(&self, key: &str) -> std::result::Result<(), AdapterError>;
+    fn list_keys(&self) -> std::result::Result<Vec<String>, AdapterError>;
 }
 
 pub trait FileSource: Send {
@@ -202,6 +191,7 @@ pub enum DataChange {
     Libraries,
     EmbeddingModels,
     History,
+    Providers,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -489,6 +479,7 @@ pub struct SearchSummary {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HistoryItem {
+    Chat { chat: ChatSummary },
     Search { search: SearchSummary },
 }
 
@@ -502,4 +493,76 @@ pub struct HistoryPage {
 pub struct SearchRecord {
     pub summary: SearchSummary,
     pub hits: Vec<Option<Hit>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatSummary {
+    pub id: String,
+    pub title: String,
+    pub library_id: Option<String>,
+    pub library_name: String,
+    pub model: ModelRef,
+    pub read_only: bool,
+    pub turn_count: i32,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Citation {
+    pub index: i32,
+    pub source: Option<Hit>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CitationSpan {
+    pub range: std::ops::Range<usize>,
+    pub index: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnStatus {
+    pub status: Status,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Turn {
+    pub id: String,
+    pub question: String,
+    pub answer: String,
+    pub citations: Vec<Citation>,
+    pub citation_spans: Vec<CitationSpan>,
+    pub model: ModelRef,
+    pub status: TurnStatus,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChatDetail {
+    pub summary: ChatSummary,
+    pub turns: Vec<Turn>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum AnswerEvent {
+    Started {
+        turn_id: String,
+        question: String,
+    },
+    Retrieved {
+        hit_count: i32,
+        coverage: SearchCoverage,
+    },
+    HistoryTrimmed {
+        dropped_turns: i32,
+    },
+    Delta {
+        text: String,
+    },
+    CitationAdded {
+        citation: Citation,
+    },
+    Finished {
+        turn: Turn,
+    },
 }

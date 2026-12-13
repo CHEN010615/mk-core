@@ -29,10 +29,45 @@ impl SearchService {
         if !(1..=100).contains(&limit) || query.trim().is_empty() {
             return Err(Status::new(status::INVALID_ARGUMENT));
         }
-        let id = library_id.to_owned();
-        let query = query.to_owned();
         let cancel = CancelOnDrop(CancelToken::new());
-        let token = cancel.0.clone();
+        let results = self
+            .retrieve(
+                library_id.to_owned(),
+                query.to_owned(),
+                limit,
+                cancel.0.clone(),
+            )
+            .await?;
+        self.0
+            .with(move |core, state| {
+                let request = results.request.clone();
+                let library_name = results.library_name.clone();
+                let (hits, coverage) = results.resolve(&state.db)?;
+                let search_id = crate::history::save(
+                    &mut state.db,
+                    &library_name,
+                    &request.query,
+                    &hits,
+                    &request.cancel,
+                )?;
+                core.change([DataChange::History]);
+                Ok(SearchResult {
+                    search_id,
+                    query: request.query.clone(),
+                    hits,
+                    coverage,
+                })
+            })
+            .await
+    }
+
+    pub(crate) async fn retrieve(
+        &self,
+        id: String,
+        query: String,
+        limit: i32,
+        token: CancelToken,
+    ) -> Result<Retrieval> {
         let (request, lease, library_name) = self.0
             .with(move |core, state| {
                 let library_name: String = state.db.query_row(
@@ -72,52 +107,60 @@ impl SearchService {
             tokio::try_join!(request.clone().lexical(), request.clone().semantic(lease))?;
         let used_semantic = semantic.is_some();
         let ranked = fuse(lexical, semantic);
-        self.0
-            .with(move |core, state| {
+        Ok(Retrieval {
+            request,
+            library_name,
+            used_semantic,
+            ranked,
+            limit,
+        })
+    }
+}
+
+pub(crate) struct Retrieval {
+    request: Arc<Request>,
+    library_name: String,
+    used_semantic: bool,
+    ranked: Vec<Candidate>,
+    limit: i32,
+}
+
+impl Retrieval {
+    pub(crate) fn resolve(self, db: &rusqlite::Connection) -> Result<(Vec<Hit>, SearchCoverage)> {
+        let Self {
+            request,
+            used_semantic,
+            ranked,
+            limit,
+            ..
+        } = self;
+        check_cancel(&request.cancel)?;
+        // Membership is frozen at submission, but deletion must win even for non-hits.
+        let mut deleted = BTreeSet::new();
+        {
+            let mut live = db.prepare("SELECT EXISTS(SELECT 1 FROM live_documents WHERE id=?1)")?;
+            for doc in &request.all.0 {
                 check_cancel(&request.cancel)?;
-                // Membership is frozen at submission, but deletion must win even for non-hits.
-                let mut deleted = BTreeSet::new();
-                {
-                    let mut live = state
-                        .db
-                        .prepare("SELECT EXISTS(SELECT 1 FROM live_documents WHERE id=?1)")?;
-                    for doc in &request.all.0 {
-                        check_cancel(&request.cancel)?;
-                        if !live.query_row([&doc.0], |row| row.get::<_, bool>(0))? {
-                            deleted.insert(doc.clone());
-                        }
-                    }
+                if !live.query_row([&doc.0], |row| row.get::<_, bool>(0))? {
+                    deleted.insert(doc.clone());
                 }
-                let coverage = SearchCoverage {
-                    total_docs: (request.all.0.len() - deleted.len()) as i32,
-                    semantic_docs: if used_semantic {
-                        request.ready.0.difference(&deleted).count() as i32
-                    } else {
-                        0
-                    },
-                };
-                let hits = ranked
-                    .into_iter()
-                    .filter(|candidate| !deleted.contains(&candidate.hit.chunk.doc_id))
-                    .take(limit as usize)
-                    .map(|candidate| candidate.into_hit(&state.db))
-                    .collect::<Result<Vec<_>>>()?;
-                let search_id = crate::history::save(
-                    &mut state.db,
-                    &library_name,
-                    &request.query,
-                    &hits,
-                    &request.cancel,
-                )?;
-                core.change([DataChange::History]);
-                Ok(SearchResult {
-                    search_id,
-                    query: request.query.clone(),
-                    hits,
-                    coverage,
-                })
-            })
-            .await
+            }
+        }
+        let coverage = SearchCoverage {
+            total_docs: (request.all.0.len() - deleted.len()) as i32,
+            semantic_docs: if used_semantic {
+                request.ready.0.difference(&deleted).count() as i32
+            } else {
+                0
+            },
+        };
+        let hits = ranked
+            .into_iter()
+            .filter(|candidate| !deleted.contains(&candidate.hit.chunk.doc_id))
+            .take(limit as usize)
+            .map(|candidate| candidate.into_hit(db))
+            .collect::<Result<Vec<_>>>()?;
+        Ok((hits, coverage))
     }
 }
 

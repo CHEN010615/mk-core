@@ -1,7 +1,9 @@
+mod chat;
 mod index;
+pub use chat::chat;
 pub use index::TestIndex;
 
-use mk_domain::{EmbeddingConfig, ModelCatalogEntry};
+use mk_domain::{AdapterError, ChatConfig, EmbeddingConfig, ModelCatalogEntry, SecretStore};
 use mk_ports::{Downloader, EmbedderFactory, EmbeddingProfile, ModelDescriptor, Pooling};
 use sha2::{Digest, Sha256};
 use std::num::NonZeroUsize;

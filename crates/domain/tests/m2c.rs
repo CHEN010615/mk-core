@@ -259,6 +259,8 @@ async fn search_enforces_limit_and_rejects_empty_or_missing_library() {
 #[derive(Default, Clone)]
 struct Probe {
     loads: Arc<AtomicUsize>,
+    drops: Arc<AtomicUsize>,
+    query_gate: Arc<Mutex<Option<Batch>>>,
     batch: Arc<Mutex<Option<Batch>>>,
     events: Arc<Mutex<Vec<String>>>,
     load_error: Arc<Mutex<Option<PortError>>>,
@@ -285,6 +287,12 @@ struct Batch {
 }
 
 struct TestEmbedder(FakeEmbedder, Probe);
+impl Drop for TestEmbedder {
+    fn drop(&mut self) {
+        self.1.drops.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
 impl Embedder for TestEmbedder {
     fn profile(&self) -> EmbeddingProfile {
         self.0.profile()
@@ -305,6 +313,10 @@ impl Embedder for TestEmbedder {
         self.0.embed_documents(texts, cancel)
     }
     fn embed_query(&self, q: &str, cancel: &CancelToken) -> mk_ports::Result<Vector> {
+        if let Some(gate) = self.1.query_gate.lock().unwrap().take() {
+            gate.entered.send(()).unwrap();
+            gate.release.recv_timeout(WAIT).unwrap();
+        }
         self.1.events.lock().unwrap().push("query".into());
         self.1.queries.lock().unwrap().push(q.to_owned());
         if let Some(error) = self.1.inference_error.lock().unwrap().clone() {
@@ -941,4 +953,152 @@ async fn delete_document_prevents_inflight_search_republishing() {
     drop(core);
     let core = fixture.start().await;
     assert_saved(&core, &found).await;
+}
+
+#[tokio::test]
+async fn waiting_query_overtakes_unsubmitted_batch() {
+    let (entered, waiting) = tokio::sync::oneshot::channel();
+    let lexical = Mutex::new(Some(entered));
+    let fixture = Fixture::new(TestIndex {
+        searched: Some(Box::new(move |route, q, _, _, _, _| {
+            if route == HitKind::Lexical && q == "later" {
+                lexical.lock().unwrap().take().unwrap().send(()).unwrap();
+            }
+            Ok(())
+        })),
+        ..Default::default()
+    });
+    let probe = Arc::new(Probe::default());
+    let core = fixture.open(vec![page("text")], probe.clone(), 4).await;
+    let docs = import(
+        &core,
+        &[("A.pdf", b"%PDF-A"), ("B.pdf", b"%PDF-B")],
+        "default",
+    )
+    .await;
+    let lib = ready(&core, &docs[..1]).await;
+    probe.events.lock().unwrap().clear();
+    let (entered, active) = tokio::sync::oneshot::channel();
+    let (release, resume) = mpsc::channel();
+    *probe.query_gate.lock().unwrap() = Some(Batch {
+        entered,
+        release: resume,
+    });
+    let start = |q: &'static str| {
+        let search = core.search();
+        let id = lib.clone();
+        tokio::spawn(async move { search.search(&id, q, 5).await })
+    };
+    let first = start("early");
+    tokio::time::timeout(WAIT, active).await.unwrap().unwrap();
+    let changes = core.watch_changes();
+    let job = core
+        .vector_libraries()
+        .add_members(&lib, vec![select(&docs[1])])
+        .await
+        .unwrap()
+        .embed_job
+        .unwrap();
+    tokio::time::timeout(WAIT, async {
+        loop {
+            if changes.next().await == Some(DataChange::Documents)
+                && core
+                    .documents()
+                    .get_document(&docs[1])
+                    .await
+                    .unwrap()
+                    .embedding
+                    .status
+                    .code
+                    == status::RUNNING
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let later = start("later");
+    tokio::time::timeout(WAIT, waiting).await.unwrap().unwrap();
+    release.send(()).unwrap();
+    first.await.unwrap().unwrap();
+    later.await.unwrap().unwrap();
+    result(&core, &job).await;
+    assert_eq!(*probe.events.lock().unwrap(), ["query", "query", "text"]);
+}
+
+#[tokio::test]
+async fn background_releases_model_while_vector_read_keeps_profile() {
+    let (entered, wait) = tokio::sync::oneshot::channel();
+    let (release, resume) = mpsc::channel();
+    let gate = Mutex::new(Some(Batch {
+        entered,
+        release: resume,
+    }));
+    let fixture = Fixture::new(TestIndex {
+        searched: Some(Box::new(move |route, _, _, _, _, _| {
+            if route == HitKind::Vector {
+                let batch = gate.lock().unwrap().take().unwrap();
+                batch.entered.send(()).unwrap();
+                batch.release.recv_timeout(WAIT).unwrap();
+            }
+            Ok(())
+        })),
+        ..Default::default()
+    });
+    let probe = Arc::new(Probe::default());
+    let core = fixture.open(vec![page("text")], probe.clone(), 2).await;
+    let docs = import(&core, &[("A.pdf", b"%PDF-A")], "default").await;
+    let lib = ready(&core, &docs).await;
+    let search = core.search();
+    let task = tokio::spawn(async move { search.search(&lib, "text", 1).await });
+    tokio::time::timeout(WAIT, wait).await.unwrap().unwrap();
+    core.jobs().enter_background().await.unwrap();
+    let drops = probe.drops.load(Ordering::SeqCst);
+    release.send(()).unwrap();
+    assert_eq!(task.await.unwrap().unwrap().coverage.semantic_docs, 1);
+    assert_eq!(drops, 1);
+}
+
+#[tokio::test]
+async fn fractional_crop_keeps_clipped_edges_inside_display() {
+    let mut p = page("A");
+    p.geometry.media_box = Rect {
+        x: 0.,
+        y: 0.,
+        width: 1000.,
+        height: 1000.,
+    };
+    p.geometry.crop_box = Rect {
+        x: 128.1,
+        y: 128.1,
+        width: 792.3,
+        height: 792.3,
+    };
+    p.text.chars[0].loose_box = Rect {
+        x: 920.1,
+        y: 920.1,
+        width: 12.,
+        height: 12.,
+    };
+    let pages = [0, 180, 270].map(|rotation| {
+        let mut copy = p.clone();
+        copy.geometry.rotation = rotation;
+        copy
+    });
+    let fixture = Fixture::new(TestIndex::default());
+    let core = fixture
+        .open(pages.into(), Arc::new(FakeEmbedderFactory), 2)
+        .await;
+    let docs = import(&core, &[("A.pdf", b"%PDF-A")], "default").await;
+    let lib = ready(&core, &docs).await;
+    let hits = core.search().search(&lib, "A", 5).await.unwrap().hits;
+    assert_eq!(hits.len(), 3);
+    for hit in hits {
+        let rect = hit.location.display_rects[0];
+        assert!(
+            (0.0..=1.0).contains(&rect.x) && (0.0..=1.0).contains(&rect.y),
+            "{rect:?}"
+        );
+    }
 }

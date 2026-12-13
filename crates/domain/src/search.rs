@@ -123,8 +123,6 @@ impl SearchService {
 
 impl Request {
     async fn worker(&self) -> tokio::sync::OwnedSemaphorePermit {
-        // One receiver per waiting route. Dropping the future releases its place too.
-        let _waiting = self.core.waiting_searches.subscribe();
         self.core
             .capacity
             .clone()
@@ -134,7 +132,9 @@ impl Request {
     }
 
     async fn lexical(self: Arc<Self>) -> Result<Vec<IndexHit>> {
+        let waiting = self.core.waiting_searches.subscribe();
         let operation = self.worker().await;
+        drop(waiting);
         background(move || {
             let _operation = operation;
             check_cancel(&self.cancel)?;
@@ -150,8 +150,11 @@ impl Request {
         if self.ready.0.is_empty() {
             return Ok(None);
         }
+        // A queued batch must still yield while this query is waiting for inference.
+        let waiting = self.core.waiting_searches.subscribe();
         let operation = self.worker().await;
         let inference = self.core.inference.clone().lock_owned().await;
+        drop(waiting);
         background(move || {
             let _operation = operation;
             check_cancel(&self.cancel)?;
@@ -184,6 +187,7 @@ impl Request {
                 return Err(Status::new(status::CANCELLED));
             }
             let vector = embedder.embed_query(&self.query, &self.cancel)?;
+            drop(embedder);
             drop(inference);
             Ok(Some(self.core.index.search_vector(
                 profile,
@@ -273,18 +277,21 @@ impl Candidate {
 fn display_rect(rect: PdfRect, crop: PdfRect, rotation: u16) -> Result<Option<PdfRect>> {
     let left = rect.x.max(crop.x);
     let bottom = rect.y.max(crop.y);
-    let w = (rect.x + rect.width).min(crop.x + crop.width) - left;
-    let h = (rect.y + rect.height).min(crop.y + crop.height) - bottom;
+    let right = (rect.x + rect.width).min(crop.x + crop.width);
+    let top = (rect.y + rect.height).min(crop.y + crop.height);
+    let (w, h) = (right - left, top - bottom);
     if w <= 0. || h <= 0. {
         return Ok(None);
     }
     let (x, y) = (left - crop.x, bottom - crop.y);
     let (cw, ch) = (crop.width, crop.height);
+    // Subtract the clipped edges directly so a shared fractional edge maps to zero.
+    let (from_right, from_top) = (crop.x + cw - right, crop.y + ch - top);
     let (x, y, w, h, width, height) = match rotation {
-        0 => (x, ch - y - h, w, h, cw, ch),
+        0 => (x, from_top, w, h, cw, ch),
         90 => (y, x, h, w, ch, cw),
-        180 => (cw - x - w, y, w, h, cw, ch),
-        270 => (ch - y - h, cw - x - w, h, w, ch, cw),
+        180 => (from_right, y, w, h, cw, ch),
+        270 => (from_top, from_right, h, w, ch, cw),
         _ => return Err(Status::new(status::STORAGE_CORRUPTED)),
     };
     Ok(Some(PdfRect {

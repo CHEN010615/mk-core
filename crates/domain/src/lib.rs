@@ -1,10 +1,12 @@
-//! Domain composition for document import, vector libraries, models and jobs.
+//! Domain composition for documents, vector libraries, models, search, history and jobs.
 mod chunking;
 mod documents;
 mod embedding;
+mod history;
 mod jobs;
 mod libraries;
 mod models;
+mod search;
 mod store;
 mod streams;
 mod switching;
@@ -12,9 +14,11 @@ mod types;
 
 pub use chunking::{split_page, CHUNKER_VERSION};
 pub use documents::{DocumentService, GroupService};
+pub use history::HistoryService;
 pub use jobs::JobService;
 pub use libraries::VectorLibraryService;
 pub use models::{AvailableSpace, EmbeddingConfig, EmbeddingModelService, ModelCatalogEntry};
+pub use search::SearchService;
 pub use streams::{ChangeStream, JobStream};
 pub use types::*;
 
@@ -82,6 +86,8 @@ impl Core {
                 index,
                 resolver,
                 capacity: Arc::new(Semaphore::new(config.max_threads)),
+                waiting_searches: tokio::sync::watch::Sender::new(()),
+                inference: Arc::default(),
                 document_writes: Mutex::new(()),
                 permission_writes: Mutex::new(()),
                 idle: Notify::new(),
@@ -102,6 +108,12 @@ impl Core {
     }
     pub fn vector_libraries(&self) -> VectorLibraryService {
         VectorLibraryService(self.0.clone())
+    }
+    pub fn search(&self) -> SearchService {
+        SearchService(self.0.clone())
+    }
+    pub fn history(&self) -> HistoryService {
+        HistoryService(self.0.clone())
     }
     pub fn embedding_models(&self) -> EmbeddingModelService {
         EmbeddingModelService(self.0.clone())
@@ -131,6 +143,8 @@ pub(crate) struct Shared {
     index: Arc<dyn IndexStore>,
     resolver: Arc<dyn SourceResolver>,
     capacity: Arc<Semaphore>,
+    waiting_searches: tokio::sync::watch::Sender<()>,
+    inference: Arc<tokio::sync::Mutex<()>>,
     document_writes: Mutex<()>,
     permission_writes: Mutex<()>,
     idle: Notify,

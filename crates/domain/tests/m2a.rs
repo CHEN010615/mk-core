@@ -1,16 +1,16 @@
+#[path = "support/inputs.rs"]
+mod inputs;
 mod support;
+use inputs::{import, page, result, select, Resolver};
 
-use mk_domain::{
-    AdapterError, Config, Core, EmbeddingConfig, FileSource, FolderSource, JobEvent, JobResult,
-    MemberSelection, SourceResolver,
-};
+use mk_domain::{Config, Core, EmbeddingConfig, JobEvent, JobResult, MemberSelection};
 use mk_ports::fake::{
-    FakeDownload, FakeDownloader, FakeEmbedder, FakeEmbedderFactory, FakeIndexStore, FakePage,
-    FakePdf, FakePdfExtractor,
+    FakeDownload, FakeDownloader, FakeEmbedder, FakeEmbedderFactory, FakeIndexStore, FakePdf,
+    FakePdfExtractor,
 };
 use mk_ports::{
-    status, CancelToken, CharBox, DocId, Embedder, EmbedderFactory, EmbeddingFailure,
-    EmbeddingProfile, IndexStore, ModelDescriptor, PageGeometry, PageText, PortError, Rect, Vector,
+    status, CancelToken, DocId, Embedder, EmbedderFactory, EmbeddingFailure, EmbeddingProfile,
+    IndexStore, ModelDescriptor, PortError, Vector,
 };
 use std::{
     path::Path,
@@ -18,65 +18,6 @@ use std::{
     time::Duration,
 };
 use support::{embedding, GGUF, URL};
-
-struct Resolver;
-
-impl SourceResolver for Resolver {
-    fn resolve_file(&self, _: &str) -> Result<Box<dyn FileSource>, AdapterError> {
-        unreachable!("fixture inputs have no persistent token")
-    }
-    fn resolve_folder(&self, _: &str) -> Result<Box<dyn FolderSource>, AdapterError> {
-        unreachable!("fixture uses individual files")
-    }
-    fn release(&self, _: &str) {
-        unreachable!("fixture inputs have no persistent token")
-    }
-}
-
-struct Input(&'static str, Option<&'static [u8]>);
-
-impl FileSource for Input {
-    fn name(&self) -> String {
-        self.0.into()
-    }
-    fn size(&self) -> Option<i64> {
-        None
-    }
-    fn persistent_token(&self) -> Option<String> {
-        None
-    }
-    fn read(&mut self, _: i32) -> Result<Vec<u8>, AdapterError> {
-        Ok(self.1.take().map_or_else(Vec::new, <[u8]>::to_vec))
-    }
-    fn finish(&mut self) {}
-}
-
-fn page(text: &str) -> FakePage {
-    let rect = Rect {
-        x: 0.,
-        y: 0.,
-        width: 10.,
-        height: 20.,
-    };
-    FakePage {
-        geometry: PageGeometry {
-            media_box: rect,
-            crop_box: rect,
-            rotation: 0,
-        },
-        text: PageText {
-            text: text.into(),
-            chars: text
-                .chars()
-                .enumerate()
-                .map(|(offset, _)| CharBox {
-                    offset,
-                    loose_box: rect,
-                })
-                .collect(),
-        },
-    }
-}
 
 async fn open(path: &Path, index: Arc<dyn IndexStore>, embedding: EmbeddingConfig) -> Core {
     Core::open(
@@ -132,41 +73,6 @@ fn config(response: FakeDownload) -> EmbeddingConfig {
         Arc::new(FakeEmbedderFactory),
         Arc::new(FakeDownloader::new([(URL.into(), response)])),
     )
-}
-
-async fn result(core: &Core, id: &str) -> JobResult {
-    let stream = core.jobs().watch_job(id);
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while stream.next().await.is_some() {}
-    })
-    .await
-    .expect("job did not finish");
-    core.jobs().job_result(id).await.unwrap()
-}
-
-async fn import(core: &Core, files: &[(&'static str, &'static [u8])], group: &str) -> Vec<DocId> {
-    let job = core
-        .documents()
-        .import_files(
-            files
-                .iter()
-                .map(|(name, bytes)| Box::new(Input(name, Some(bytes))) as Box<dyn FileSource>)
-                .collect(),
-            group,
-        )
-        .await
-        .unwrap();
-    let JobResult::Import { items } = result(core, &job).await else {
-        panic!("expected import result")
-    };
-    items
-        .into_iter()
-        .map(|item| item.outcome.doc_id.unwrap())
-        .collect()
-}
-
-fn select(id: &DocId) -> MemberSelection {
-    MemberSelection::Document { id: id.clone() }
 }
 
 #[tokio::test]
@@ -823,7 +729,7 @@ async fn deleting_a_document_during_inference_cannot_publish_its_batch() {
 
 #[tokio::test]
 async fn older_schemas_are_rejected_without_overwriting_metadata() {
-    for version in [2, 3, 4] {
+    for version in [2, 3, 4, 5] {
         let dir = tempfile::tempdir().unwrap();
         let metadata = dir.path().join("metadata.sqlite3");
         let db = rusqlite::Connection::open(&metadata).unwrap();

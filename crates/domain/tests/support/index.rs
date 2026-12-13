@@ -6,9 +6,21 @@ type IndexGate = (
     std::sync::mpsc::Receiver<()>,
 );
 
+type SearchHook = dyn Fn(
+        mk_ports::HitKind,
+        &str,
+        usize,
+        &mk_ports::DocSet,
+        &mk_ports::CancelToken,
+        &mut Vec<mk_ports::IndexHit>,
+    ) -> mk_ports::Result<()>
+    + Send
+    + Sync;
+
 #[derive(Default)]
 pub struct TestIndex {
     pub index: FakeIndexStore,
+    pub searched: Option<Box<SearchHook>>,
     pub fail_delete: std::sync::atomic::AtomicBool,
     pub delete_gate: Mutex<Option<IndexGate>>,
     pub put_gate: Mutex<Option<IndexGate>>,
@@ -64,7 +76,18 @@ impl IndexStore for TestIndex {
         docs: &mk_ports::DocSet,
         cancel: &mk_ports::CancelToken,
     ) -> mk_ports::Result<Vec<mk_ports::IndexHit>> {
-        self.index.search_vector(profile, v, k, docs, cancel)
+        let mut hits = self.index.search_vector(profile, v, k, docs, cancel)?;
+        if let Some(hook) = &self.searched {
+            hook(
+                mk_ports::HitKind::Vector,
+                &profile.model_id,
+                k,
+                docs,
+                cancel,
+                &mut hits,
+            )?;
+        }
+        Ok(hits)
     }
     fn search_lexical(
         &self,
@@ -73,7 +96,11 @@ impl IndexStore for TestIndex {
         docs: &mk_ports::DocSet,
         cancel: &mk_ports::CancelToken,
     ) -> mk_ports::Result<Vec<mk_ports::IndexHit>> {
-        self.index.search_lexical(q, k, docs, cancel)
+        let mut hits = self.index.search_lexical(q, k, docs, cancel)?;
+        if let Some(hook) = &self.searched {
+            hook(mk_ports::HitKind::Lexical, q, k, docs, cancel, &mut hits)?;
+        }
+        Ok(hits)
     }
     fn get_chunks(&self, ids: &[mk_ports::ChunkId]) -> mk_ports::Result<Vec<mk_ports::Chunk>> {
         self.index.get_chunks(ids)

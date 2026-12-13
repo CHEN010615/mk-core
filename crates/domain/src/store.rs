@@ -8,7 +8,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub(crate) const DEFAULT_GROUP: &str = "default";
-const METADATA_SCHEMA_VERSION: i32 = 5;
+const METADATA_SCHEMA_VERSION: i32 = 6;
 
 pub(crate) fn now_ms() -> i64 {
     SystemTime::now()
@@ -79,6 +79,17 @@ pub(crate) fn open(path: &Path) -> Result<(File, Connection)> {
                 PRIMARY KEY (library_id, doc)
             );
             CREATE INDEX library_members_by_doc ON library_members (doc);
+            CREATE TABLE searches (
+                id TEXT PRIMARY KEY, query TEXT NOT NULL, library_name TEXT NOT NULL,
+                hit_count INTEGER NOT NULL, created_at INTEGER NOT NULL
+            );
+            CREATE INDEX searches_by_time ON searches(created_at, id);
+            CREATE TABLE search_hits (
+                search TEXT NOT NULL REFERENCES searches(id) ON DELETE CASCADE, rank INTEGER NOT NULL,
+                doc TEXT REFERENCES documents(id), snapshot TEXT,
+                PRIMARY KEY(search, rank), CHECK ((doc IS NULL) = (snapshot IS NULL))
+            );
+            CREATE INDEX search_hits_by_doc ON search_hits(doc);
             CREATE TABLE document_embeddings (
                 doc TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE, profile TEXT NOT NULL,
                 job TEXT REFERENCES jobs(id), position INTEGER NOT NULL, code INTEGER NOT NULL,

@@ -359,6 +359,7 @@ fn infer(
         .iter()
         .map(|chunk| chunk.text.as_str())
         .collect();
+    let _inference = core.inference.blocking_lock();
     check_cancel(cancel)?;
     if core.lock().paused(BackgroundWork::Embed) {
         return Ok(None);

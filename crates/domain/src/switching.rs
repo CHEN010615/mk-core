@@ -82,8 +82,7 @@ pub(crate) struct ProfileLease {
 
 impl Shared {
     /// Hold this snapshot until all reads of its index profile have finished.
-    pub(crate) fn profile_lease(self: &Arc<Self>) -> ProfileLease {
-        let mut state = self.lock();
+    pub(crate) fn profile_lease(self: &Arc<Self>, state: &mut State) -> ProfileLease {
         let model = state.current_model;
         *state.profile_readers.entry(model).or_default() += 1;
         ProfileLease {

@@ -89,7 +89,7 @@ async fn old_model_lease_delays_cleanup_without_holding_the_worker_permit() {
     let models = core.embedding_models();
     let old_download = models.download_current().await.unwrap().unwrap();
     finish(&core, &old_download).await;
-    let old = core.0.profile_lease();
+    let old = core.0.profile_lease(&mut core.0.lock());
     let profile = &core.0.models.entry(old.model()).descriptor.profile;
     let cancel = CancelToken::new();
     let vector = FakeEmbedder::new(profile.clone())

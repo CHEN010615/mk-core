@@ -159,7 +159,7 @@ pub(super) async fn run(
     };
     let result = session.answer(core, library, model, endpoint).await;
     tokio::task::spawn_blocking(move || {
-        if let Some(core) = session.core.upgrade() {
+        if let Some(core) = session.live_core() {
             let mut state = core.lock();
             if !session.cancel.is_cancelled() {
                 if result.is_err() {
@@ -186,6 +186,14 @@ struct Session {
 }
 
 impl Session {
+    // A late port result must not prolong the directory lock after stop.
+    fn live_core(&self) -> Option<Arc<Shared>> {
+        if self.cancel.is_cancelled() {
+            return None;
+        }
+        self.core.upgrade()
+    }
+
     async fn answer(
         &self,
         core: Arc<Shared>,
@@ -253,7 +261,7 @@ impl Session {
                 match stream.next().expect("chat streams have a terminal event")? {
                     ChatEvent::Finished => return Ok(()),
                     ChatEvent::Delta { text } => {
-                        let Some(core) = worker.core.upgrade() else {
+                        let Some(core) = worker.live_core() else {
                             return Ok(());
                         };
                         let mut state = core.lock();
@@ -276,18 +284,18 @@ impl Session {
     }
 
     async fn checkpoint(&self) -> Result<()> {
-        let Some(core) = self.core.upgrade() else {
-            return Err(Status::new(status::CANCELLED));
-        };
         let session = self.clone();
-        core.with(move |core, state| {
+        // Release the strong reference on the writer, before the async task resumes.
+        crate::background(move || {
+            let Some(core) = session.live_core() else {
+                return Err(Status::new(status::CANCELLED));
+            };
+            let mut state = core.lock();
             check_cancel(&session.cancel)?;
-            let active = state
-                .answers
-                .get_mut(&session.id)
-                .expect("uncancelled turn");
+            let State { db, answers, .. } = &mut *state;
+            let active = answers.get_mut(&session.id).expect("uncancelled turn");
             if active.dirty {
-                storage::save(&mut state.db, &session.id, &active.turn)?;
+                storage::save(db, &session.id, &active.turn)?;
                 active.dirty = false;
                 core.change([DataChange::History]);
             }

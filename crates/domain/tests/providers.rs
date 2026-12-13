@@ -3,8 +3,8 @@ mod inputs;
 mod support;
 
 use mk_domain::{
-    AdapterError, ChatConfig, ChatModelInput, Config, ConnectionTest, Core, CustomProviderInput,
-    DataChange, ModelRef, ProviderKind, SecretStore,
+    AdapterError, AnswerEvent, AnswerStream, ChatConfig, ChatModelInput, Config, ConnectionTest,
+    Core, CustomProviderInput, DataChange, ModelRef, ProviderKind, SecretStore,
 };
 use mk_ports::{
     fake::{FakeChatClient, FakeDownloader, FakeEmbedderFactory, FakePdf, FakePdfExtractor},
@@ -518,16 +518,22 @@ async fn validates_provider_model_key_and_probe_inputs_before_io() {
     }
 }
 
+async fn private_library(core: &Core) -> String {
+    core.jobs().enter_foreground().await.unwrap();
+    let docs = inputs::import(core, &[("private.pdf", b"%PDF-private")], "default").await;
+    core.vector_libraries()
+        .create_library("Private", vec![inputs::select(&docs[0])])
+        .await
+        .unwrap()
+        .library
+        .id
+}
+
 #[tokio::test]
 async fn probe_uses_only_draft_fields_and_never_forwards_saved_key_to_another_url() {
     let fixture = Fixture::new();
     let core = fixture.open().await.unwrap();
-    core.jobs().enter_foreground().await.unwrap();
-    let docs = inputs::import(&core, &[("private.pdf", b"%PDF-private")], "default").await;
-    core.vector_libraries()
-        .create_library("Private", vec![inputs::select(&docs[0])])
-        .await
-        .unwrap();
+    private_library(&core).await;
     let providers = core.providers();
     let p = providers.create_custom_provider(custom(URL)).await.unwrap();
     providers.set_api_key(&p.id, "stored").await.unwrap();
@@ -704,9 +710,22 @@ async fn unavailable_storage_differs_from_missing_key_and_unknown_errors_are_san
     assert!(error.retryable);
     assert!(!providers.list_providers().await.unwrap()[3].has_api_key);
     providers.set_api_key(&id, "test").await.unwrap();
-    for (code, expected) in [
-        (status::SECRET_UNAVAILABLE, status::SECRET_UNAVAILABLE),
-        (12345, status::INTERNAL),
+    for (code, expected, retryable) in [
+        (status::NOT_FOUND, status::NOT_FOUND, false),
+        (
+            status::FILE_PERMISSION_DENIED,
+            status::FILE_PERMISSION_DENIED,
+            false,
+        ),
+        (status::FILE_UNREADABLE, status::FILE_UNREADABLE, true),
+        (status::SECRET_UNAVAILABLE, status::SECRET_UNAVAILABLE, true),
+        (
+            status::FILE_NOT_DOWNLOADED,
+            status::FILE_NOT_DOWNLOADED,
+            true,
+        ),
+        (status::INTERNAL, status::INTERNAL, false),
+        (12345, status::INTERNAL, false),
     ] {
         fixture.secrets.fail("get", code);
         let result = providers
@@ -714,6 +733,7 @@ async fn unavailable_storage_differs_from_missing_key_and_unknown_errors_are_san
             .await
             .unwrap();
         assert_eq!(result.status.code, expected);
+        assert_eq!(result.status.retryable, retryable);
         assert_eq!(result.latency_ms, None);
     }
     fixture.secrets.entries.lock().unwrap().clear();
@@ -768,4 +788,100 @@ async fn secret_io_allows_database_reads_and_probes_allow_provider_writes() {
     let calls = fixture.client.calls.lock().unwrap();
     assert_eq!(calls[0].0.base_url, URL);
     assert!(calls[0].0.api_key == "initial");
+}
+
+#[derive(Default)]
+struct ChatCalls(Mutex<Vec<(Endpoint, String)>>);
+
+impl ChatClient for ChatCalls {
+    fn stream(
+        &self,
+        endpoint: &Endpoint,
+        request: ChatRequest,
+        cancel: &CancelToken,
+    ) -> mk_ports::Result<Box<dyn ChatEventStream>> {
+        self.0
+            .lock()
+            .unwrap()
+            .push((endpoint.clone(), request.model.clone()));
+        FakeChatClient::new(vec![
+            Ok(ChatEvent::Delta { text: "OK".into() }),
+            Ok(ChatEvent::Finished),
+        ])
+        .stream(endpoint, request, cancel)
+    }
+}
+
+async fn finished_model(stream: AnswerStream) -> ModelRef {
+    loop {
+        let event = tokio::time::timeout(Duration::from_secs(5), stream.next())
+            .await
+            .unwrap()
+            .unwrap();
+        if let AnswerEvent::Finished { turn } = event {
+            assert_eq!(turn.status.status.code, status::OK);
+            return turn.model;
+        }
+    }
+}
+
+#[tokio::test]
+async fn model_switch_during_secret_read_applies_only_to_the_next_turn() {
+    let fixture = Fixture::new();
+    let client = Arc::new(ChatCalls::default());
+    let core = fixture
+        .open_with(ChatConfig {
+            client: client.clone(),
+            secrets: fixture.secrets.clone(),
+        })
+        .await
+        .unwrap();
+    let library = private_library(&core).await;
+    let providers = core.providers();
+    providers.acknowledge_privacy_notice().await.unwrap();
+    let catalog = providers.list_providers().await.unwrap();
+    let [first, next] = [&catalog[0], &catalog[1]].map(|provider| ModelRef {
+        provider_id: provider.id.clone(),
+        model_id: provider.models[0].id.clone(),
+    });
+    providers
+        .set_api_key(&first.provider_id, "first")
+        .await
+        .unwrap();
+    providers
+        .set_api_key(&next.provider_id, "next")
+        .await
+        .unwrap();
+    let chats = core.chats();
+    let chat = chats
+        .create_chat(&library, Some(first.clone()))
+        .await
+        .unwrap();
+    let (reading, release) = pause(&fixture.secrets.read);
+    let id = chat.id.clone();
+    let pending = tokio::spawn(async move { chats.ask(&id, "first question").await.unwrap() });
+    let wait = Duration::from_secs(2);
+    tokio::time::timeout(wait, reading).await.unwrap().unwrap();
+    let chats = core.chats();
+    tokio::time::timeout(wait, chats.switch_model(&chat.id, next.clone()))
+        .await
+        .unwrap()
+        .unwrap();
+    release.send(()).unwrap();
+    assert_eq!(finished_model(pending.await.unwrap()).await, first);
+    let saved = chats.get_chat(&chat.id).await.unwrap();
+    assert_eq!(saved.summary.model, next);
+    assert_eq!(saved.turns[0].model, first);
+    let second = chats.ask(&chat.id, "follow up").await.unwrap();
+    assert_eq!(finished_model(second).await, next);
+    let calls = client.0.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+    for ((endpoint, model), (provider, key)) in calls
+        .iter()
+        .zip([(&catalog[0], "first"), (&catalog[1], "next")])
+    {
+        assert_eq!(endpoint.base_url, provider.base_url);
+        assert!(endpoint.api_key == key);
+        assert_eq!(model, &provider.models[0].name);
+    }
 }

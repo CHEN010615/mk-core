@@ -121,8 +121,16 @@ impl DocumentService {
                     params![name, id.0],
                 )?;
                 let document = store::document(&state.db, &id)?;
+                let in_history: bool = state.db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM search_hits WHERE doc = ?1)",
+                    [&id.0],
+                    |row| row.get(0),
+                )?;
                 if document.library_count > 0 {
                     core.change([DataChange::Libraries]);
+                }
+                if in_history {
+                    core.change([DataChange::History]);
                 }
                 core.change([DataChange::Documents]);
                 Ok(document)
@@ -179,7 +187,14 @@ impl DocumentService {
                     )?;
                     tx.execute("DELETE FROM library_members WHERE doc = ?1", [&id.0])?;
                     tx.execute("DELETE FROM document_embeddings WHERE doc = ?1", [&id.0])?;
+                    let cleared = tx.execute(
+                        "UPDATE search_hits SET doc = NULL, snapshot = NULL WHERE doc = ?1",
+                        [&id.0],
+                    )?;
                     tx.commit()?;
+                    if cleared > 0 {
+                        core.change([DataChange::History]);
+                    }
                 }
                 core.change([
                     DataChange::Documents,

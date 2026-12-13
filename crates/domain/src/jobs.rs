@@ -427,6 +427,7 @@ impl JobService {
             if self.0.lock().active.is_empty() {
                 let core = self.0.clone();
                 return background(move || {
+                    let _idle = core.inference.blocking_lock();
                     core.lock().embedding_chunks = None;
                     core.models.unload();
                     Ok(())
@@ -705,6 +706,12 @@ pub(crate) fn kick(core: &Arc<Shared>, state: &mut State, lane: BackgroundWork) 
                 .acquire_owned()
                 .await
                 .expect("domain capacity stays open");
+            // Yield even a previously queued worker permit to a waiting search.
+            if !core.waiting_searches.is_closed() {
+                drop(operation);
+                core.waiting_searches.closed().await;
+                continue;
+            }
             let keep_running = background(move || {
                 let _operation = operation;
                 Ok(run_one(&core, lane))

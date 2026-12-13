@@ -201,6 +201,7 @@ pub enum DataChange {
     Jobs,
     Libraries,
     EmbeddingModels,
+    History,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -404,4 +405,101 @@ pub struct SwitchEstimate {
     pub download_bytes: i64,
     pub extra_storage_bytes: i64,
     pub docs_to_embed: i32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MatchKind {
+    Lexical,
+    Semantic,
+    Both,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "DocId")]
+struct StoredDocId(String);
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Hit {
+    #[serde(with = "StoredDocId")]
+    pub doc_id: DocId,
+    pub doc_name: String,
+    pub snippet: String,
+    pub highlights: Vec<std::ops::Range<usize>>,
+    pub location: Location,
+    pub score: f32,
+    pub matched_by: MatchKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct PdfRect {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+impl From<mk_ports::Rect> for PdfRect {
+    fn from(rect: mk_ports::Rect) -> Self {
+        let mk_ports::Rect {
+            x,
+            y,
+            width,
+            height,
+        } = rect;
+        Self {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Location {
+    pub page: u32,
+    pub rects: Vec<PdfRect>,
+    pub crop_box: PdfRect,
+    pub rotation: u16,
+    pub display_rects: Vec<PdfRect>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SearchCoverage {
+    pub total_docs: i32,
+    pub semantic_docs: i32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SearchResult {
+    pub search_id: String,
+    pub query: String,
+    pub hits: Vec<Hit>,
+    pub coverage: SearchCoverage,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchSummary {
+    pub id: String,
+    pub query: String,
+    pub library_name: String,
+    pub hit_count: i32,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HistoryItem {
+    Search { search: SearchSummary },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryPage {
+    pub items: Vec<HistoryItem>,
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SearchRecord {
+    pub summary: SearchSummary,
+    pub hits: Vec<Option<Hit>>,
 }

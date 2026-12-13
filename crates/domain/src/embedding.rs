@@ -359,13 +359,14 @@ fn infer(
         .iter()
         .map(|chunk| chunk.text.as_str())
         .collect();
+    let _inference = core.inference.blocking_lock();
     check_cancel(cancel)?;
-    if core.lock().paused(BackgroundWork::Embed) {
+    if !core.waiting_searches.is_closed() || core.lock().paused(BackgroundWork::Embed) {
         return Ok(None);
     }
     let embedder = core.models.load(core, model)?;
     check_cancel(cancel)?;
-    if core.lock().paused(BackgroundWork::Embed) {
+    if !core.waiting_searches.is_closed() || core.lock().paused(BackgroundWork::Embed) {
         return Ok(None);
     }
     let vectors = embedder.embed_documents(&texts, cancel)?;

@@ -201,8 +201,12 @@ struct Fixture {
 
 impl Fixture {
     async fn new(target: FakeDownload) -> Self {
+        Self::with_index(target, TestIndex::default()).await
+    }
+
+    async fn with_index(target: FakeDownload, index: TestIndex) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let index = Arc::new(TestIndex::default());
+        let index = Arc::new(index);
         let probe = Probe::default();
         let sources =
             FakeDownloader::new([(URL.into(), response(GGUF)), (TARGET_URL.into(), target)]);
@@ -783,4 +787,58 @@ async fn switch_after_partial(
         .collect();
     assert_eq!(paths.len(), 1);
     assert_eq!(std::fs::read(&paths[0]).unwrap(), GGUF);
+}
+
+#[tokio::test]
+async fn switch_keeps_old_search_alive_through_commit() {
+    let (entered, wait) = oneshot::channel();
+    let (release, resume) = mpsc::channel();
+    let gate = Mutex::new(Some((entered, resume)));
+    let f = Fixture::with_index(
+        response(TARGET_GGUF),
+        TestIndex {
+            searched: Some(Box::new(move |route, model, _, _, _, hits| {
+                if route == mk_ports::HitKind::Vector {
+                    assert!(!hits.is_empty());
+                    if model == SOURCE_ID {
+                        let (entered, resume) = gate.lock().unwrap().take().unwrap();
+                        entered.send(()).unwrap();
+                        resume.recv_timeout(WAIT).unwrap();
+                    } else {
+                        assert_eq!(model, TARGET_ID);
+                    }
+                }
+                Ok(())
+            })),
+            ..Default::default()
+        },
+    )
+    .await;
+    let docs = f.import(&[("A.pdf", b"%PDF-A")]).await;
+    let lib = f.ready_library(&docs).await;
+    let search = f.core.search();
+    let old_lib = lib.clone();
+    let old = tokio::spawn(async move { search.search(&old_lib, "query", 5).await });
+    reached(wait).await;
+    let changes = f.core.watch_changes();
+    let switch = f
+        .core
+        .embedding_models()
+        .switch_model(TARGET_ID)
+        .await
+        .unwrap();
+    tokio::time::timeout(WAIT, async {
+        while f.current_id().await != TARGET_ID {
+            changes.next().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    assert!(f.profiles(&docs[0]).contains(&f.source));
+    let new = f.core.search().search(&lib, "query", 5).await.unwrap();
+    assert_eq!(new.coverage.semantic_docs, 1);
+    release.send(()).unwrap();
+    assert_eq!(old.await.unwrap().unwrap().coverage.semantic_docs, 1);
+    assert_eq!(finished(&f.core, &switch).await.0, status::OK);
+    assert_eq!(f.profiles(&docs[0]), [f.target]);
 }

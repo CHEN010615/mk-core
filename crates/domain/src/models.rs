@@ -332,8 +332,10 @@ impl EmbeddingModelService {
     }
 
     pub async fn preload(&self) -> Result<()> {
-        let core = self.0.clone();
-        let lease = background(move || Ok(core.profile_lease())).await?;
+        let lease = self
+            .0
+            .with(|core, state| Ok(core.profile_lease(state)))
+            .await?;
         let model = lease.model();
         if !self
             .0

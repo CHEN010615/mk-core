@@ -200,6 +200,12 @@ impl DocumentService {
                         [&id.0],
                     )?;
                     tx.commit()?;
+                    if let Some(deleted) = state.deleted_sources.upgrade() {
+                        deleted
+                            .lock()
+                            .expect("deleted sources mutex")
+                            .insert(id.clone());
+                    }
                     for active in state.answers.values_mut() {
                         active.update_document(&id, None);
                     }

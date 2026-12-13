@@ -366,6 +366,28 @@ async fn cancellation_replay_and_retry_preserve_partial_answer_and_isolate_turns
 }
 
 #[tokio::test]
+async fn cancel_signals_the_client_without_waiting_for_a_database_writer() {
+    let f = Fixture::new();
+    let (core, _, chat) = f.start().await;
+    let gate = f.client.pause_after_first();
+    let stream = core.chats().ask(&chat.id, "book").await.unwrap();
+    while !matches!(next(&stream).await, AnswerEvent::Delta { .. }) {}
+    let db = rusqlite::Connection::open(f.dir.path().join("metadata.sqlite3")).unwrap();
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let cancelled = tokio::task::spawn_blocking(move || {
+        stream.cancel();
+        stream
+    });
+    let returned = tokio::time::timeout(Duration::from_secs(1), cancelled).await;
+    db.execute_batch("ROLLBACK").unwrap();
+    let stream = returned.unwrap().unwrap();
+    assert!(f.client.calls.lock().unwrap()[0].1.is_cancelled());
+    let turn = finish(stream, 49900).await;
+    gate.send(()).unwrap();
+    assert_eq!(core.chats().get_chat(&chat.id).await.unwrap().turns, [turn]);
+}
+
+#[tokio::test]
 async fn checkpoint_background_expiry_and_startup_recovery_do_not_resend() {
     let f = Fixture::new();
     let (core, _, chat) = f.start().await;
@@ -409,6 +431,54 @@ async fn checkpoint_background_expiry_and_startup_recovery_do_not_resend() {
         [partial]
     );
     assert_eq!(f.client.calls.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn history_cursor_keeps_its_original_position_when_the_chat_moves() {
+    let f = Fixture::new();
+    let (core, _, older) = f.start().await;
+    let lib = older.library_id.as_ref().unwrap();
+    let chat = core.chats().create_chat(lib, None).await.unwrap();
+    let search = core.search().search(lib, "book", 1).await.unwrap();
+    let history = core.history();
+    let page = history
+        .list_history(PageRequest {
+            cursor: None,
+            limit: 2,
+        })
+        .await
+        .unwrap();
+    assert!(
+        matches!(&page.items[..], [HistoryItem::Search {search: s}, HistoryItem::Chat {chat: c}]
+        if s.id == search.search_id && c.id == chat.id)
+    );
+    let db = rusqlite::Connection::open(f.dir.path().join("metadata.sqlite3")).unwrap();
+    db.execute(
+        "UPDATE chats SET updated_at = (SELECT max(used_at)+1 FROM history) WHERE id=?1",
+        [&chat.id],
+    )
+    .unwrap();
+    let next = history
+        .list_history(PageRequest {
+            cursor: page.next_cursor.clone(),
+            limit: 2,
+        })
+        .await
+        .unwrap();
+    assert!(matches!(&next.items[..], [HistoryItem::Chat {chat: c}] if c.id == older.id));
+    assert!(next.next_cursor.is_none());
+    history.delete_chat(&chat.id).await.unwrap();
+    assert_eq!(
+        code(
+            history
+                .list_history(PageRequest {
+                    cursor: page.next_cursor,
+                    limit: 2
+                })
+                .await
+        ),
+        40000
+    );
 }
 
 #[tokio::test]
@@ -641,6 +711,35 @@ async fn no_hits_send_empty_evidence_and_provider_failures_keep_text_without_aut
 }
 
 #[tokio::test]
+async fn deleting_a_document_redacts_unread_citation_and_finished_events() {
+    let f = Fixture::new();
+    let (core, doc, chat) = f.start().await;
+    let gate = f.client.pause_after_first();
+    let stream = core.chats().ask(&chat.id, "book").await.unwrap();
+    while !matches!(next(&stream).await, AnswerEvent::Delta { .. }) {}
+    let unread = core
+        .chats()
+        .watch_active_turn(&chat.id)
+        .await
+        .unwrap()
+        .unwrap();
+    gate.send(()).unwrap();
+    let mut expected = finish(stream, 20000).await;
+    assert_eq!(expected.citations.len(), 2);
+    core.documents().delete_documents(&[doc]).await.unwrap();
+    for citation in &mut expected.citations {
+        assert!(citation.source.take().is_some());
+        loop {
+            if let AnswerEvent::CitationAdded { citation: queued } = next(&unread).await {
+                assert_eq!(queued, *citation);
+                break;
+            }
+        }
+    }
+    assert_eq!(finish(unread, 20000).await, expected);
+}
+
+#[tokio::test]
 async fn deleting_a_document_mid_stream_clears_both_already_cited_and_later_sources() {
     let f = Fixture::new();
     let (core, doc, chat) = f.start().await;
@@ -722,13 +821,22 @@ async fn cancellation_during_retrieval_never_starts_a_remote_request() {
 
 #[tokio::test]
 async fn failed_turn_write_closes_the_checkpoint_and_allows_manual_regeneration() {
+    failed_write("UPDATE OF answer").await;
+}
+
+#[tokio::test]
+async fn failed_status_write_still_exposes_a_terminal_turn_and_allows_manual_regeneration() {
+    failed_write("UPDATE").await;
+}
+
+async fn failed_write(operation: &str) {
     let f = Fixture::new();
     let (core, _, chat) = f.start().await;
     let db = rusqlite::Connection::open(f.dir.path().join("metadata.sqlite3")).unwrap();
-    db.execute_batch(
-        "CREATE TRIGGER fail_answer BEFORE UPDATE OF answer ON turns
-                      BEGIN SELECT RAISE(ABORT,'failed write'); END;",
-    )
+    db.execute_batch(&format!(
+        "CREATE TRIGGER fail_answer BEFORE {operation} ON turns
+                      BEGIN SELECT RAISE(ABORT,'failed write'); END;"
+    ))
     .unwrap();
     let turn = finish(core.chats().ask(&chat.id, "book").await.unwrap(), 50000).await;
     assert!(!turn.answer.is_empty());
@@ -741,6 +849,17 @@ async fn failed_turn_write_closes_the_checkpoint_and_allows_manual_regeneration(
         .remove(0);
     assert_eq!(saved.status.status.code, 50000);
     assert!(saved.answer.is_empty());
+    assert!(core
+        .chats()
+        .watch_active_turn(&chat.id)
+        .await
+        .unwrap()
+        .is_none());
     db.execute_batch("DROP TRIGGER fail_answer").unwrap();
-    finish(core.chats().retry_last(&chat.id).await.unwrap(), 20000).await;
+    let retry = finish(core.chats().retry_last(&chat.id).await.unwrap(), 20000).await;
+    assert_ne!(retry.id, saved.id);
+    assert_eq!(
+        core.chats().get_chat(&chat.id).await.unwrap().turns,
+        [retry]
+    );
 }

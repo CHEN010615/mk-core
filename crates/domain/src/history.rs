@@ -1,6 +1,6 @@
 use crate::{jobs::check_cancel, store, types::*, Shared};
 use mk_ports::{status, CancelToken};
-use rusqlite::{params, Connection, OptionalExtension, Row};
+use rusqlite::{params, Connection, Row};
 use std::sync::Arc;
 
 pub struct HistoryService(pub(crate) Arc<Shared>);
@@ -13,35 +13,45 @@ impl HistoryService {
         self.0
             .with(move |_, state| {
                 let db = &state.db;
-                let before = match &page.cursor {
-                    Some(id) => Some(
-                        db.query_row("SELECT used_at FROM history WHERE id = ?1", [id], |row| {
-                            row.get::<_, i64>(0)
-                        })
-                        .optional()?
-                        .ok_or_else(|| Status::new(status::INVALID_ARGUMENT))?,
-                    ),
-                    None => None,
+                let (before, anchor) = match &page.cursor {
+                    Some(cursor) => {
+                        let (time, id): (i64, &str) = serde_json::from_str(cursor)
+                            .map_err(|_| Status::new(status::INVALID_ARGUMENT))?;
+                        if !db
+                            .prepare("SELECT 1 FROM history WHERE id=?1")?
+                            .exists([id])?
+                        {
+                            return Err(Status::new(status::INVALID_ARGUMENT));
+                        }
+                        (Some(time), Some(id))
+                    }
+                    None => (None, None),
                 };
                 let mut statement = db.prepare(
-                    "SELECT id, is_chat FROM history
+                    "SELECT id, is_chat, used_at FROM history
                      WHERE ?1 IS NULL OR (used_at, id) < (?1, ?2)
                      ORDER BY used_at DESC, id DESC LIMIT ?3",
                 )?;
                 let mut rows = statement
-                    .query_map(params![before, page.cursor, page.limit + 1], |row| {
-                        Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))
+                    .query_map(params![before, anchor, page.limit + 1], |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, bool>(1)?,
+                            row.get::<_, i64>(2)?,
+                        ))
                     })?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
                 let next_cursor = if rows.len() > page.limit as usize {
                     rows.pop();
-                    rows.last().map(|(id, _)| id.clone())
+                    rows.last().map(|(id, _, time)| {
+                        serde_json::to_string(&(time, id)).expect("history cursor serializes")
+                    })
                 } else {
                     None
                 };
                 let items = rows
                     .into_iter()
-                    .map(|(id, is_chat)| {
+                    .map(|(id, is_chat, _)| {
                         Ok(if is_chat {
                             HistoryItem::Chat {
                                 chat: crate::chats::summary(db, &id)?,
@@ -83,9 +93,10 @@ impl HistoryService {
         self.0
             .with(move |core, state| {
                 crate::chats::stop(core, state, &id, status::CANCELLED);
-                if state.db.execute("DELETE FROM chats WHERE id=?1", [id])? == 0 {
+                if state.db.execute("DELETE FROM chats WHERE id=?1", [&id])? == 0 {
                     return Err(Status::new(status::NOT_FOUND));
                 }
+                state.unsaved_statuses.retain(|_, (chat, _)| *chat != id);
                 core.change([DataChange::History]);
                 Ok(())
             })

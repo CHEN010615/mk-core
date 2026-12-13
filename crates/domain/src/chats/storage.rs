@@ -1,4 +1,4 @@
-use crate::{history, store, types::*, ModelRef};
+use crate::{history, store, types::*, ModelRef, State};
 use mk_ports::status;
 use rusqlite::{params, Connection};
 
@@ -71,18 +71,18 @@ pub(super) fn detail(db: &Connection, id: &str) -> Result<ChatDetail> {
 }
 
 pub(super) fn begin(
-    db: &mut Connection,
+    state: &mut State,
     chat: &ChatSummary,
     question: Option<String>,
 ) -> Result<Turn> {
-    let tx = db.transaction()?;
-    let question = match question {
-        Some(q) => q,
+    let tx = state.db.transaction()?;
+    let (question, replaced) = match question {
+        Some(q) => (q, None),
         None => tx.query_row(
             "DELETE FROM turns WHERE id = (SELECT max(id) FROM turns WHERE chat = ?1)
-             RETURNING question",
+             RETURNING question,id",
             [&chat.id],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, Some(r.get::<_, String>(1)?))),
         )?,
     };
     let id = store::next_id(&tx, "turn")?;
@@ -109,6 +109,9 @@ pub(super) fn begin(
         ],
     )?;
     tx.commit()?;
+    if let Some(replaced) = replaced {
+        state.unsaved_statuses.remove(&replaced);
+    }
     Ok(Turn {
         id,
         question,

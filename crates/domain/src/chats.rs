@@ -58,6 +58,11 @@ impl ChatService {
         self.0
             .with(move |_, state| {
                 let mut detail = storage::detail(&state.db, &id)?;
+                for turn in &mut detail.turns {
+                    if let Some((_, status)) = state.unsaved_statuses.get(&turn.id) {
+                        turn.status.status = status.clone();
+                    }
+                }
                 if let Some(active) = state.answers.get(&id) {
                     *detail.turns.last_mut().expect("active turn is registered") =
                         active.turn.clone();
@@ -116,25 +121,28 @@ impl ChatService {
         let core = self.0.clone();
         let id = id.to_owned();
         background(move || {
-            let selected = {
+            let (selected, suspended) = {
                 let state = core.lock();
                 let chat = available(&state, &id, question.is_none())?;
                 if !providers::acknowledged(&state.db)? {
                     return Err(Status::new(status::PRIVACY_NOTICE_REQUIRED));
                 }
-                chat.model
+                (chat.model, state.streams_suspended.clone())
             };
             // A platform key lookup can block. Recheck the chat before replacing any turn.
             let endpoint = providers::endpoint(&core, &selected)?;
             let mut state = core.lock();
+            if suspended.is_cancelled() {
+                return Err(Status::new(status::NETWORK_INTERRUPTED));
+            }
             let mut chat = available(&state, &id, question.is_none())?;
             // A switch during the key lookup applies to the next question.
             chat.model = selected;
             let model = providers::model(&state.db, &chat.model)?;
-            let turn = storage::begin(&mut state.db, &chat, question)?;
+            let turn = storage::begin(&mut state, &chat, question)?;
             let library = chat.library_id.expect("writable chat");
             let active = Active::new(turn);
-            let stream = active.subscribe(&core, &id, false);
+            let stream = active.subscribe(&core, &id, &mut state.deleted_sources, false);
             let cancel = active.cancel.clone();
             state.answers.insert(id.clone(), active);
             core.change([DataChange::History]);
@@ -152,11 +160,14 @@ impl ChatService {
     }
 
     pub async fn watch_active_turn(&self, id: &str) -> Result<Option<AnswerStream>> {
-        let state = self.0.lock();
-        Ok(state
-            .answers
+        let State {
+            answers,
+            deleted_sources,
+            ..
+        } = &mut *self.0.lock();
+        Ok(answers
             .get(id)
-            .map(|a| a.subscribe(&self.0, id, true)))
+            .map(|a| a.subscribe(&self.0, id, deleted_sources, true)))
     }
 
     pub async fn stop(&self, id: &str) -> Result<()> {
@@ -182,12 +193,13 @@ fn available(state: &State, id: &str, retry: bool) -> Result<ChatSummary> {
         let last = state
             .db
             .query_row(
-                "SELECT code FROM turns WHERE chat=?1 ORDER BY id DESC LIMIT 1",
+                "SELECT id,code FROM turns WHERE chat=?1 ORDER BY id DESC LIMIT 1",
                 [id],
-                |r| r.get::<_, u32>(0),
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, u32>(1)?)),
             )
             .optional()?;
-        if !last.is_some_and(|code| code >= 40000) {
+        if !last.is_some_and(|(id, code)| code >= 40000 || state.unsaved_statuses.contains_key(&id))
+        {
             return Err(Status::new(status::NOT_ALLOWED));
         }
     }

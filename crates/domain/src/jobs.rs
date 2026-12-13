@@ -444,6 +444,9 @@ impl JobService {
             .with(|core, state| {
                 suspend_ready(core, state, false)?;
                 state.background = false;
+                if state.streams_suspended.is_cancelled() {
+                    state.streams_suspended = CancelToken::new();
+                }
                 for lane in BackgroundWork::ALL {
                     kick(core, state, lane);
                 }
@@ -499,6 +502,7 @@ impl JobService {
 
     pub fn suspend_streams(&self) {
         let mut state = self.0.lock();
+        state.streams_suspended.cancel();
         while let Some(id) = state.answers.keys().next().cloned() {
             crate::chats::stop(&self.0, &mut state, &id, status::NETWORK_INTERRUPTED);
         }

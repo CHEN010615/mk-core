@@ -9,7 +9,8 @@ use crate::{
 };
 use mk_ports::{status, CancelToken, ChatEvent, DocId, Endpoint};
 use std::{
-    sync::{Arc, Weak},
+    collections::BTreeSet,
+    sync::{Arc, Mutex, Weak},
     time::Duration,
 };
 
@@ -17,22 +18,40 @@ pub struct AnswerStream {
     core: Arc<Shared>,
     chat: String,
     turn: String,
+    cancel: CancelToken,
+    deleted: Arc<Mutex<BTreeSet<DocId>>>,
     subscription: Subscription<AnswerEvent>,
 }
 
 impl AnswerStream {
     pub async fn next(&self) -> Option<AnswerEvent> {
-        self.subscription.next().await
+        let mut event = self.subscription.next().await?;
+        let citations = match &mut event {
+            AnswerEvent::CitationAdded { citation } => std::slice::from_mut(citation),
+            AnswerEvent::Finished { turn } => turn.citations.as_mut_slice(),
+            _ => return Some(event),
+        };
+        // Queued snapshots can outlive both the turn and its source document.
+        let deleted = self.deleted.lock().expect("deleted sources mutex");
+        for citation in citations {
+            citation.source.take_if(|hit| deleted.contains(&hit.doc_id));
+        }
+        Some(event)
     }
     pub fn cancel(&self) {
-        let mut state = self.core.lock();
-        if state
-            .answers
-            .get(&self.chat)
-            .is_some_and(|a| a.turn.id == self.turn)
-        {
-            stop(&self.core, &mut state, &self.chat, status::CANCELLED);
+        if self.cancel.is_cancelled() {
+            return;
         }
+        self.cancel.cancel();
+        let core = self.core.clone();
+        let chat = self.chat.clone();
+        let turn = self.turn.clone();
+        self.core.runtime.spawn_blocking(move || {
+            let mut state = core.lock();
+            if state.answers.get(&chat).is_some_and(|a| a.turn.id == turn) {
+                finish(&core, &mut state, &chat, status::CANCELLED);
+            }
+        });
     }
 }
 
@@ -57,7 +76,13 @@ impl Active {
         }
     }
 
-    pub(super) fn subscribe(&self, core: &Arc<Shared>, id: &str, replay: bool) -> AnswerStream {
+    pub(super) fn subscribe(
+        &self,
+        core: &Arc<Shared>,
+        id: &str,
+        deleted_sources: &mut Weak<Mutex<BTreeSet<DocId>>>,
+        replay: bool,
+    ) -> AnswerStream {
         let mut initial = vec![AnswerEvent::Started {
             turn_id: self.turn.id.clone(),
             question: self.turn.question.clone(),
@@ -71,6 +96,12 @@ impl Active {
             core: core.clone(),
             chat: id.into(),
             turn: self.turn.id.clone(),
+            cancel: self.cancel.clone(),
+            deleted: deleted_sources.upgrade().unwrap_or_else(|| {
+                let deleted = Arc::default();
+                *deleted_sources = Arc::downgrade(&deleted);
+                deleted
+            }),
             subscription: self.events.subscribe(initial, false),
         }
     }
@@ -117,8 +148,12 @@ impl Active {
 
 pub(crate) fn stop(core: &Arc<Shared>, state: &mut State, id: &str, code: u32) {
     if let Some(active) = state.answers.get(id) {
-        active.cancel.cancel();
-        finish(core, state, id, code);
+        if active.cancel.is_cancelled() {
+            finish(core, state, id, status::CANCELLED);
+        } else {
+            active.cancel.cancel();
+            finish(core, state, id, code);
+        }
     }
 }
 
@@ -134,7 +169,13 @@ fn finish(core: &Arc<Shared>, state: &mut State, id: &str, code: u32) {
             rusqlite::params![error.code, active.turn.id],
         ) {
             Ok(_) => error,
-            Err(failure) => failure.into(),
+            Err(failure) => {
+                let status = Status::from(failure);
+                state
+                    .unsaved_statuses
+                    .insert(active.turn.id.clone(), (id.into(), status.clone()));
+                status
+            }
         };
     }
     core.change([DataChange::History]);

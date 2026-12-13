@@ -36,7 +36,7 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc, Mutex, MutexGuard,
+    Arc, Mutex, MutexGuard, Weak,
 };
 use std::time::{Duration, Instant};
 use streams::Watchers;
@@ -90,6 +90,9 @@ impl Core {
                     background_runs: BTreeMap::new(),
                     watchers: BTreeMap::new(),
                     answers: BTreeMap::new(),
+                    streams_suspended: CancelToken::new(),
+                    deleted_sources: Weak::new(),
+                    unsaved_statuses: BTreeMap::new(),
                     last_progress: BTreeMap::new(),
                     embedding_chunks: None,
                 }),
@@ -252,6 +255,9 @@ pub(crate) struct State {
     background_runs: BTreeMap<BackgroundWork, Arc<AtomicBool>>,
     watchers: BTreeMap<String, Watchers<JobEvent>>,
     answers: BTreeMap<String, chats::Active>,
+    streams_suspended: CancelToken,
+    deleted_sources: Weak<Mutex<BTreeSet<mk_ports::DocId>>>,
+    unsaved_statuses: BTreeMap<String, (String, Status)>,
     last_progress: BTreeMap<String, Instant>,
 }
 

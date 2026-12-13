@@ -826,6 +826,56 @@ async fn finished_model(stream: AnswerStream) -> ModelRef {
 }
 
 #[tokio::test]
+async fn background_expiry_during_secret_read_prevents_a_late_request() {
+    let fixture = Fixture::new();
+    let client = Arc::new(ChatCalls::default());
+    let core = fixture
+        .open_with(ChatConfig {
+            client: client.clone(),
+            secrets: fixture.secrets.clone(),
+        })
+        .await
+        .unwrap();
+    let library = private_library(&core).await;
+    let providers = core.providers();
+    providers.acknowledge_privacy_notice().await.unwrap();
+    let p = providers.list_providers().await.unwrap().remove(0);
+    providers.set_api_key(&p.id, "key").await.unwrap();
+    let model = ModelRef {
+        provider_id: p.id,
+        model_id: p.models[0].id.clone(),
+    };
+    let chats = core.chats();
+    let chat = chats
+        .create_chat(&library, Some(model.clone()))
+        .await
+        .unwrap();
+    let (reading, release) = pause(&fixture.secrets.read);
+    let id = chat.id.clone();
+    let pending = tokio::spawn(async move { chats.ask(&id, "private").await });
+    tokio::time::timeout(Duration::from_secs(2), reading)
+        .await
+        .unwrap()
+        .unwrap();
+    core.jobs().enter_background().await.unwrap();
+    core.jobs().suspend_streams();
+    release.send(()).unwrap();
+    let code = match pending.await.unwrap() {
+        Err(error) => error.code,
+        Ok(stream) => loop {
+            if let AnswerEvent::Finished { turn } = stream.next().await.unwrap() {
+                break turn.status.status.code;
+            }
+        },
+    };
+    assert_eq!(code, status::NETWORK_INTERRUPTED);
+    assert!(client.0.lock().unwrap().is_empty());
+    core.jobs().enter_foreground().await.unwrap();
+    let fresh = core.chats().ask(&chat.id, "new").await.unwrap();
+    assert_eq!(finished_model(fresh).await, model);
+}
+
+#[tokio::test]
 async fn model_switch_during_secret_read_applies_only_to_the_next_turn() {
     let fixture = Fixture::new();
     let client = Arc::new(ChatCalls::default());

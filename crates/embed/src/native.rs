@@ -398,6 +398,47 @@ mod tests {
 
     #[cfg(feature = "metal")]
     #[test]
+    fn metal_cancels_before_committing_a_short_graph() {
+        // A graph that fits in one command buffer never reaches a between-buffer checkpoint.
+        unsafe extern "C" fn stop_during_encoding(data: *mut c_void) -> bool {
+            let checks = unsafe { &mut *data.cast::<usize>() };
+            *checks += 1;
+            *checks == 2
+        }
+
+        unsafe {
+            let backend = ffi::ggml_backend_metal_init();
+            assert!(!backend.is_null());
+            let ctx = ffi::ggml_init(ffi::ggml_init_params {
+                mem_size: 65536,
+                mem_buffer: ptr::null_mut(),
+                no_alloc: true,
+            });
+            assert!(!ctx.is_null());
+            let graph = ffi::ggml_new_graph_custom(ctx, 8, false);
+            let x = ffi::ggml_new_tensor_1d(ctx, ffi::GGML_TYPE_F32, 32);
+            ffi::ggml_build_forward_expand(graph, ffi::ggml_sqr(ctx, ffi::ggml_sqr(ctx, x)));
+            let buffer = ffi::ggml_backend_alloc_ctx_tensors(ctx, backend);
+            assert!(!buffer.is_null());
+            let mut checks = 0usize;
+            ffi::ggml_backend_metal_set_abort_callback(
+                backend,
+                Some(stop_during_encoding),
+                ptr::from_mut(&mut checks).cast(),
+            );
+            let status = ffi::ggml_backend_graph_compute(backend, graph);
+            ffi::ggml_backend_metal_set_abort_callback(backend, None, ptr::null_mut());
+            let retry = ffi::ggml_backend_graph_compute(backend, graph);
+            ffi::ggml_backend_buffer_free(buffer);
+            ffi::ggml_free(ctx);
+            ffi::ggml_backend_free(backend);
+            assert_eq!(status, ffi::GGML_STATUS_ABORTED);
+            assert_eq!(retry, ffi::GGML_STATUS_SUCCESS);
+        }
+    }
+
+    #[cfg(feature = "metal")]
+    #[test]
     fn metal_aborts_a_running_graph_and_reuses_the_context() {
         unsafe extern "C" fn abort(_: *mut c_void) -> bool {
             true

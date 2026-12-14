@@ -147,6 +147,13 @@ fn main() {
         .prepend_enum_name(false)
         .layout_tests(false);
 
+    if metal {
+        clang = clang
+            .header(source.join("ggml/include/ggml-metal.h").to_str().expect("UTF-8 header path"))
+            .allowlist_function("ggml_backend_(metal_init|metal_set_abort_callback|alloc_ctx_tensors|graph_compute|buffer_free|free)")
+            .allowlist_function("ggml_(init|new_tensor_1d|sqr|new_graph_custom|build_forward_expand|free)");
+    }
+
     match os.as_str() {
         "ios" => {
             let sdk = if target.ends_with("-sim") {

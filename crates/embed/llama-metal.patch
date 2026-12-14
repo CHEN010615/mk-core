@@ -101,7 +101,31 @@
 
              for (int i0 = 0; i0 < gf->n_nodes; ) {
                  // a fusion cannot span two command buffers, so a chunk ends at the end of a fusable group
-@@ -601,6 +601,17 @@
+@@ -579,13 +579,22 @@
+
+                 id<MTLCommandBuffer> cmd_buf = [queue commandBufferWithUnretainedReferences];
+                 [cmd_buf retain];
+-                [cmd_buf enqueue];
++                // An enqueued buffer must be committed. Defer enqueue until commit when cancellable.
++                if (!ctx->abort_callback) {
++                    [cmd_buf enqueue];
++                }
+
+                 ggml_metal_op_t ctx_op = ggml_metal_op_init(ctx->dev, cmd_buf, gf, ctx->finfo, i0, i1,
+                         ctx->use_concurrency, false, ctx->debug_graph);
+
+                 for (int idx = 0; idx < ggml_metal_op_n_nodes(ctx_op); ++idx) {
+                     const int res = ggml_metal_op_encode(ctx_op, idx);
++                    // First use can compile several pipelines while encoding a single buffer.
++                    if (ctx->abort_callback && ctx->abort_callback(ctx->abort_callback_data)) {
++                        ggml_metal_op_free(ctx_op);
++                        [cmd_buf release];
++                        return GGML_STATUS_ABORTED;
++                    }
+                     if (res == 0) {
+                         break;
+                     }
+@@ -601,6 +610,17 @@
                  [ctx->cmd_bufs_ext addObject:cmd_buf];
 
                  ctx->cmd_buf_last = cmd_buf;

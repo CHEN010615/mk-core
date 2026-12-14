@@ -53,12 +53,17 @@ pub(crate) struct Session {
     pub(crate) batch_size: usize,
     pub(crate) token_limit: usize,
     pub(crate) submit_limit: usize,
+    interruptible: bool,
 }
 
 // A session owns its native pointers. The embedder serializes access with its Mutex.
 unsafe impl Send for Session {}
 
 unsafe extern "C" fn discard_log(_: ffi::ggml_log_level, _: *const c_char, _: *mut c_void) {}
+
+unsafe extern "C" fn abort_requested(data: *mut c_void) -> bool {
+    unsafe { &*data.cast::<CancelToken>() }.is_cancelled()
+}
 
 pub(crate) fn check_cancelled(cancel: &CancelToken) -> Result<()> {
     if cancel.is_cancelled() {
@@ -158,6 +163,7 @@ impl Session {
             batch_size,
             token_limit,
             submit_limit,
+            interruptible: cfg!(feature = "metal") && profile.pooling == Pooling::LastToken,
         })
     }
 
@@ -274,9 +280,20 @@ impl Session {
         let ctx = self.context.0.as_ptr();
         let batch = self.batch.0.as_ptr();
         unsafe {
+            // The session is exclusive. Keep the borrowed token installed only through sync.
+            if self.interruptible {
+                ffi::llama_set_abort_callback(
+                    ctx,
+                    Some(abort_requested),
+                    ptr::from_ref(cancel).cast_mut().cast(),
+                );
+            }
             let result = ffi::llama_process(ctx, ffi::LLAMA_PROCESS_TYPE_DECODE, batch);
             // An unfinished sequence has no vector read to synchronize outstanding Metal work.
             ffi::llama_synchronize(ctx);
+            if self.interruptible {
+                ffi::llama_set_abort_callback(ctx, None, ptr::null_mut());
+            }
             check_cancelled(cancel)?;
             // The C ABI merges allocation and other compute failures into the same return code.
             if result != 0 {
@@ -377,6 +394,53 @@ mod tests {
             );
             assert_eq!(session.count_tokens(body), 0);
         }
+    }
+
+    #[cfg(feature = "metal")]
+    #[test]
+    fn metal_aborts_a_running_graph_and_reuses_the_context() {
+        unsafe extern "C" fn abort(_: *mut c_void) -> bool {
+            true
+        }
+
+        let (descriptor, path) = crate::test_support::model(true);
+        let options = EmbedOptions {
+            threads: NonZeroUsize::new(2).unwrap(),
+            batch_size: NonZeroUsize::new(1).unwrap(),
+        };
+        let mut session = Session::load(path, &descriptor.profile, options).unwrap();
+        let tokens = session.prepare("alpha", "passage: ", 32).unwrap();
+        let mut output = Vec::new();
+        let cancel = CancelToken::new();
+        let input = slice::from_ref(&tokens);
+        session.run(input, 64, &mut output, &cancel).unwrap();
+        let ctx = session.context.0.as_ptr();
+        let batch = session.batch.0.as_ptr();
+        unsafe {
+            // CPU splits also call the abort hook. They cannot interrupt the Metal graph.
+            let metal = ffi::ggml_backend_reg_by_name(c"MTL".as_ptr());
+            assert!(!metal.is_null());
+            assert!(!ffi::ggml_backend_reg_get_proc_address(
+                metal,
+                c"ggml_backend_set_abort_callback".as_ptr(),
+            )
+            .is_null());
+            ffi::llama_memory_clear(ffi::llama_get_memory(ctx), true);
+            let row = ffi::llama_batch_ext_add_token(batch, 0, tokens[0]);
+            assert_eq!(row, 0);
+            assert!(ffi::llama_batch_ext_set_pos(batch, row, &0));
+            assert!(ffi::llama_batch_ext_set_output_embd(batch, row, true));
+            ffi::llama_set_abort_callback(ctx, Some(abort), ptr::null_mut());
+            let result = ffi::llama_process(ctx, ffi::LLAMA_PROCESS_TYPE_DECODE, batch);
+            ffi::llama_synchronize(ctx);
+            ffi::llama_set_abort_callback(ctx, None, ptr::null_mut());
+            assert_eq!(
+                result, 2,
+                "llama.cpp must abort before producing embeddings"
+            );
+        }
+        session.run(input, 64, &mut output, &cancel).unwrap();
+        assert_eq!(output[0], output[1]);
     }
 
     #[cfg(not(feature = "metal"))]

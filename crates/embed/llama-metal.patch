@@ -74,3 +74,48 @@
          [buf_dst release];
      }
  }
+--- a/ggml/src/ggml-metal/ggml-metal.cpp
++++ b/ggml/src/ggml-metal/ggml-metal.cpp
+@@ -1018,6 +1018,9 @@
+ }
+
+ static void * ggml_backend_metal_get_proc_address(ggml_backend_reg_t reg, const char * name) {
++    if (strcmp(name, "ggml_backend_set_abort_callback") == 0) {
++        return (void *)ggml_backend_metal_set_abort_callback;
++    }
+     if (strcmp(name, "ggml_backend_get_features") == 0) {
+         return (void *)ggml_backend_metal_get_features;
+     }
+--- a/ggml/src/ggml-metal/ggml-metal-context.m
++++ b/ggml/src/ggml-metal/ggml-metal-context.m
+@@ -565,9 +565,9 @@
+
+         // with one command buffer thread (the default), encode the graph in chunks and commit each chunk as soon as it
+         // is encoded, so the GPU runs a chunk while the next one is encoded. the path below lets the GPU wait while the
+-        // last 90% of the nodes are encoded. the abort callback and the capture keep the path below
+-        if (n_cb == 1 && ctx->abort_callback == NULL && !use_capture) {
+-            const int n_nodes_chunk = 256;
++        // last 90% of the nodes are encoded. capture keeps the path below
++        if (n_cb == 1 && !use_capture) {
++            const int n_nodes_chunk = ctx->abort_callback ? 48 : 256;
+
+             for (int i0 = 0; i0 < gf->n_nodes; ) {
+                 // a fusion cannot span two command buffers, so a chunk ends at the end of a fusable group
+@@ -601,6 +601,17 @@
+                 [ctx->cmd_bufs_ext addObject:cmd_buf];
+
+                 ctx->cmd_buf_last = cmd_buf;
++
++                // Metal cannot retract committed work. Keep only one cancellable chunk in flight.
++                if (ctx->abort_callback && i1 < gf->n_nodes) {
++                    ggml_metal_synchronize(ctx);
++                    if (ctx->has_error) {
++                        return GGML_STATUS_FAILED;
++                    }
++                    if (ctx->abort_callback(ctx->abort_callback_data)) {
++                        return GGML_STATUS_ABORTED;
++                    }
++                }
+
+                 i0 = i1;
+             }

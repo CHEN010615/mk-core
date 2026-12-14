@@ -13,7 +13,11 @@ For every model, `mk-embed` normalizes the body to NFC, then trims leading and t
 
 NFC can expand individual characters such as U+0344. The chunker's 499-scalar NFKD budget still bounds the NFC body because `NFKD(NFC(text)) == NFKD(text)` and compatibility decomposition emits at least one scalar per input scalar. This bounds the Qwen body to 499 NFC scalars and 1,996 UTF-8 bytes, below its 8,160 body-token budget for byte-level BPE. [Unicode normalization](https://www.unicode.org/reports/tr15/)
 
-On iOS, build both targets with Xcode, libclang and the `metal` feature. Metal builds use the system `patch` command to apply the checked-in host transfer fix after verifying the upstream archive. The fix stages single-tensor transfers through Metal-owned buffers because inference can pass sub-page host regions to Metal. The final consumer must link libc++, Foundation, Metal and MetalKit. The shader source is in the static archive.
+On iOS, build both targets with Xcode, libclang and the `metal` feature. The final consumer must link libc++, Foundation, Metal and MetalKit. The shader source is in the static archive.
+
+After verifying the b12925 archive, Metal builds apply `llama-metal.patch` with the system `patch` command. It stages transfers through Metal-owned buffers for sub-page host regions. It also exposes the Metal abort callback to llama.cpp. For last-token embeddings, the default Metal encoder submits about 48 graph nodes at a time, keeping fused operations together. It waits for each group before checking cancellation and submitting more work. This bounds the work already queued on the GPU without changing token batches or pooling. Mean pooling and CPU builds keep their existing submission behavior.
+
+Run `cargo test --locked -p mk-embed --features metal` on an Apple Silicon Mac. On iPhone, time cancellation from `cancel_job` to the terminal job event while Qwen is computing. Vary the delay after entering `embed_documents` (80, 140, 200 and 260 ms) and check every sample against the 100 ms limit. Check throughput and per-vector cosine similarity again when changing the graph group size.
 
 ```sh
 export IPHONEOS_DEPLOYMENT_TARGET=27.0

@@ -11,6 +11,8 @@ serde_json = "1"
 sha2 = "0.10"
 tokio = { version = "1.54", features = ["macros", "rt", "sync", "time"] }
 unicode-normalization = "=0.1.26"
+unicode-script = "0.5"
+url = "2"
 
 [dev-dependencies]
 mk-ports = { path = "../ports", features = ["testing"] }

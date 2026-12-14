@@ -1,23 +1,29 @@
-//! Domain composition for documents, vector libraries, models, search, history and jobs.
+//! Domain composition for documents, vector libraries, models, search, chats, providers, history and jobs.
+mod chats;
 mod chunking;
+mod citations;
 mod documents;
 mod embedding;
 mod history;
 mod jobs;
 mod libraries;
 mod models;
+mod providers;
+mod rag;
 mod search;
 mod store;
 mod streams;
 mod switching;
 mod types;
 
+pub use chats::{AnswerStream, ChatService};
 pub use chunking::{split_page, CHUNKER_VERSION};
 pub use documents::{DocumentService, GroupService};
 pub use history::HistoryService;
 pub use jobs::JobService;
 pub use libraries::VectorLibraryService;
 pub use models::{AvailableSpace, EmbeddingConfig, EmbeddingModelService, ModelCatalogEntry};
+pub use providers::*;
 pub use search::SearchService;
 pub use streams::{ChangeStream, JobStream};
 pub use types::*;
@@ -30,7 +36,7 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc, Mutex, MutexGuard,
+    Arc, Mutex, MutexGuard, Weak,
 };
 use std::time::{Duration, Instant};
 use streams::Watchers;
@@ -41,6 +47,12 @@ pub struct Config {
     pub data_dir: PathBuf,
     pub max_threads: usize,
     pub embedding: EmbeddingConfig,
+    pub chat: ChatConfig,
+}
+
+pub struct ChatConfig {
+    pub client: Arc<dyn mk_ports::ChatClient>,
+    pub secrets: Arc<dyn SecretStore>,
 }
 
 #[derive(Clone)]
@@ -62,6 +74,7 @@ impl Core {
             documents::resume_deletions(&mut db, &config.data_dir, index.as_ref())?;
             let (models, current_model) =
                 models::Models::open(config.embedding, &mut db, &config.data_dir)?;
+            providers::cleanup(&db, config.chat.secrets.as_ref())?;
             let jobs = store::load_jobs(&mut db, &config.data_dir, &models, current_model)?;
             jobs::reap_staging(&config.data_dir, &jobs)?;
             Ok(Self(Arc::new(Shared {
@@ -76,6 +89,10 @@ impl Core {
                     active: BTreeMap::new(),
                     background_runs: BTreeMap::new(),
                     watchers: BTreeMap::new(),
+                    answers: BTreeMap::new(),
+                    streams_suspended: CancelToken::new(),
+                    deleted_sources: Weak::new(),
+                    unsaved_statuses: BTreeMap::new(),
                     last_progress: BTreeMap::new(),
                     embedding_chunks: None,
                 }),
@@ -83,6 +100,8 @@ impl Core {
                 runtime,
                 pdf,
                 models,
+                chat: config.chat,
+                provider_writes: Mutex::new(()),
                 index,
                 resolver,
                 capacity: Arc::new(Semaphore::new(config.max_threads)),
@@ -112,6 +131,12 @@ impl Core {
     pub fn search(&self) -> SearchService {
         SearchService(self.0.clone())
     }
+    pub fn chats(&self) -> ChatService {
+        ChatService(self.0.clone())
+    }
+    pub fn providers(&self) -> ProviderService {
+        ProviderService(self.0.clone())
+    }
     pub fn history(&self) -> HistoryService {
         HistoryService(self.0.clone())
     }
@@ -140,6 +165,8 @@ pub(crate) struct Shared {
     runtime: Handle,
     pdf: Arc<dyn PdfExtractor>,
     models: models::Models,
+    chat: ChatConfig,
+    provider_writes: Mutex<()>,
     index: Arc<dyn IndexStore>,
     resolver: Arc<dyn SourceResolver>,
     capacity: Arc<Semaphore>,
@@ -198,6 +225,9 @@ impl Drop for Shared {
     fn drop(&mut self) {
         self.changes.close();
         let state = self.state.get_mut().expect("domain state mutex");
+        for answer in state.answers.values() {
+            answer.cancel.cancel();
+        }
         for watcher in state.watchers.values() {
             watcher.close();
         }
@@ -224,6 +254,10 @@ pub(crate) struct State {
     active: BTreeMap<BackgroundWork, (String, CancelToken)>,
     background_runs: BTreeMap<BackgroundWork, Arc<AtomicBool>>,
     watchers: BTreeMap<String, Watchers<JobEvent>>,
+    answers: BTreeMap<String, chats::Active>,
+    streams_suspended: CancelToken,
+    deleted_sources: Weak<Mutex<BTreeSet<mk_ports::DocId>>>,
+    unsaved_statuses: BTreeMap<String, (String, Status)>,
     last_progress: BTreeMap<String, Instant>,
 }
 

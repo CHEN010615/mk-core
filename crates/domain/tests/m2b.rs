@@ -232,6 +232,7 @@ impl Fixture {
         let core = Core::open(
             Config {
                 data_dir: dir.path().to_owned(),
+                chat: support::chat(),
                 max_threads: 2,
                 embedding: config,
             },
@@ -676,6 +677,7 @@ async fn open_shared_sha(
     Core::open(
         Config {
             data_dir: dir.to_owned(),
+            chat: support::chat(),
             max_threads: 2,
             embedding: settings,
         },

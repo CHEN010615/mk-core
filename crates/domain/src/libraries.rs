@@ -113,13 +113,22 @@ impl VectorLibraryService {
         let name = valid_name(name)?;
         self.0
             .with(move |core, state| {
-                require_library(&state.db, &id)?;
-                let count = state.db.execute(
+                let tx = state.db.transaction()?;
+                require_library(&tx, &id)?;
+                let count = tx.execute(
                     "UPDATE OR IGNORE libraries SET name = ?1, updated_at = ?2 WHERE id = ?3",
                     params![name, store::now_ms(), id],
                 )?;
                 if count == 0 {
                     return Err(Status::new(status::NAME_CONFLICT));
+                }
+                let changed = tx.execute(
+                    "UPDATE chats SET library_name=?1 WHERE library_id=?2",
+                    params![name, id],
+                )?;
+                tx.commit()?;
+                if changed > 0 {
+                    core.change([DataChange::History]);
                 }
                 core.change([DataChange::Libraries]);
                 summary(&state.db, &id)
@@ -142,11 +151,19 @@ impl VectorLibraryService {
                 .prepare("SELECT doc FROM library_members WHERE library_id = ?1")?
                 .query_map([&id], |row| row.get::<_, String>(0))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
+            let has_chats: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM chats WHERE library_id=?1)",
+                [&id],
+                |r| r.get(0),
+            )?;
             tx.execute("DELETE FROM libraries WHERE id = ?1", [&id])?;
             for doc in docs {
                 drop_unneeded(&tx, &doc)?;
             }
             tx.commit()?;
+            if has_chats {
+                core.change([DataChange::History]);
+            }
             core.change([DataChange::Libraries, DataChange::Documents]);
             Ok(())
         })

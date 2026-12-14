@@ -54,6 +54,7 @@ impl Fixture {
         let core = Core::open(
             Config {
                 data_dir: self.dir.path().to_owned(),
+                chat: support::chat(),
                 max_threads: threads,
                 embedding: embedding(
                     factory,
@@ -691,7 +692,9 @@ async fn search_commits_snapshot_even_with_zero_hits() {
         .await
         .unwrap();
     assert_eq!(page.items.len(), 1);
-    let HistoryItem::Search { search } = &page.items[0];
+    let HistoryItem::Search { search } = &page.items[0] else {
+        panic!("expected search")
+    };
     assert_eq!(search.id, zero.search_id);
     assert_eq!(search.hit_count, 0);
     assert!(page.next_cursor.is_some());
@@ -702,7 +705,9 @@ async fn search_commits_snapshot_even_with_zero_hits() {
         })
         .await
         .unwrap();
-    let HistoryItem::Search { search } = &next.items[0];
+    let HistoryItem::Search { search } = &next.items[0] else {
+        panic!("expected search")
+    };
     assert_eq!(search.id, first.search_id);
     assert!(next.next_cursor.is_none());
     for (cursor, limit) in [(None, 0), (None, 201), (Some("missing".into()), 1)] {

@@ -122,10 +122,14 @@ impl DocumentService {
                 )?;
                 let document = store::document(&state.db, &id)?;
                 let in_history: bool = state.db.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM search_hits WHERE doc = ?1)",
+                    "SELECT EXISTS(SELECT 1 FROM search_hits WHERE doc = ?1
+                     UNION ALL SELECT 1 FROM citations WHERE doc = ?1)",
                     [&id.0],
                     |row| row.get(0),
                 )?;
+                for active in state.answers.values_mut() {
+                    active.update_document(&id, Some(&name));
+                }
                 if document.library_count > 0 {
                     core.change([DataChange::Libraries]);
                 }
@@ -191,8 +195,21 @@ impl DocumentService {
                         "UPDATE search_hits SET doc = NULL, snapshot = NULL WHERE doc = ?1",
                         [&id.0],
                     )?;
+                    let cited = tx.execute(
+                        "UPDATE citations SET doc = NULL, snapshot = NULL WHERE doc = ?1",
+                        [&id.0],
+                    )?;
                     tx.commit()?;
-                    if cleared > 0 {
+                    if let Some(deleted) = state.deleted_sources.upgrade() {
+                        deleted
+                            .lock()
+                            .expect("deleted sources mutex")
+                            .insert(id.clone());
+                    }
+                    for active in state.answers.values_mut() {
+                        active.update_document(&id, None);
+                    }
+                    if cleared + cited > 0 {
                         core.change([DataChange::History]);
                     }
                 }

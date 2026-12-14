@@ -20,7 +20,7 @@ fn source_dir(out: &Path, metal: bool) -> PathBuf {
     let source = out.join("llama-b12925");
     let ready = source.join(SOURCE_SHA256);
     let patch = if metal {
-        include_bytes!("llama-metal-host-transfer.patch").as_slice()
+        include_bytes!("llama-metal.patch").as_slice()
     } else {
         &[]
     };
@@ -54,9 +54,7 @@ fn source_dir(out: &Path, metal: bool) -> PathBuf {
             run(Command::new("patch")
                 .current_dir(&source)
                 .args(["-f", "-F", "0", "-p1", "-i"])
-                .arg(
-                    Path::new(env!("CARGO_MANIFEST_DIR")).join("llama-metal-host-transfer.patch"),
-                ));
+                .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("llama-metal.patch")));
         }
         fs::write(&ready, patch).expect("mark verified native source preparation complete");
     }
@@ -66,7 +64,7 @@ fn source_dir(out: &Path, metal: bool) -> PathBuf {
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=artifact.rs");
-    println!("cargo:rerun-if-changed=llama-metal-host-transfer.patch");
+    println!("cargo:rerun-if-changed=llama-metal.patch");
     for name in [
         "MK_EMBED_LLAMA_ARCHIVE",
         "LIBCLANG_PATH",
@@ -145,8 +143,16 @@ fn main() {
         .header(source.join("include/llama.h").to_str().expect("UTF-8 header path"))
         .clang_arg(format!("-I{}", source.join("ggml/include").display()))
         .allowlist_function("llama_(backend_init|log_set|model_default_params|model_load_from_file|model_free|model_get_vocab|model_n_embd_out|model_n_ctx_train|max_parallel_sequences|context_default_params|init_from_model|free|n_ctx_seq|n_batch|get_memory|memory_clear|tokenize|batch_ext_(init|free|clear|add_token|set_pos|set_output_embd)|process|synchronize|get_embeddings_seq|set_abort_callback)")
+        .allowlist_function("ggml_backend_reg_(by_name|get_proc_address)")
         .prepend_enum_name(false)
         .layout_tests(false);
+
+    if metal {
+        clang = clang
+            .header(source.join("ggml/include/ggml-metal.h").to_str().expect("UTF-8 header path"))
+            .allowlist_function("ggml_backend_(metal_init|metal_set_abort_callback|alloc_ctx_tensors|graph_compute|buffer_free|free)")
+            .allowlist_function("ggml_(init|new_tensor_1d|sqr|new_graph_custom|build_forward_expand|free)");
+    }
 
     match os.as_str() {
         "ios" => {

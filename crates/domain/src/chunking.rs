@@ -117,6 +117,18 @@ fn sentence_end(scalars: &[(usize, char)], index: usize) -> bool {
     mark.is_some_and(|ch| terminal(ch) || (ch == '.' && next.is_whitespace()))
 }
 
+fn same_line(line: Rect, glyph: Rect) -> bool {
+    if glyph.y < line.y + line.height && line.y < glyph.y + glyph.height {
+        return true;
+    }
+    // Text counter-rotated on a 90° or 270° page advances along PDF y.
+    // Contiguous loose boxes share an edge, modulo f32 PDF coordinates.
+    const EDGE: f32 = 0.001;
+    (glyph.x - line.x).abs() <= EDGE
+        && ((glyph.y - (line.y + line.height)).abs() <= EDGE
+            || (line.y - (glyph.y + glyph.height)).abs() <= EDGE)
+}
+
 fn line_rects(text: &PageText, scalars: &[(usize, char)], start: usize, end: usize) -> Vec<Rect> {
     let no_glyph = Rect {
         x: 0.,
@@ -135,7 +147,7 @@ fn line_rects(text: &PageText, scalars: &[(usize, char)], start: usize, end: usi
             continue;
         }
         current = Some(match current {
-            Some(line) if rect.y < line.y + line.height && line.y < rect.y + rect.height => {
+            Some(line) if same_line(line, rect) => {
                 let x = line.x.min(rect.x);
                 let y = line.y.min(rect.y);
                 Rect {

@@ -92,15 +92,6 @@ pub trait SourceResolver: Send + Sync {
 }
 
 #[uniffi::export(with_foreign)]
-pub trait SecretStore: Send + Sync {
-    fn get(&self, key: String) -> Result<Option<String>, AdapterError>;
-    fn set(&self, key: String, value: String) -> Result<(), AdapterError>;
-    fn delete(&self, key: String) -> Result<(), AdapterError>;
-    /// 只列出 core 写入的键，用于清理孤立条目
-    fn list_keys(&self) -> Result<Vec<String>, AdapterError>;
-}
-
-#[uniffi::export(with_foreign)]
 pub trait BackgroundScheduler: Send + Sync {
     fn request_run(&self, work: BackgroundWork) -> Result<(), AdapterError>;
     fn cancel(&self, work: BackgroundWork) -> Result<(), AdapterError>;

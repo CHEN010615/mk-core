@@ -1,0 +1,15 @@
+{
+  "config": {
+    "model_ref": {
+      "provider_id": "sample",
+      "model_id": "sample-model-id"
+    },
+    "target": {
+      "base_url": "http://127.0.0.1:18080/v1",
+      "api_format": "OpenAi",
+      "model_name": "sample-model"
+    },
+    "context_window": 8192,
+    "max_output": 2048
+  }
+}

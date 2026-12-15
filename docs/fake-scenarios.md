@@ -4,10 +4,16 @@
 
 | 场景 | 初始数据 |
 | --- | --- |
-| `default` | 3 个分组、20 个文档、2 个向量库、5 条历史、2 个已配置的厂商 |
-| `empty` | 只有默认分组，没有文档或已配置厂商，向量模型尚未下载 |
+| `default` | 3 个分组、20 个文档、2 个向量库、5 条历史，已确认联网提示 |
+| `empty` | 只有默认分组，没有文档，未确认联网提示，向量模型尚未下载 |
 | `errors` | 从 `default` 初始化，额外启用下表的失败输入 |
 | `large` | 2,000 个文档、20 个向量库、500 条历史 |
+
+## 问答配置
+
+0.3.0 起，App 管理厂商、默认模型和安全存储。示例历史的模型引用见 [scenarios.json](../crates/api/fixtures/scenarios.json) 的 `history_model`。新建对话显式传入 `ModelRef`。提问和重试传入当前 `ChatConfig` 和独立的合成 Key。连接测试传入 `ChatTarget` 和合成 Key。跨语言契约共用 [chat.json](../crates/api/fixtures/chat.json)，该文件只供测试使用。
+
+`fits_rag` 的提示阈值为 `4193 + min(2048, max_output)`。Fake 模拟输入过长和超过八轮时的历史裁剪。真实问答按 [M3 预算规则](../crates/domain/docs/m3-design.md#3-预算与边界) 计算。丢失默认选择或已删除模型的 40402、安全存储不可用的 50302 由 App 触发和验证。
 
 ## 错误码触发方式
 
@@ -22,9 +28,8 @@
 | `40900` | 任意场景，创建与现有分组同名的分组 | `invalid_group_operations_report_natural_errors` |
 | `40300` | 任意场景，删除默认分组「未分组」 | `invalid_group_operations_report_natural_errors` |
 | `50700` | `errors`，导入 `fake-storage-full.pdf`，检查 `JobResult::Import` 的失败项 | `errors_scenario_reports_pdf_failures_in_import_results` |
-| `42300` | 任意场景，在已打开的 `data_dir` 上再次调用 `open_core` | `open_reports_storage_and_secret_errors` |
-| `50003` | `errors`，以末级目录名为 `fake-storage-corrupted` 的 `data_dir` 打开。使用持久化时，任意场景上的损坏快照或未知快照版本也会报此错误 | `open_reports_storage_and_secret_errors`、`opening_rejects_corrupted_and_unknown_snapshot_versions` |
-| `50302` | 任意场景，打开时 `SecretStore.list_keys` 返回 `50302` | `open_reports_storage_and_secret_errors` |
+| `42300` | 任意场景，在已打开的 `data_dir` 上再次调用 `open_core` | `open_reports_storage_errors` |
+| `50003` | `errors`，以末级目录名为 `fake-storage-corrupted` 的 `data_dir` 打开。使用持久化时，任意场景上的损坏快照或未知快照版本也会报此错误 | `open_reports_storage_errors`、`opening_rejects_corrupted_and_unknown_snapshot_versions` |
 | `50001` | 任意场景，导入时 `FileSource.read` 返回 `40400` | `imports_surface_adapter_errors_and_non_pdf_content` |
 | `40301` | 任意场景，导入时 `FileSource.read` 返回 `40301` | `imports_surface_adapter_errors_and_non_pdf_content` |
 | `50303` | 任意场景，导入时 `FileSource.read` 返回 `50303` | `imports_surface_adapter_errors_and_non_pdf_content` |
@@ -43,9 +48,8 @@
 | `40303` | 任意场景，删除对话所属的向量库后提问 | `chat_and_search_preconditions_report_natural_errors` |
 | `40902` | 任意场景，一轮生成期间对同一对话再次提问 | `chat_and_search_preconditions_report_natural_errors` |
 | `40302` | `empty`，指定模型创建对话，在确认联网提示前提问 | `chat_and_search_preconditions_report_natural_errors` |
-| `40402` | 任意场景，在默认模型未设置时用默认模型创建对话，可用 `empty` | `chat_and_search_preconditions_report_natural_errors` |
 | `40002` | `errors`，问题为 `fake-context-too-small` | `errors_scenario_ends_failed_turns_and_keeps_partial_answers` |
-| `40101` | 任意场景，确认联网提示后用未设置 Key 的模型提问，可用 `empty` | `chat_and_search_preconditions_report_natural_errors` |
+| `40101` | 任意场景，给问答传空白 Key，或给连接测试传空白 Key 并读取结果状态 | `chat_and_search_preconditions_report_natural_errors` |
 | `40100` | `errors`，模型名或问题为 `fake-api-key-invalid` | `errors_scenario_reports_connection_failures_without_network`、`errors_scenario_ends_failed_turns_and_keeps_partial_answers` |
 | `42900` | `errors`，模型名或问题为 `fake-rate-limited`，问答先发 `Delta` | `errors_scenario_reports_connection_failures_without_network`、`errors_scenario_ends_failed_turns_and_keeps_partial_answers` |
 | `40401` | `errors`，模型名或问题为 `fake-model-not-found` | `errors_scenario_reports_connection_failures_without_network`、`errors_scenario_ends_failed_turns_and_keeps_partial_answers` |
@@ -74,7 +78,6 @@
 | 向量库 | 1 | 241.041 µs | 241.041 µs |
 | 分组 | 1 | 64.625 µs | 64.625 µs |
 | 向量模型 | 1 | 3.542 µs | 3.542 µs |
-| 厂商 | 1 | 2.625 µs | 2.625 µs |
 | 任务 | 1 | 0.417 µs | 0.417 µs |
 
 ## 示例 PDF 坐标夹具
@@ -91,13 +94,14 @@
 
 ## 重启与持久化
 
-设 `CoreConfig.fake.persist = true` 后，同一个 `data_dir` 会载入 `fake-state.json`。初次打开时用所选场景初始化，之后用保存的文档、分组、向量库、历史、厂商配置和任务恢复。需要完整重置时，请换一个测试数据目录。
+设 `CoreConfig.fake.persist = true` 后，同一个 `data_dir` 会载入 `fake-state.json`。初次打开时用所选场景初始化，之后用保存的文档、分组、向量库、历史、联网确认和任务恢复。需要完整重置时，请换一个测试数据目录。
 
 - 未完成的任务在重开时暂停，调用 `jobs().enter_foreground()` 后继续。仍需复制的文件从头读取，已完成文件不再读取。缺少令牌或无法恢复的来源记录为 `41000`。
 - 生成中的回答保留已流出的文字，状态改为 `50401`。
-- Key 留在 `SecretStore`。重开时由 `SecretStore.list_keys` 同步配置状态。
-- Fake 快照格式为 v2。损坏或版本不匹配的快照返回 `50003`，并保留原有快照和 PDF 文件。设为 `false` 时使用内存场景，不读写快照。
+- 当前快照为 v3，不保存厂商、默认模型、请求配置和 Key。损坏或未知版本返回 `50003`，保留原件。`persist = false` 时不读写快照和交接文件。
+- 打开旧 v2 时先原子写出 `data_dir/provider-export-v1.json`，再原子提交 v3。交接文件只含 `version = 1`、原有顺序的 `providers` 和 `default_model`。不含密钥状态、预算提示、文档或会话。旧地址不符合 §11 时导出为 `null`，重填前不可发送。提交前中断可从原 v2 重做。打开 v3 不再导出。
+- App 只在打开成功后读取这一个交接文件。持久化导入结果和完成标记后删除文件，旧 Key 不自动绑定。示例数据和真实数据分开存放。
 
 ## 可复用的夹具
 
-[`crates/api/fixtures`](../crates/api/fixtures) 中的 `scenarios.json` 定义初始数量，`document_names.json` 定义文档名称，`providers.json` 和 `embedding_models.json` 定义厂商与模型，`answers.json` 定义模拟回答模板。`pdf/passages.json` 定义片段原文及坐标。Fake 将它们嵌入产物，A5 可以直接读取这些文件。
+[`crates/api/fixtures`](../crates/api/fixtures) 中的 `scenarios.json` 定义初始数量，`document_names.json` 定义文档名称，`embedding_models.json` 定义本地向量模型，`answers.json` 定义模拟回答模板。`pdf/passages.json` 定义片段原文及坐标。Fake 将它们嵌入产物，A5 可以直接读取这些文件。

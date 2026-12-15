@@ -1,4 +1,4 @@
-//! Domain composition for documents, vector libraries, models, search, chats, providers, history and jobs.
+//! Domain composition for documents, vector libraries, models, search, chats, history and jobs.
 mod chats;
 mod chunking;
 mod citations;
@@ -8,7 +8,6 @@ mod history;
 mod jobs;
 mod libraries;
 mod models;
-mod providers;
 mod rag;
 mod search;
 mod store;
@@ -23,7 +22,7 @@ pub use history::HistoryService;
 pub use jobs::JobService;
 pub use libraries::VectorLibraryService;
 pub use models::{AvailableSpace, EmbeddingConfig, EmbeddingModelService, ModelCatalogEntry};
-pub use providers::*;
+pub use rag::fits_rag;
 pub use search::SearchService;
 pub use streams::{ChangeStream, JobStream};
 pub use types::*;
@@ -47,12 +46,7 @@ pub struct Config {
     pub data_dir: PathBuf,
     pub max_threads: usize,
     pub embedding: EmbeddingConfig,
-    pub chat: ChatConfig,
-}
-
-pub struct ChatConfig {
-    pub client: Arc<dyn mk_ports::ChatClient>,
-    pub secrets: Arc<dyn SecretStore>,
+    pub chat_client: Arc<dyn mk_ports::ChatClient>,
 }
 
 #[derive(Clone)]
@@ -74,7 +68,6 @@ impl Core {
             documents::resume_deletions(&mut db, &config.data_dir, index.as_ref())?;
             let (models, current_model) =
                 models::Models::open(config.embedding, &mut db, &config.data_dir)?;
-            providers::cleanup(&db, config.chat.secrets.as_ref())?;
             let jobs = store::load_jobs(&mut db, &config.data_dir, &models, current_model)?;
             jobs::reap_staging(&config.data_dir, &jobs)?;
             Ok(Self(Arc::new(Shared {
@@ -90,7 +83,7 @@ impl Core {
                     background_runs: BTreeMap::new(),
                     watchers: BTreeMap::new(),
                     answers: BTreeMap::new(),
-                    streams_suspended: CancelToken::new(),
+                    streams_suspended: false,
                     deleted_sources: Weak::new(),
                     unsaved_statuses: BTreeMap::new(),
                     last_progress: BTreeMap::new(),
@@ -100,8 +93,7 @@ impl Core {
                 runtime,
                 pdf,
                 models,
-                chat: config.chat,
-                provider_writes: Mutex::new(()),
+                chat_client: config.chat_client,
                 index,
                 resolver,
                 capacity: Arc::new(Semaphore::new(config.max_threads)),
@@ -134,9 +126,6 @@ impl Core {
     pub fn chats(&self) -> ChatService {
         ChatService(self.0.clone())
     }
-    pub fn providers(&self) -> ProviderService {
-        ProviderService(self.0.clone())
-    }
     pub fn history(&self) -> HistoryService {
         HistoryService(self.0.clone())
     }
@@ -165,8 +154,7 @@ pub(crate) struct Shared {
     runtime: Handle,
     pdf: Arc<dyn PdfExtractor>,
     models: models::Models,
-    chat: ChatConfig,
-    provider_writes: Mutex<()>,
+    chat_client: Arc<dyn mk_ports::ChatClient>,
     index: Arc<dyn IndexStore>,
     resolver: Arc<dyn SourceResolver>,
     capacity: Arc<Semaphore>,
@@ -255,7 +243,7 @@ pub(crate) struct State {
     background_runs: BTreeMap<BackgroundWork, Arc<AtomicBool>>,
     watchers: BTreeMap<String, Watchers<JobEvent>>,
     answers: BTreeMap<String, chats::Active>,
-    streams_suspended: CancelToken,
+    streams_suspended: bool,
     deleted_sources: Weak<Mutex<BTreeSet<mk_ports::DocId>>>,
     unsaved_statuses: BTreeMap<String, (String, Status)>,
     last_progress: BTreeMap<String, Instant>,

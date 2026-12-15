@@ -1,12 +1,14 @@
 #[path = "support/adapters.rs"]
 mod adapters;
+#[path = "support/chat.rs"]
+mod chat;
 #[path = "support/resolver.rs"]
 mod resolver;
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use adapters::{Sched, Secrets};
+use adapters::Sched;
 use mk_ports::status;
 use mkcore::*;
 use resolver::Resolver;
@@ -37,12 +39,7 @@ impl Drop for TestDir {
     }
 }
 
-async fn open(
-    dir: &Path,
-    scenario: &str,
-    persist: bool,
-    secrets: Arc<Secrets>,
-) -> CoreResult<Arc<Core>> {
+async fn open(dir: &Path, scenario: &str, persist: bool) -> CoreResult<Arc<Core>> {
     open_core(
         CoreConfig {
             data_dir: dir.join("data").to_str().unwrap().into(),
@@ -58,7 +55,6 @@ async fn open(
                 persist,
             }),
         },
-        secrets,
         Arc::new(Sched),
         Arc::new(Resolver),
     )
@@ -66,33 +62,47 @@ async fn open(
 }
 
 #[tokio::test]
-async fn reopening_restores_groups_and_provider_configuration_without_storing_keys() {
+async fn reopening_restores_groups_and_consent_without_persisting_credentials() {
     let dir = TestDir::new("reopen");
-    let secrets = Arc::new(Secrets(Mutex::new(vec![])));
-    let core = open(&dir.0, "empty", true, secrets.clone()).await.unwrap();
+    let core = open(&dir.0, "default", true).await.unwrap();
     let group = core
         .groups()
         .create_group("保存的分组".into())
         .await
         .unwrap();
-    let provider = core
-        .providers()
-        .create_custom_provider(CustomProviderInput {
-            name: "持久化的厂商".into(),
-            api_format: ApiFormat::OpenAi,
-            base_url: "https://example.com/v1".into(),
-        })
+    let chats = core.chats();
+    chats.acknowledge_privacy_notice().await.unwrap();
+    let cfg = chat::chat_config();
+    let id = chats
+        .create_chat("lib-1".into(), cfg.model_ref.clone())
+        .await
+        .unwrap()
+        .id;
+    let stream = chats
+        .ask(
+            id.clone(),
+            "sample".into(),
+            cfg,
+            "synthetic-credential".into(),
+        )
         .await
         .unwrap();
-    let key = "secret-only-in-platform-store";
-    core.providers()
-        .set_api_key(provider.id.clone(), key.into())
-        .await
-        .unwrap();
-    core.providers().acknowledge_privacy_notice().await.unwrap();
+    while stream.next().await.is_some() {}
+    drop(stream);
+    drop(chats);
     drop(core);
-
-    let core = open(&dir.0, "empty", true, secrets.clone()).await.unwrap();
+    let saved = std::fs::read_to_string(dir.snapshot()).unwrap();
+    for forbidden in [
+        "synthetic-credential",
+        "example.invalid",
+        "demo-chat",
+        "default_model",
+        "providers",
+    ] {
+        assert!(!saved.contains(forbidden));
+    }
+    assert!(!dir.0.join("data/provider-export-v1.json").exists());
+    let core = open(&dir.0, "default", true).await.unwrap();
     assert!(core
         .groups()
         .list_groups()
@@ -100,58 +110,132 @@ async fn reopening_restores_groups_and_provider_configuration_without_storing_ke
         .unwrap()
         .iter()
         .any(|g| g.id == group.id && g.name == "保存的分组"));
-    let restored = core
-        .providers()
-        .list_providers()
-        .await
-        .unwrap()
-        .into_iter()
-        .find(|p| p.id == provider.id)
-        .expect("saved custom provider");
-    assert_eq!(restored.base_url, "https://example.com/v1");
-    assert!(restored.has_api_key);
-    assert_eq!(
-        secrets.get(format!("mk.provider.{}", provider.id)).unwrap(),
-        Some(key.into())
-    );
-    assert!(core
-        .providers()
-        .privacy_notice_acknowledged()
-        .await
-        .unwrap());
-    assert!(!std::fs::read_to_string(dir.snapshot())
-        .unwrap()
-        .contains(key));
-
-    drop(core);
-    secrets
-        .delete(format!("mk.provider.{}", provider.id))
-        .unwrap();
-    let core = open(&dir.0, "empty", true, secrets).await.unwrap();
-    let restored = core
-        .providers()
-        .list_providers()
-        .await
-        .unwrap()
-        .into_iter()
-        .find(|p| p.id == provider.id)
-        .expect("saved custom provider");
-    assert!(!restored.has_api_key);
-    let next_group = core
+    assert!(core.chats().privacy_notice_acknowledged().await.unwrap());
+    let detail = core.chats().get_chat(id).await.unwrap();
+    assert_eq!(detail.turns[0].model, chat::chat_config().model_ref);
+    let next = core
         .groups()
         .create_group("重启后的分组".into())
         .await
         .unwrap();
-    assert_ne!(next_group.id, group.id);
+    assert_ne!(next.id, group.id);
+}
+
+// Generated with the 0.2 Fake using only synthetic data.
+const OLD: &[u8] = include_bytes!("support/fake-v2.json");
+
+#[tokio::test]
+async fn v2_handoff_precedes_snapshot_replacement_and_is_not_replayed() {
+    let dir = TestDir::new("handoff");
+    let data = dir.0.join("data");
+    let export = data.join("provider-export-v1.json");
+    std::fs::create_dir_all(&export).unwrap();
+    std::fs::write(dir.snapshot(), OLD).unwrap();
+    assert!(
+        matches!(open(&dir.0,"default",true).await, Err(CoreError::Failure {status: s}) if s.code == status::STORAGE_FULL)
+    );
+    assert_eq!(std::fs::read(dir.snapshot()).unwrap(), OLD);
+    std::fs::remove_dir(&export).unwrap();
+    std::fs::create_dir(data.join("fake-state.tmp")).unwrap();
+    assert!(
+        matches!(open(&dir.0,"default",true).await, Err(CoreError::Failure {status: s}) if s.code == status::STORAGE_FULL)
+    );
+    let first = std::fs::read(&export).unwrap();
+    assert_eq!(std::fs::read(dir.snapshot()).unwrap(), OLD);
+    std::fs::remove_dir(data.join("fake-state.tmp")).unwrap();
+    let core = open(&dir.0, "default", true).await.unwrap();
+    let old: serde_json::Value = serde_json::from_slice(OLD).unwrap();
+    let new: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.snapshot()).unwrap()).unwrap();
+    assert_eq!(new["version"], 3);
+    assert!(new["state"].get("providers").is_none());
+    assert!(new["state"].get("default_model").is_none());
+    assert_eq!(new["state"]["chats"], old["state"]["chats"]);
+    assert!(core.chats().privacy_notice_acknowledged().await.unwrap());
+    assert_eq!(std::fs::read(&export).unwrap(), first);
+    let output: serde_json::Value = serde_json::from_slice(&first).unwrap();
+    assert_eq!(output["version"], 1);
+    assert_eq!(output["default_model"], old["state"]["default_model"]);
+    assert_eq!(output["providers"][0]["models"][0]["context_window"], 9876);
+    assert_eq!(
+        output["providers"].as_array().unwrap().last().unwrap()["kind"],
+        "Custom"
+    );
+    for forbidden in [
+        "fits_rag",
+        "privacy_ack",
+        "api_key",
+        "has_key",
+        "chats",
+        "docs",
+    ] {
+        assert!(!output.to_string().contains(forbidden));
+    }
+    drop(core);
+    std::fs::remove_file(&export).unwrap();
+    drop(open(&dir.0, "empty", true).await.unwrap());
+    assert!(!export.exists());
+}
+
+#[tokio::test]
+async fn v2_handoff_redacts_addresses_and_rejects_incomplete_configuration() {
+    let dir = TestDir::new("redact");
+    let data = dir.0.join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    let mut old: serde_json::Value = serde_json::from_slice(OLD).unwrap();
+    for (provider, url) in old["state"]["providers"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .zip([
+            "https://private@host",
+            "https://host?private",
+            "https://host#private",
+        ])
+    {
+        provider["base_url"] = serde_json::json!(url);
+    }
+    let export = data.join("provider-export-v1.json");
+    for (pointer, value) in [
+        ("/state/providers", serde_json::Value::Null),
+        (
+            "/state/providers/0/models/0/context_window",
+            serde_json::json!(0),
+        ),
+        (
+            "/state/default_model/provider_id",
+            serde_json::json!("missing"),
+        ),
+    ] {
+        let mut invalid = old.clone();
+        *invalid.pointer_mut(pointer).unwrap() = value;
+        let bad = serde_json::to_vec(&invalid).unwrap();
+        std::fs::write(dir.snapshot(), &bad).unwrap();
+        assert!(
+            matches!(open(&dir.0,"default",true).await,Err(CoreError::Failure {status:s}) if s.code==status::STORAGE_CORRUPTED)
+        );
+        assert_eq!(std::fs::read(dir.snapshot()).unwrap(), bad);
+        assert!(!export.exists());
+    }
+    old["state"]["default_model"] = serde_json::Value::Null;
+    std::fs::write(dir.snapshot(), serde_json::to_vec(&old).unwrap()).unwrap();
+    drop(open(&dir.0, "default", true).await.unwrap());
+    let text = std::fs::read_to_string(export).unwrap();
+    assert!(!text.contains("private"));
+    let out: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert!(out["default_model"].is_null());
+    assert!(out["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .take(3)
+        .all(|p| p["base_url"].is_null()));
 }
 
 #[tokio::test]
 async fn embedding_resumes_at_saved_chunk_after_reopen() {
     let dir = TestDir::new("embed");
-    let secrets = Arc::new(Secrets(Mutex::new(vec![])));
-    let core = open(&dir.0, "default", true, secrets.clone())
-        .await
-        .unwrap();
+    let core = open(&dir.0, "default", true).await.unwrap();
     let jobs = core.jobs();
     let job = jobs
         .list_jobs()
@@ -179,7 +263,7 @@ async fn embedding_resumes_at_saved_chunk_after_reopen() {
     drop(jobs);
     drop(core);
 
-    let reopened = open(&dir.0, "default", true, secrets).await.unwrap();
+    let reopened = open(&dir.0, "default", true).await.unwrap();
     let jobs = reopened.jobs();
     let restored = jobs.get_job(job.id.clone()).await.unwrap();
     assert_eq!(restored.state.status.code, status::PAUSED_BACKGROUND);
@@ -211,24 +295,23 @@ async fn embedding_resumes_at_saved_chunk_after_reopen() {
 #[tokio::test]
 async fn opening_rejects_corrupted_and_unknown_snapshot_versions() {
     let dir = TestDir::new("corrupt");
-    let secrets = Arc::new(Secrets(Mutex::new(vec![])));
     std::fs::create_dir_all(dir.0.join("data")).unwrap();
     let snapshot = dir.snapshot();
     std::fs::write(&snapshot, "{").unwrap();
     assert!(matches!(
-        open(&dir.0, "empty", true, secrets.clone()).await,
+        open(&dir.0, "empty", true).await,
         Err(CoreError::Failure { status: info }) if info.code == status::STORAGE_CORRUPTED
     ));
     assert_eq!(std::fs::read_to_string(&snapshot).unwrap(), "{");
     std::fs::remove_file(&snapshot).unwrap();
-    drop(open(&dir.0, "empty", true, secrets.clone()).await.unwrap());
+    drop(open(&dir.0, "empty", true).await.unwrap());
 
     let mut contents: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&snapshot).unwrap()).unwrap();
     contents["version"] = serde_json::json!(999);
     std::fs::write(&snapshot, serde_json::to_vec(&contents).unwrap()).unwrap();
     assert!(matches!(
-        open(&dir.0, "empty", true, secrets).await,
+        open(&dir.0, "empty", true).await,
         Err(CoreError::Failure { status: info }) if info.code == status::STORAGE_CORRUPTED
     ));
 }
@@ -236,16 +319,11 @@ async fn opening_rejects_corrupted_and_unknown_snapshot_versions() {
 #[tokio::test]
 async fn opening_rejects_a_version_one_snapshot_and_preserves_its_data() {
     let dir = TestDir::new("old-format");
-    let secrets = Arc::new(Secrets(Mutex::new(vec![])));
-    drop(
-        open(&dir.0, "default", true, secrets.clone())
-            .await
-            .unwrap(),
-    );
+    drop(open(&dir.0, "default", true).await.unwrap());
     let snapshot = dir.snapshot();
     let mut contents: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&snapshot).unwrap()).unwrap();
-    assert_eq!(contents["version"], 2);
+    assert_eq!(contents["version"], 3);
     contents["version"] = serde_json::json!(1);
     for entry in contents["state"]["models"].as_array_mut().unwrap() {
         let download = &mut entry[1];
@@ -282,7 +360,7 @@ async fn opening_rejects_a_version_one_snapshot_and_preserves_its_data() {
     std::fs::write(&snapshot, &old_bytes).unwrap();
 
     assert!(matches!(
-        open(&dir.0, "default", true, secrets).await,
+        open(&dir.0, "default", true).await,
         Err(CoreError::Failure {
             status: Status {
                 code: 50003,
@@ -298,12 +376,7 @@ async fn opening_rejects_a_version_one_snapshot_and_preserves_its_data() {
 #[tokio::test]
 async fn opening_rejects_invalid_status_records_in_current_snapshots() {
     let dir = TestDir::new("status-records");
-    let secrets = Arc::new(Secrets(Mutex::new(vec![])));
-    drop(
-        open(&dir.0, "default", true, secrets.clone())
-            .await
-            .unwrap(),
-    );
+    drop(open(&dir.0, "default", true).await.unwrap());
     let snapshot = dir.snapshot();
     let pristine: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&snapshot).unwrap()).unwrap();
@@ -331,7 +404,7 @@ async fn opening_rejects_invalid_status_records_in_current_snapshots() {
         std::fs::write(&snapshot, &bytes).unwrap();
         assert!(
             matches!(
-                open(&dir.0, "default", true, secrets.clone()).await,
+                open(&dir.0, "default", true).await,
                 Err(CoreError::Failure {
                     status: Status {
                         code: 50003,
@@ -348,12 +421,7 @@ async fn opening_rejects_invalid_status_records_in_current_snapshots() {
 #[tokio::test]
 async fn opening_validates_import_outcomes_in_checkpoints_and_results() {
     let dir = TestDir::new("import-outcomes");
-    let secrets = Arc::new(Secrets(Mutex::new(vec![])));
-    drop(
-        open(&dir.0, "default", true, secrets.clone())
-            .await
-            .unwrap(),
-    );
+    drop(open(&dir.0, "default", true).await.unwrap());
     let snapshot = dir.snapshot();
     let seed: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&snapshot).unwrap()).unwrap();
@@ -382,18 +450,14 @@ async fn opening_validates_import_outcomes_in_checkpoints_and_results() {
             "/state/jobs/0/import/items/0/outcome"
         };
         std::fs::write(&snapshot, serde_json::to_vec(&contents).unwrap()).unwrap();
-        drop(
-            open(&dir.0, "default", true, secrets.clone())
-                .await
-                .unwrap(),
-        );
+        drop(open(&dir.0, "default", true).await.unwrap());
 
         contents.pointer_mut(path).unwrap()["doc_id"] = serde_json::Value::Null;
         let invalid = serde_json::to_vec(&contents).unwrap();
         std::fs::write(&snapshot, &invalid).unwrap();
         assert!(
             matches!(
-                open(&dir.0, "default", true, secrets.clone()).await,
+                open(&dir.0, "default", true).await,
                 Err(CoreError::Failure {
                     status: Status {
                         code: 50003,
@@ -410,23 +474,21 @@ async fn opening_validates_import_outcomes_in_checkpoints_and_results() {
 #[tokio::test]
 async fn disabled_persistence_leaves_mutations_in_memory() {
     let dir = TestDir::new("disabled");
-    let secrets = Arc::new(Secrets(Mutex::new(vec![])));
-    let core = open(&dir.0, "empty", false, secrets.clone()).await.unwrap();
+    let core = open(&dir.0, "empty", false).await.unwrap();
     core.groups()
         .create_group("仅在内存中".into())
         .await
         .unwrap();
     drop(core);
     assert!(!dir.snapshot().exists());
-    let reopened = open(&dir.0, "empty", false, secrets).await.unwrap();
+    let reopened = open(&dir.0, "empty", false).await.unwrap();
     assert_eq!(reopened.groups().list_groups().await.unwrap().len(), 1);
 }
 
 #[tokio::test]
 async fn failed_checkpoint_keeps_the_last_saved_state() {
     let dir = TestDir::new("write-failure");
-    let secrets = Arc::new(Secrets(Mutex::new(vec![])));
-    let core = open(&dir.0, "empty", true, secrets.clone()).await.unwrap();
+    let core = open(&dir.0, "empty", true).await.unwrap();
     core.groups()
         .create_group("上次保存成功".into())
         .await
@@ -447,7 +509,7 @@ async fn failed_checkpoint_keeps_the_last_saved_state() {
         .await
         .unwrap();
     drop(core);
-    let reopened = open(&dir.0, "empty", true, secrets).await.unwrap();
+    let reopened = open(&dir.0, "empty", true).await.unwrap();
     let groups = reopened.groups().list_groups().await.unwrap();
     assert_eq!(groups.len(), 3);
     assert!(groups.iter().all(|g| g.name != "写入失败"));
@@ -456,10 +518,7 @@ async fn failed_checkpoint_keeps_the_last_saved_state() {
 #[tokio::test]
 async fn reopening_marks_an_active_answer_interrupted_and_keeps_its_text() {
     let dir = TestDir::new("answer");
-    let secrets = Arc::new(Secrets(Mutex::new(vec![])));
-    let core = open(&dir.0, "default", true, secrets.clone())
-        .await
-        .unwrap();
+    let core = open(&dir.0, "default", true).await.unwrap();
     let chat_id = "chat-0";
     let seeded = core.chats().get_chat(chat_id.into()).await.unwrap();
     let citations = serde_json::to_value(&seeded.turns[0].citations).unwrap();
@@ -481,7 +540,7 @@ async fn reopening_marks_an_active_answer_interrupted_and_keeps_its_text() {
     turn["status"] = serde_json::json!({"status": {"code": 10200, "retryable": false}});
     std::fs::write(snapshot, serde_json::to_vec(&contents).unwrap()).unwrap();
 
-    let reopened = open(&dir.0, "default", true, secrets).await.unwrap();
+    let reopened = open(&dir.0, "default", true).await.unwrap();
     let detail = reopened.chats().get_chat(chat_id.into()).await.unwrap();
     assert_eq!(detail.turns.len(), 1);
     let turn = &detail.turns[0];
@@ -510,12 +569,7 @@ async fn reopening_marks_an_active_answer_interrupted_and_keeps_its_text() {
 #[tokio::test]
 async fn opening_rejects_snapshot_paths_outside_the_data_directory() {
     let dir = TestDir::new("path");
-    let secrets = Arc::new(Secrets(Mutex::new(vec![])));
-    drop(
-        open(&dir.0, "default", true, secrets.clone())
-            .await
-            .unwrap(),
-    );
+    drop(open(&dir.0, "default", true).await.unwrap());
     let snapshot = dir.snapshot();
     let saved = std::fs::read(&snapshot).unwrap();
     for (pointer, invalid) in [
@@ -526,7 +580,7 @@ async fn opening_rejects_snapshot_paths_outside_the_data_directory() {
         *contents.pointer_mut(pointer).unwrap() = serde_json::json!(invalid);
         std::fs::write(&snapshot, serde_json::to_vec(&contents).unwrap()).unwrap();
         assert!(matches!(
-            open(&dir.0, "default", true, secrets.clone()).await,
+            open(&dir.0, "default", true).await,
             Err(CoreError::Failure { status: info }) if info.code == status::STORAGE_CORRUPTED
         ));
     }
@@ -535,12 +589,7 @@ async fn opening_rejects_snapshot_paths_outside_the_data_directory() {
 #[tokio::test]
 async fn reopening_recovers_staged_pdf_deletions_using_the_snapshot() {
     let dir = TestDir::new("staged-deletion");
-    let secrets = Arc::new(Secrets(Mutex::new(vec![])));
-    drop(
-        open(&dir.0, "default", true, secrets.clone())
-            .await
-            .unwrap(),
-    );
+    drop(open(&dir.0, "default", true).await.unwrap());
     let snapshot = dir.snapshot();
     let mut contents: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&snapshot).unwrap()).unwrap();
@@ -553,7 +602,7 @@ async fn reopening_recovers_staged_pdf_deletions_using_the_snapshot() {
     std::fs::write(&referenced, b"PDF for a document in the saved snapshot").unwrap();
     std::fs::write(&orphaned, b"PDF for a deleted document").unwrap();
 
-    let core = open(&dir.0, "default", true, secrets).await.unwrap();
+    let core = open(&dir.0, "default", true).await.unwrap();
     let pdf = core
         .documents()
         .pdf_file_path("doc-0".into())
@@ -570,12 +619,7 @@ async fn reopening_recovers_staged_pdf_deletions_using_the_snapshot() {
 #[tokio::test]
 async fn opening_rejects_an_import_progress_checkpoint_with_missing_sources() {
     let dir = TestDir::new("import-progress");
-    let secrets = Arc::new(Secrets(Mutex::new(vec![])));
-    drop(
-        open(&dir.0, "default", true, secrets.clone())
-            .await
-            .unwrap(),
-    );
+    drop(open(&dir.0, "default", true).await.unwrap());
     let snapshot = dir.snapshot();
     let mut contents: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&snapshot).unwrap()).unwrap();
@@ -593,7 +637,7 @@ async fn opening_rejects_an_import_progress_checkpoint_with_missing_sources() {
     std::fs::write(&snapshot, serde_json::to_vec(&contents).unwrap()).unwrap();
 
     assert!(matches!(
-        open(&dir.0, "default", true, secrets).await,
+        open(&dir.0, "default", true).await,
         Err(CoreError::Failure { status: info }) if info.code == status::STORAGE_CORRUPTED
     ));
 }

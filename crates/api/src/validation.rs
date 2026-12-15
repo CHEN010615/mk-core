@@ -2,9 +2,12 @@
 
 use mk_ports::status;
 
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::Ipv4Addr;
+use url::{Host, Url};
 
-use crate::{fail, ChatModelInput, CoreError, CoreResult, PageRequest};
+#[cfg(feature = "fake")]
+use crate::PageRequest;
+use crate::{fail, ChatTarget, CoreError, CoreResult, ModelRef};
 
 pub(super) struct Name(pub String);
 
@@ -41,8 +44,10 @@ impl<const MAX: usize> TryFrom<i32> for Limit<MAX> {
     }
 }
 
+#[cfg(feature = "fake")]
 pub(super) struct Cursor(pub usize);
 
+#[cfg(feature = "fake")]
 impl TryFrom<String> for Cursor {
     type Error = CoreError;
     fn try_from(value: String) -> CoreResult<Self> {
@@ -53,11 +58,13 @@ impl TryFrom<String> for Cursor {
     }
 }
 
+#[cfg(feature = "fake")]
 pub(super) struct ValidPage {
     pub start: Cursor,
     pub limit: Limit<200>,
 }
 
+#[cfg(feature = "fake")]
 impl TryFrom<PageRequest> for ValidPage {
     type Error = CoreError;
     fn try_from(value: PageRequest) -> CoreResult<Self> {
@@ -71,102 +78,68 @@ impl TryFrom<PageRequest> for ValidPage {
     }
 }
 
-pub(super) struct BaseUrl(pub String);
-
-impl TryFrom<String> for BaseUrl {
-    type Error = CoreError;
-    fn try_from(value: String) -> CoreResult<Self> {
-        let invalid = || fail(status::INVALID_ARGUMENT);
-        if value
-            .chars()
-            .any(|c| c.is_whitespace() || c.is_control() || c == '\\')
-        {
-            return Err(invalid());
-        }
-        let (scheme, rest) = value.split_once("://").ok_or_else(invalid)?;
-        if !scheme.eq_ignore_ascii_case("https") && !scheme.eq_ignore_ascii_case("http") {
-            return Err(invalid());
-        }
-        let authority = rest
-            .split(['/', '?', '#'])
-            .next()
-            .expect("split 总有第一段");
-        let host_port = authority.rsplit('@').next().expect("split 总有第一段");
-        let (host, port) = if let Some(ipv6) = host_port.strip_prefix('[') {
-            let (host, suffix) = ipv6.split_once(']').ok_or_else(invalid)?;
-            host.parse::<std::net::Ipv6Addr>().map_err(|_| invalid())?;
-            let port = if suffix.is_empty() {
-                None
-            } else {
-                Some(suffix.strip_prefix(':').ok_or_else(invalid)?)
-            };
-            (host, port)
-        } else {
-            let (host, port) = match host_port.split_once(':') {
-                Some((host, port)) => (host, Some(port)),
-                None => (host_port, None),
-            };
-            if host.is_empty()
-                || !host.split('.').all(|label| {
-                    !label.is_empty()
-                        && !label.starts_with('-')
-                        && !label.ends_with('-')
-                        && label.chars().all(|c| c.is_alphanumeric() || c == '-')
-                })
-            {
-                return Err(invalid());
-            }
-            (host, port)
-        };
-        if let Some(port) = port {
-            if port.is_empty()
-                || !port.bytes().all(|c| c.is_ascii_digit())
-                || port.parse::<u16>().is_err()
-            {
-                return Err(invalid());
-            }
-        }
-        let local = host.eq_ignore_ascii_case("localhost")
-            || match host.parse::<IpAddr>() {
-                Ok(IpAddr::V4(ip)) => ip == Ipv4Addr::LOCALHOST || ip.is_private(),
-                Ok(IpAddr::V6(ip)) => ip.is_loopback() || ip.is_unique_local(),
-                Err(_) => false,
-            };
-        if scheme.eq_ignore_ascii_case("http") && !local {
-            return Err(invalid());
-        }
-        Ok(Self(value))
+pub(crate) fn valid_base_url(value: &str) -> bool {
+    let Some((scheme, rest)) = value.split_once("://") else {
+        return false;
+    };
+    let authority = rest
+        .split('/')
+        .next()
+        .expect("split always yields the first item");
+    if authority.is_empty()
+        || authority.contains('@')
+        || value.contains('\\')
+        || value.contains(char::is_whitespace)
+        || value.contains(char::is_control)
+        || value.contains(['?', '#'])
+    {
+        return false;
+    }
+    let Ok(url) = Url::parse(value) else {
+        return false;
+    };
+    if !scheme.eq_ignore_ascii_case(url.scheme()) {
+        return false;
+    }
+    match (url.scheme(), url.host()) {
+        ("https", Some(_)) | ("http", Some(Host::Domain("localhost"))) => true,
+        ("http", Some(Host::Ipv4(ip))) => ip == Ipv4Addr::LOCALHOST || ip.is_private(),
+        ("http", Some(Host::Ipv6(ip))) => ip.is_unique_local(),
+        _ => false,
     }
 }
 
-pub(super) struct ModelInput {
-    pub name: Name,
-    pub context_window: Option<i32>,
-    pub max_output: Option<i32>,
-}
-
-impl TryFrom<ChatModelInput> for ModelInput {
-    type Error = CoreError;
-    fn try_from(input: ChatModelInput) -> CoreResult<Self> {
-        let name = Name::try_from(input.name)?;
-        if input
-            .context_window
-            .into_iter()
-            .chain(input.max_output)
-            .any(|count| count <= 0)
-        {
-            return Err(fail(status::INVALID_ARGUMENT));
-        }
-        Ok(Self {
-            name,
-            context_window: input.context_window,
-            max_output: input.max_output,
-        })
+pub(super) fn model_ref(model: &ModelRef) -> CoreResult<()> {
+    if model.provider_id.trim().is_empty() || model.model_id.trim().is_empty() {
+        return Err(fail(status::INVALID_ARGUMENT));
     }
+    Ok(())
 }
 
+pub(super) fn budget(context_window: i32, max_output: i32) -> CoreResult<()> {
+    if context_window <= 0 || max_output <= 0 {
+        return Err(fail(status::INVALID_ARGUMENT));
+    }
+    Ok(())
+}
+
+pub(super) fn target(target: &ChatTarget, key: &str) -> CoreResult<()> {
+    if !valid_base_url(&target.base_url) || target.model_name.trim().is_empty() {
+        return Err(fail(status::INVALID_ARGUMENT));
+    }
+    if key.trim().is_empty() {
+        return Err(fail(status::API_KEY_MISSING));
+    }
+    if key.contains(char::is_control) {
+        return Err(fail(status::INVALID_ARGUMENT));
+    }
+    Ok(())
+}
+
+#[cfg(feature = "fake")]
 pub(super) struct Speed(pub f32);
 
+#[cfg(feature = "fake")]
 impl TryFrom<f32> for Speed {
     type Error = CoreError;
     fn try_from(value: f32) -> CoreResult<Self> {

@@ -6,7 +6,8 @@ import com.google.gson.JsonObject
 import java.nio.file.Path
 import uniffi.mkcore.ApiFormat
 import uniffi.mkcore.BackgroundWork
-import uniffi.mkcore.ConnectionTest
+import uniffi.mkcore.ChatConfig
+import uniffi.mkcore.ChatTarget
 import uniffi.mkcore.Core
 import uniffi.mkcore.CoreConfig
 import uniffi.mkcore.DeviceProfile
@@ -52,12 +53,17 @@ private fun JsonObject.documentQuery() = DocumentQuery(
     parseEnum<DocumentSort>(string("sort")),
 )
 
-private fun JsonObject.connectionTest() = ConnectionTest(
-    parseEnum<ApiFormat>(string("api_format")),
+private fun JsonObject.chatTarget() = ChatTarget(
     string("base_url"),
-    optString("api_key"),
-    optString("provider_id"),
+    parseEnum<ApiFormat>(string("api_format")),
     string("model_name"),
+)
+
+private fun JsonObject.chatConfig() = ChatConfig(
+    required("model_ref").asJsonObject.modelRef(),
+    required("target").asJsonObject.chatTarget(),
+    required("context_window").int(),
+    required("max_output").int(),
 )
 
 private fun Arguments.selection(): List<MemberSelection> = next().asJsonArray.map { entry ->
@@ -120,7 +126,7 @@ internal class Calls(
             DeviceProfile(4, 512, 16),
             options,
         )
-        val result = openCore(config, adapters.secretStore, adapters.scheduler, adapters.resolver)
+        val result = openCore(config, adapters.scheduler, adapters.resolver)
         if (opened == null) opened = result else result.close()
     }
 
@@ -195,14 +201,15 @@ internal class Calls(
         "libraries.retry_failed" -> core.libraries().use { it.retryFailed(args.string()) }
         "search.search" -> core.search().use { it.search(args.string(), args.string(), args.int()) }
         "chats.create_chat" -> core.chats().use {
-            it.createChat(args.string(), args.next().takeUnless(JsonElement::isJsonNull)?.asJsonObject?.modelRef())
+            it.createChat(args.string(), args.record().modelRef())
         }
+        "chats.switch_model" -> core.chats().use { it.switchModel(args.string(), args.record().modelRef()) }
         "chats.get_chat" -> core.chats().use { it.getChat(args.string()) }
         "chats.ask" -> core.chats().use {
-            it.ask(args.string(), args.string()).let { stream -> track(stream, stream::cancel, stream::next) }
+            it.ask(args.string(), args.string(), args.record().chatConfig(), args.string()).let { stream -> track(stream, stream::cancel, stream::next) }
         }
         "chats.retry_last" -> core.chats().use {
-            it.retryLast(args.string()).let { stream -> track(stream, stream::cancel, stream::next) }
+            it.retryLast(args.string(), args.record().chatConfig(), args.string()).let { stream -> track(stream, stream::cancel, stream::next) }
         }
         "chats.stop" -> core.chats().use { it.stop(args.string()) }
         "chats.watch_active_turn" -> core.chats().use {
@@ -221,10 +228,10 @@ internal class Calls(
                 } to result.nextCursor
             }
         }
-        "providers.set_api_key" -> core.providers().use { it.setApiKey(args.string(), args.string()) }
-        "providers.set_default_model" -> core.providers().use { it.setDefaultModel(args.record().modelRef()) }
-        "providers.acknowledge_privacy_notice" -> core.providers().use { it.acknowledgePrivacyNotice() }
-        "providers.test_connection" -> core.providers().use { it.testConnection(args.record().connectionTest()) }
+        "chats.acknowledge_privacy_notice" -> core.chats().use { it.acknowledgePrivacyNotice() }
+        "chats.privacy_notice_acknowledged" -> core.chats().use { it.privacyNoticeAcknowledged() }
+        "chats.test_connection" -> core.chats().use { it.testConnection(args.record().chatTarget(), args.string()) }
+        "chats.fits_rag" -> core.chats().use { it.fitsRag(args.int(), args.int()) }
         "embedding_models.current_model" -> core.embeddingModels().use { it.currentModel() }
         "embedding_models.switch_model" -> core.embeddingModels().use { it.switchModel(args.string()) }
         "jobs.get_job" -> core.jobs().use { it.getJob(args.string()) }

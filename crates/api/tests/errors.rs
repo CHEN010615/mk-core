@@ -1,4 +1,7 @@
+#[path = "support/chat.rs"]
+mod chat;
 mod support;
+use chat::chat_config;
 
 use std::collections::BTreeSet;
 use std::sync::{mpsc, Arc, Mutex};
@@ -6,7 +9,7 @@ use std::time::Duration;
 
 use mk_ports::status;
 use mkcore::*;
-use support::{open, Resolver, Sched, Secrets};
+use support::{open, Resolver, Sched};
 
 #[derive(Default)]
 struct Coverage(BTreeSet<u32>);
@@ -231,12 +234,10 @@ const CONNECTION_FAILURES: [(&str, u32); 10] = [
     ("fake-tls-error", status::TLS_ERROR),
 ];
 
-fn connection(model_name: &str) -> ConnectionTest {
-    ConnectionTest {
+fn connection(model_name: &str) -> ChatTarget {
+    ChatTarget {
         api_format: ApiFormat::OpenAi,
         base_url: "https://example.invalid/v1".into(),
-        api_key: Some("fake-key".into()),
-        provider_id: None,
         model_name: model_name.into(),
     }
 }
@@ -246,15 +247,15 @@ async fn errors_scenario_reports_connection_failures_without_network(coverage: &
     let normal = open("/tmp/mk-a3-default-connection", "default").await;
     for (model, code) in CONNECTION_FAILURES {
         let result = core
-            .providers()
-            .test_connection(connection(model))
+            .chats()
+            .test_connection(connection(model), "fake-key".into())
             .await
             .unwrap();
         assert!(result.latency_ms.is_none());
         coverage.record(result.status, code);
         let success = normal
-            .providers()
-            .test_connection(connection(model))
+            .chats()
+            .test_connection(connection(model), "fake-key".into())
             .await
             .unwrap();
         assert_eq!(
@@ -267,8 +268,8 @@ async fn errors_scenario_reports_connection_failures_without_network(coverage: &
         assert!(success.latency_ms.is_some());
     }
     let success = core
-        .providers()
-        .test_connection(connection("normal-model"))
+        .chats()
+        .test_connection(connection("normal-model"), "fake-key".into())
         .await
         .unwrap();
     assert_eq!(
@@ -308,12 +309,12 @@ async fn errors_scenario_ends_failed_turns_and_keeps_partial_answers(coverage: &
     let normal = open("/tmp/mk-a3-default-chat", "default").await;
     let chat = core
         .chats()
-        .create_chat(LIBRARY.into(), None)
+        .create_chat(LIBRARY.into(), chat_config().model_ref)
         .await
         .unwrap();
     let normal_chat = normal
         .chats()
-        .create_chat(LIBRARY.into(), None)
+        .create_chat(LIBRARY.into(), chat_config().model_ref)
         .await
         .unwrap();
     for (marker, code) in CONNECTION_FAILURES
@@ -322,7 +323,12 @@ async fn errors_scenario_ends_failed_turns_and_keeps_partial_answers(coverage: &
     {
         let stream = core
             .chats()
-            .ask(chat.id.clone(), marker.into())
+            .ask(
+                chat.id.clone(),
+                marker.into(),
+                chat_config(),
+                "test-key".into(),
+            )
             .await
             .unwrap();
         let (deltas, turn) = collect_answer(stream, marker).await;
@@ -337,7 +343,12 @@ async fn errors_scenario_ends_failed_turns_and_keeps_partial_answers(coverage: &
         coverage.record(turn.status.status, code);
         let stream = normal
             .chats()
-            .ask(normal_chat.id.clone(), marker.into())
+            .ask(
+                normal_chat.id.clone(),
+                marker.into(),
+                chat_config(),
+                "test-key".into(),
+            )
             .await
             .unwrap();
         let (complete, turn) = collect_answer(stream, marker).await;
@@ -348,7 +359,11 @@ async fn errors_scenario_ends_failed_turns_and_keeps_partial_answers(coverage: &
         }
     }
     let near_match = "fake-rate-limited ";
-    let stream = core.chats().ask(chat.id, near_match.into()).await.unwrap();
+    let stream = core
+        .chats()
+        .ask(chat.id, near_match.into(), chat_config(), "test-key".into())
+        .await
+        .unwrap();
     let (_, turn) = collect_answer(stream, near_match).await;
     assert_eq!(turn.status.status.code, status::OK);
 }
@@ -375,14 +390,30 @@ async fn invalid_group_operations_report_natural_errors(coverage: &mut Coverage)
 async fn chat_and_search_preconditions_report_natural_errors(coverage: &mut Coverage) {
     let mut request = config("/tmp/mk-a3-errors-chat-api", "default");
     request.fake.as_mut().unwrap().speed = 1.0;
-    let core = open_with(request, Arc::new(Secrets(Mutex::new(vec![]))))
+    let core = open_with(request).await.unwrap();
+    let chats = core.chats();
+    let chat = chats
+        .create_chat(LIBRARY.into(), chat_config().model_ref)
         .await
         .unwrap();
-    let chats = core.chats();
-    let chat = chats.create_chat(LIBRARY.into(), None).await.unwrap();
-    let stream = chats.ask(chat.id.clone(), "ordinary".into()).await.unwrap();
+    let stream = chats
+        .ask(
+            chat.id.clone(),
+            "ordinary".into(),
+            chat_config(),
+            "test-key".into(),
+        )
+        .await
+        .unwrap();
     stream.next().await.expect("active turn");
-    let pending = chats.ask(chat.id.clone(), "next".into()).await;
+    let pending = chats
+        .ask(
+            chat.id.clone(),
+            "next".into(),
+            chat_config(),
+            "test-key".into(),
+        )
+        .await;
     stream.cancel();
     coverage.record_result(pending, status::CHAT_BUSY);
     tokio::time::timeout(TIMEOUT, async { while stream.next().await.is_some() {} })
@@ -406,7 +437,9 @@ async fn chat_and_search_preconditions_report_natural_errors(coverage: &mut Cove
     );
     libraries.delete_library(LIBRARY.into()).await.unwrap();
     coverage.record_result(
-        chats.ask(chat.id, "ordinary".into()).await,
+        chats
+            .ask(chat.id, "ordinary".into(), chat_config(), "test-key".into())
+            .await,
         status::CHAT_READ_ONLY,
     );
 
@@ -423,31 +456,29 @@ async fn chat_and_search_preconditions_report_natural_errors(coverage: &mut Cove
         .unwrap()
         .library
         .id;
-    coverage.record_result(
-        empty.chats().create_chat(library_id.clone(), None).await,
-        status::MODEL_NOT_CONFIGURED,
-    );
-    let provider = empty.providers().list_providers().await.unwrap().remove(0);
-    let model = ModelRef {
-        provider_id: provider.id,
-        model_id: provider.models[0].id.clone(),
-    };
     let chat = empty
         .chats()
-        .create_chat(library_id, Some(model))
+        .create_chat(library_id, chat_config().model_ref)
         .await
         .unwrap();
     coverage.record_result(
-        empty.chats().ask(chat.id.clone(), "ordinary".into()).await,
+        empty
+            .chats()
+            .ask(
+                chat.id.clone(),
+                "ordinary".into(),
+                chat_config(),
+                "test-key".into(),
+            )
+            .await,
         status::PRIVACY_NOTICE_REQUIRED,
     );
-    empty
-        .providers()
-        .acknowledge_privacy_notice()
-        .await
-        .unwrap();
+    empty.chats().acknowledge_privacy_notice().await.unwrap();
     coverage.record_result(
-        empty.chats().ask(chat.id, "ordinary".into()).await,
+        empty
+            .chats()
+            .ask(chat.id, "ordinary".into(), chat_config(), String::new())
+            .await,
         status::API_KEY_MISSING,
     );
 }
@@ -484,60 +515,23 @@ fn config(root: &str, scenario: &str) -> CoreConfig {
     }
 }
 
-async fn open_with(config: CoreConfig, secrets: Arc<dyn SecretStore>) -> CoreResult<Arc<Core>> {
-    open_core(config, secrets, Arc::new(Sched), Arc::new(Resolver)).await
+async fn open_with(config: CoreConfig) -> CoreResult<Arc<Core>> {
+    open_core(config, Arc::new(Sched), Arc::new(Resolver)).await
 }
 
-struct LockedSecrets;
-
-impl SecretStore for LockedSecrets {
-    fn get(&self, _: String) -> Result<Option<String>, AdapterError> {
-        Err(AdapterError::Failure {
-            code: status::SECRET_UNAVAILABLE,
-        })
-    }
-
-    fn set(&self, _: String, _: String) -> Result<(), AdapterError> {
-        Err(AdapterError::Failure {
-            code: status::SECRET_UNAVAILABLE,
-        })
-    }
-
-    fn delete(&self, _: String) -> Result<(), AdapterError> {
-        Err(AdapterError::Failure {
-            code: status::SECRET_UNAVAILABLE,
-        })
-    }
-
-    fn list_keys(&self) -> Result<Vec<String>, AdapterError> {
-        Err(AdapterError::Failure {
-            code: status::SECRET_UNAVAILABLE,
-        })
-    }
-}
-
-async fn open_reports_storage_and_secret_errors(coverage: &mut Coverage) {
+async fn open_reports_storage_errors(coverage: &mut Coverage) {
     let root = "/tmp/mk-a3-errors-open";
-    let secrets = Arc::new(Secrets(Mutex::new(vec![])));
     let core = open(root, "empty").await;
     coverage.record_result(
-        open_with(config(root, "empty"), secrets.clone()).await,
+        open_with(config(root, "empty")).await,
         status::STORAGE_LOCKED,
     );
     drop(core);
-    coverage.record_result(
-        open_with(config(root, "empty"), Arc::new(LockedSecrets)).await,
-        status::SECRET_UNAVAILABLE,
-    );
-
     let mut request = config(root, "errors");
     request.data_dir = format!("{root}/fake-storage-corrupted");
-    coverage.record_result(
-        open_with(request.clone(), secrets.clone()).await,
-        status::STORAGE_CORRUPTED,
-    );
+    coverage.record_result(open_with(request.clone()).await, status::STORAGE_CORRUPTED);
     request.fake.as_mut().unwrap().scenario = "default".into();
-    open_with(request, secrets).await.unwrap();
+    open_with(request).await.unwrap();
 }
 
 async fn finished_job(core: &Core, id: &str) -> JobState {
@@ -590,9 +584,7 @@ async fn open_running_embedding_case(name: &str) -> Arc<Core> {
     let root = format!("/tmp/mk-a9-{name}-{}", std::process::id());
     let mut config = config(&root, "default");
     config.fake.as_mut().unwrap().speed = 2.0;
-    open_with(config, Arc::new(Secrets(Mutex::new(vec![]))))
-        .await
-        .unwrap()
+    open_with(config).await.unwrap()
 }
 
 async fn assert_cancelled_embedding(core: &Core, job: &str, library: &str, doc: &str) {
@@ -753,8 +745,7 @@ async fn embedding_cancel_survives_reopening_a_persisted_fake() {
     let root = format!("/tmp/mk-a9-persisted-embedding-{}", std::process::id());
     let mut request = config(&root, "default");
     request.fake.as_mut().unwrap().persist = true;
-    let secrets = Arc::new(Secrets(Mutex::new(vec![])));
-    let core = open_with(request.clone(), secrets.clone()).await.unwrap();
+    let core = open_with(request.clone()).await.unwrap();
     let job = core
         .jobs()
         .list_jobs()
@@ -776,7 +767,7 @@ async fn embedding_cancel_survives_reopening_a_persisted_fake() {
     core.jobs().cancel_job(job.clone()).await.unwrap();
     drop(core);
 
-    let reopened = open_with(request, secrets).await.unwrap();
+    let reopened = open_with(request).await.unwrap();
     let JobResult::Embed { failed_docs } = reopened.jobs().job_result(job.clone()).await.unwrap()
     else {
         panic!("expected a restored embedding result");
@@ -989,11 +980,15 @@ async fn an_answer_stream_keeps_its_session_until_finished() {
     let core = open("/tmp/mk-a3-error-stream-ownership", "default").await;
     let chat = core
         .chats()
-        .create_chat(LIBRARY.into(), None)
+        .create_chat(LIBRARY.into(), chat_config().model_ref)
         .await
         .unwrap();
     let question = "normal question";
-    let stream = core.chats().ask(chat.id, question.into()).await.unwrap();
+    let stream = core
+        .chats()
+        .ask(chat.id, question.into(), chat_config(), "test-key".into())
+        .await
+        .unwrap();
     drop(core);
     let (_, turn) = collect_answer(stream, question).await;
     assert_eq!(turn.status.status.code, status::OK);
@@ -1011,54 +1006,16 @@ async fn all_frozen_error_codes_have_scenarios() {
     invalid_group_operations_report_natural_errors(&mut coverage).await;
     chat_and_search_preconditions_report_natural_errors(&mut coverage).await;
     a_second_model_switch_conflicts(&mut coverage).await;
-    open_reports_storage_and_secret_errors(&mut coverage).await;
+    open_reports_storage_errors(&mut coverage).await;
 
-    // Keep one exercised scenario for each of the 41 general errors in docs/fake-scenarios.md.
-    assert_eq!(coverage.0.len(), 41, "observed statuses: {:?}", coverage.0);
-}
-
-#[tokio::test]
-async fn failed_provider_deletion_reports_the_cleared_key() {
-    let root = format!("/tmp/mk-a3-errors-provider-{}", std::process::id());
-    let mut request = config(&root, "empty");
-    request.fake.as_mut().unwrap().persist = true;
-    let staging_path = std::path::Path::new(&request.data_dir).join("fake-state.tmp");
-    let secrets = Arc::new(Secrets(Mutex::new(vec![])));
-    let core = open_with(request, secrets.clone()).await.unwrap();
-    let providers = core.providers();
-    let provider = providers
-        .create_custom_provider(CustomProviderInput {
-            name: "Example".into(),
-            api_format: ApiFormat::OpenAi,
-            base_url: "https://example.invalid/v1".into(),
-        })
-        .await
-        .unwrap();
-    providers
-        .set_api_key(provider.id.clone(), "sample-key".into())
-        .await
-        .unwrap();
-    std::fs::create_dir(staging_path).unwrap();
-
-    let mut coverage = Coverage::default();
-    coverage.record_result(
-        providers.delete_custom_provider(provider.id.clone()).await,
-        status::STORAGE_FULL,
+    // 40402 and secure-storage failures now originate in the App.
+    assert_eq!(
+        coverage.0,
+        BTreeSet::from([
+            40000, 40001, 40002, 40100, 40101, 40300, 40301, 40302, 40303, 40400, 40401, 40403,
+            40900, 40901, 40902, 41500, 42200, 42201, 42202, 42300, 42500, 42900, 45100, 49900,
+            50000, 50001, 50002, 50003, 50004, 50200, 50201, 50300, 50301, 50303, 50400, 50401,
+            50700, 50701, 52600
+        ])
     );
-    let remaining = providers
-        .list_providers()
-        .await
-        .unwrap()
-        .into_iter()
-        .find(|stored| stored.id == provider.id)
-        .expect("provider remains after a failed checkpoint");
-    assert!(secrets
-        .get(format!("mk.provider.{}", provider.id))
-        .unwrap()
-        .is_none());
-    assert!(!remaining.has_api_key);
-
-    drop(providers);
-    drop(core);
-    std::fs::remove_dir_all(root).unwrap();
 }

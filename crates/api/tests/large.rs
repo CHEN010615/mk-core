@@ -136,13 +136,6 @@ async fn large_scenario_lists_all_records() {
         core.embedding_models().list_models(),
     )
     .await;
-    time_list(
-        &mut times,
-        "list_providers",
-        core.providers().list_providers(),
-    )
-    .await;
-
     for (method, calls) in times {
         eprintln!(
             "large {method}: {} calls, first {:?}, max {:?}, total {:?}",

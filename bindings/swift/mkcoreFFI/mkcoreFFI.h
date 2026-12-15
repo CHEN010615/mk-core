@@ -327,34 +327,6 @@ typedef void (*UniffiCallbackInterfaceFolderSourceMethod4)(uint64_t, void* _Nonn
     );
 
 #endif
-#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_SECRET_STORE_METHOD0
-#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_SECRET_STORE_METHOD0
-typedef void (*UniffiCallbackInterfaceSecretStoreMethod0)(uint64_t, RustBuffer, RustBuffer* _Nonnull, 
-        RustCallStatus *_Nonnull uniffiCallStatus
-    );
-
-#endif
-#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_SECRET_STORE_METHOD1
-#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_SECRET_STORE_METHOD1
-typedef void (*UniffiCallbackInterfaceSecretStoreMethod1)(uint64_t, RustBuffer, RustBuffer, void* _Nonnull, 
-        RustCallStatus *_Nonnull uniffiCallStatus
-    );
-
-#endif
-#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_SECRET_STORE_METHOD2
-#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_SECRET_STORE_METHOD2
-typedef void (*UniffiCallbackInterfaceSecretStoreMethod2)(uint64_t, RustBuffer, void* _Nonnull, 
-        RustCallStatus *_Nonnull uniffiCallStatus
-    );
-
-#endif
-#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_SECRET_STORE_METHOD3
-#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_SECRET_STORE_METHOD3
-typedef void (*UniffiCallbackInterfaceSecretStoreMethod3)(uint64_t, RustBuffer* _Nonnull, 
-        RustCallStatus *_Nonnull uniffiCallStatus
-    );
-
-#endif
 #ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_SOURCE_RESOLVER_METHOD0
 #define UNIFFI_FFIDEF_CALLBACK_INTERFACE_SOURCE_RESOLVER_METHOD0
 typedef void (*UniffiCallbackInterfaceSourceResolverMethod0)(uint64_t, RustBuffer, uint64_t* _Nonnull, 
@@ -410,18 +382,6 @@ typedef struct UniffiVTableCallbackInterfaceFolderSource {
     UniffiCallbackInterfaceFolderSourceMethod3 _Nonnull persistentToken;
     UniffiCallbackInterfaceFolderSourceMethod4 _Nonnull finish;
 } UniffiVTableCallbackInterfaceFolderSource;
-
-#endif
-#ifndef UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_SECRET_STORE
-#define UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_SECRET_STORE
-typedef struct UniffiVTableCallbackInterfaceSecretStore {
-    UniffiCallbackInterfaceFree _Nonnull uniffiFree;
-    UniffiCallbackInterfaceClone _Nonnull uniffiClone;
-    UniffiCallbackInterfaceSecretStoreMethod0 _Nonnull get;
-    UniffiCallbackInterfaceSecretStoreMethod1 _Nonnull set;
-    UniffiCallbackInterfaceSecretStoreMethod2 _Nonnull delete;
-    UniffiCallbackInterfaceSecretStoreMethod3 _Nonnull listKeys;
-} UniffiVTableCallbackInterfaceSecretStore;
 
 #endif
 #ifndef UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_SOURCE_RESOLVER
@@ -540,41 +500,6 @@ RustBuffer uniffi_mkcore_fn_method_foldersource_persistent_token(uint64_t ptr, R
 void uniffi_mkcore_fn_method_foldersource_finish(uint64_t ptr, RustCallStatus *_Nonnull out_status
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_CLONE_SECRETSTORE
-#define UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_CLONE_SECRETSTORE
-uint64_t uniffi_mkcore_fn_clone_secretstore(uint64_t handle, RustCallStatus *_Nonnull out_status
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_FREE_SECRETSTORE
-#define UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_FREE_SECRETSTORE
-void uniffi_mkcore_fn_free_secretstore(uint64_t handle, RustCallStatus *_Nonnull out_status
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_INIT_CALLBACK_VTABLE_SECRETSTORE
-#define UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_INIT_CALLBACK_VTABLE_SECRETSTORE
-void uniffi_mkcore_fn_init_callback_vtable_secretstore(const UniffiVTableCallbackInterfaceSecretStore* _Nonnull vtable
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_METHOD_SECRETSTORE_GET
-#define UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_METHOD_SECRETSTORE_GET
-RustBuffer uniffi_mkcore_fn_method_secretstore_get(uint64_t ptr, RustBuffer key, RustCallStatus *_Nonnull out_status
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_METHOD_SECRETSTORE_SET
-#define UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_METHOD_SECRETSTORE_SET
-void uniffi_mkcore_fn_method_secretstore_set(uint64_t ptr, RustBuffer key, RustBuffer value, RustCallStatus *_Nonnull out_status
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_METHOD_SECRETSTORE_DELETE
-#define UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_METHOD_SECRETSTORE_DELETE
-void uniffi_mkcore_fn_method_secretstore_delete(uint64_t ptr, RustBuffer key, RustCallStatus *_Nonnull out_status
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_METHOD_SECRETSTORE_LIST_KEYS
-#define UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_METHOD_SECRETSTORE_LIST_KEYS
-RustBuffer uniffi_mkcore_fn_method_secretstore_list_keys(uint64_t ptr, RustCallStatus *_Nonnull out_status
-);
-#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_CLONE_SOURCERESOLVER
 #define UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_CLONE_SOURCERESOLVER
 uint64_t uniffi_mkcore_fn_clone_sourceresolver(uint64_t handle, RustCallStatus *_Nonnull out_status
@@ -655,9 +580,14 @@ uint64_t uniffi_mkcore_fn_clone_chatservice(uint64_t handle, RustCallStatus *_No
 void uniffi_mkcore_fn_free_chatservice(uint64_t handle, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_METHOD_CHATSERVICE_ACKNOWLEDGE_PRIVACY_NOTICE
+#define UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_METHOD_CHATSERVICE_ACKNOWLEDGE_PRIVACY_NOTICE
+uint64_t uniffi_mkcore_fn_method_chatservice_acknowledge_privacy_notice(uint64_t ptr
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_METHOD_CHATSERVICE_ASK
 #define UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_METHOD_CHATSERVICE_ASK
-uint64_t uniffi_mkcore_fn_method_chatservice_ask(uint64_t ptr, RustBuffer id, RustBuffer question
+uint64_t uniffi_mkcore_fn_method_chatservice_ask(uint64_t ptr, RustBuffer id, RustBuffer question, RustBuffer config, RustBuffer api_key
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_METHOD_CHATSERVICE_CREATE_CHAT
@@ -665,9 +595,19 @@ uint64_t uniffi_mkcore_fn_method_chatservice_ask(uint64_t ptr, RustBuffer id, Ru
 uint64_t uniffi_mkcore_fn_method_chatservice_create_chat(uint64_t ptr, RustBuffer library_id, RustBuffer model
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_METHOD_CHATSERVICE_FITS_RAG
+#define UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_METHOD_CHATSERVICE_FITS_RAG
+int8_t uniffi_mkcore_fn_method_chatservice_fits_rag(uint64_t ptr, int32_t context_window, int32_t max_output, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_METHOD_CHATSERVICE_GET_CHAT
 #define UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_METHOD_CHATSERVICE_GET_CHAT
 uint64_t uniffi_mkcore_fn_method_chatservice_get_chat(uint64_t ptr, RustBuffer id
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_METHOD_CHATSERVICE_PRIVACY_NOTICE_ACKNOWLEDGED
+#define UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_METHOD_CHATSERVICE_PRIVACY_NOTICE_ACKNOWLEDGED
+uint64_t uniffi_mkcore_fn_method_chatservice_privacy_notice_acknowledged(uint64_t ptr
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_METHOD_CHATSERVICE_RENAME_CHAT
@@ -677,7 +617,7 @@ uint64_t uniffi_mkcore_fn_method_chatservice_rename_chat(uint64_t ptr, RustBuffe
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_METHOD_CHATSERVICE_RETRY_LAST
 #define UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_METHOD_CHATSERVICE_RETRY_LAST
-uint64_t uniffi_mkcore_fn_method_chatservice_retry_last(uint64_t ptr, RustBuffer id
+uint64_t uniffi_mkcore_fn_method_chatservice_retry_last(uint64_t ptr, RustBuffer id, RustBuffer config, RustBuffer api_key
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_METHOD_CHATSERVICE_STOP
@@ -688,6 +628,11 @@ uint64_t uniffi_mkcore_fn_method_chatservice_stop(uint64_t ptr, RustBuffer id
 #ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_METHOD_CHATSERVICE_SWITCH_MODEL
 #define UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_METHOD_CHATSERVICE_SWITCH_MODEL
 uint64_t uniffi_mkcore_fn_method_chatservice_switch_model(uint64_t ptr, RustBuffer id, RustBuffer model
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_METHOD_CHATSERVICE_TEST_CONNECTION
+#define UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_METHOD_CHATSERVICE_TEST_CONNECTION
+uint64_t uniffi_mkcore_fn_method_chatservice_test_connection(uint64_t ptr, RustBuffer target, RustBuffer api_key
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_METHOD_CHATSERVICE_WATCH_ACTIVE_TURN
@@ -738,11 +683,6 @@ uint64_t uniffi_mkcore_fn_method_core_jobs(uint64_t ptr, RustCallStatus *_Nonnul
 #ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_METHOD_CORE_LIBRARIES
 #define UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_METHOD_CORE_LIBRARIES
 uint64_t uniffi_mkcore_fn_method_core_libraries(uint64_t ptr, RustCallStatus *_Nonnull out_status
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_METHOD_CORE_PROVIDERS
-#define UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_METHOD_CORE_PROVIDERS
-uint64_t uniffi_mkcore_fn_method_core_providers(uint64_t ptr, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_METHOD_CORE_SEARCH
@@ -990,86 +930,6 @@ void uniffi_mkcore_fn_method_jobstream_cancel(uint64_t ptr, RustCallStatus *_Non
 uint64_t uniffi_mkcore_fn_method_jobstream_next(uint64_t ptr
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_CLONE_PROVIDERSERVICE
-#define UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_CLONE_PROVIDERSERVICE
-uint64_t uniffi_mkcore_fn_clone_providerservice(uint64_t handle, RustCallStatus *_Nonnull out_status
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_FREE_PROVIDERSERVICE
-#define UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_FREE_PROVIDERSERVICE
-void uniffi_mkcore_fn_free_providerservice(uint64_t handle, RustCallStatus *_Nonnull out_status
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_METHOD_PROVIDERSERVICE_ACKNOWLEDGE_PRIVACY_NOTICE
-#define UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_METHOD_PROVIDERSERVICE_ACKNOWLEDGE_PRIVACY_NOTICE
-uint64_t uniffi_mkcore_fn_method_providerservice_acknowledge_privacy_notice(uint64_t ptr
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_METHOD_PROVIDERSERVICE_ADD_MODEL
-#define UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_METHOD_PROVIDERSERVICE_ADD_MODEL
-uint64_t uniffi_mkcore_fn_method_providerservice_add_model(uint64_t ptr, RustBuffer id, RustBuffer input
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_METHOD_PROVIDERSERVICE_CLEAR_API_KEY
-#define UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_METHOD_PROVIDERSERVICE_CLEAR_API_KEY
-uint64_t uniffi_mkcore_fn_method_providerservice_clear_api_key(uint64_t ptr, RustBuffer id
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_METHOD_PROVIDERSERVICE_CREATE_CUSTOM_PROVIDER
-#define UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_METHOD_PROVIDERSERVICE_CREATE_CUSTOM_PROVIDER
-uint64_t uniffi_mkcore_fn_method_providerservice_create_custom_provider(uint64_t ptr, RustBuffer input
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_METHOD_PROVIDERSERVICE_DEFAULT_MODEL
-#define UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_METHOD_PROVIDERSERVICE_DEFAULT_MODEL
-uint64_t uniffi_mkcore_fn_method_providerservice_default_model(uint64_t ptr
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_METHOD_PROVIDERSERVICE_DELETE_CUSTOM_PROVIDER
-#define UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_METHOD_PROVIDERSERVICE_DELETE_CUSTOM_PROVIDER
-uint64_t uniffi_mkcore_fn_method_providerservice_delete_custom_provider(uint64_t ptr, RustBuffer id
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_METHOD_PROVIDERSERVICE_LIST_PROVIDERS
-#define UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_METHOD_PROVIDERSERVICE_LIST_PROVIDERS
-uint64_t uniffi_mkcore_fn_method_providerservice_list_providers(uint64_t ptr
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_METHOD_PROVIDERSERVICE_PRIVACY_NOTICE_ACKNOWLEDGED
-#define UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_METHOD_PROVIDERSERVICE_PRIVACY_NOTICE_ACKNOWLEDGED
-uint64_t uniffi_mkcore_fn_method_providerservice_privacy_notice_acknowledged(uint64_t ptr
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_METHOD_PROVIDERSERVICE_REMOVE_MODEL
-#define UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_METHOD_PROVIDERSERVICE_REMOVE_MODEL
-uint64_t uniffi_mkcore_fn_method_providerservice_remove_model(uint64_t ptr, RustBuffer id, RustBuffer model_id
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_METHOD_PROVIDERSERVICE_SET_API_KEY
-#define UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_METHOD_PROVIDERSERVICE_SET_API_KEY
-uint64_t uniffi_mkcore_fn_method_providerservice_set_api_key(uint64_t ptr, RustBuffer id, RustBuffer key
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_METHOD_PROVIDERSERVICE_SET_DEFAULT_MODEL
-#define UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_METHOD_PROVIDERSERVICE_SET_DEFAULT_MODEL
-uint64_t uniffi_mkcore_fn_method_providerservice_set_default_model(uint64_t ptr, RustBuffer model
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_METHOD_PROVIDERSERVICE_TEST_CONNECTION
-#define UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_METHOD_PROVIDERSERVICE_TEST_CONNECTION
-uint64_t uniffi_mkcore_fn_method_providerservice_test_connection(uint64_t ptr, RustBuffer test
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_METHOD_PROVIDERSERVICE_UPDATE_CUSTOM_PROVIDER
-#define UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_METHOD_PROVIDERSERVICE_UPDATE_CUSTOM_PROVIDER
-uint64_t uniffi_mkcore_fn_method_providerservice_update_custom_provider(uint64_t ptr, RustBuffer id, RustBuffer input
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_METHOD_PROVIDERSERVICE_UPDATE_MODEL
-#define UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_METHOD_PROVIDERSERVICE_UPDATE_MODEL
-uint64_t uniffi_mkcore_fn_method_providerservice_update_model(uint64_t ptr, RustBuffer id, RustBuffer model_id, RustBuffer input
-);
-#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_CLONE_SEARCHSERVICE
 #define UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_CLONE_SEARCHSERVICE
 uint64_t uniffi_mkcore_fn_clone_searchservice(uint64_t handle, RustCallStatus *_Nonnull out_status
@@ -1143,7 +1003,7 @@ RustBuffer uniffi_mkcore_fn_func_core_version(RustCallStatus *_Nonnull out_statu
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_FUNC_OPEN_CORE
 #define UNIFFI_FFIDEF_UNIFFI_MKCORE_FN_FUNC_OPEN_CORE
-uint64_t uniffi_mkcore_fn_func_open_core(RustBuffer config, uint64_t secret_store, uint64_t background_scheduler, uint64_t source_resolver
+uint64_t uniffi_mkcore_fn_func_open_core(RustBuffer config, uint64_t background_scheduler, uint64_t source_resolver
 );
 #endif
 #ifndef UNIFFI_FFIDEF_FFI_MKCORE_RUSTBUFFER_ALLOC
@@ -1490,30 +1350,6 @@ uint16_t uniffi_mkcore_checksum_method_foldersource_finish(void
     
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_CHECKSUM_METHOD_SECRETSTORE_GET
-#define UNIFFI_FFIDEF_UNIFFI_MKCORE_CHECKSUM_METHOD_SECRETSTORE_GET
-uint16_t uniffi_mkcore_checksum_method_secretstore_get(void
-    
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_CHECKSUM_METHOD_SECRETSTORE_SET
-#define UNIFFI_FFIDEF_UNIFFI_MKCORE_CHECKSUM_METHOD_SECRETSTORE_SET
-uint16_t uniffi_mkcore_checksum_method_secretstore_set(void
-    
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_CHECKSUM_METHOD_SECRETSTORE_DELETE
-#define UNIFFI_FFIDEF_UNIFFI_MKCORE_CHECKSUM_METHOD_SECRETSTORE_DELETE
-uint16_t uniffi_mkcore_checksum_method_secretstore_delete(void
-    
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_CHECKSUM_METHOD_SECRETSTORE_LIST_KEYS
-#define UNIFFI_FFIDEF_UNIFFI_MKCORE_CHECKSUM_METHOD_SECRETSTORE_LIST_KEYS
-uint16_t uniffi_mkcore_checksum_method_secretstore_list_keys(void
-    
-);
-#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_CHECKSUM_METHOD_SOURCERESOLVER_RESOLVE_FILE
 #define UNIFFI_FFIDEF_UNIFFI_MKCORE_CHECKSUM_METHOD_SOURCERESOLVER_RESOLVE_FILE
 uint16_t uniffi_mkcore_checksum_method_sourceresolver_resolve_file(void
@@ -1556,6 +1392,12 @@ uint16_t uniffi_mkcore_checksum_method_changestream_next(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_CHECKSUM_METHOD_CHATSERVICE_ACKNOWLEDGE_PRIVACY_NOTICE
+#define UNIFFI_FFIDEF_UNIFFI_MKCORE_CHECKSUM_METHOD_CHATSERVICE_ACKNOWLEDGE_PRIVACY_NOTICE
+uint16_t uniffi_mkcore_checksum_method_chatservice_acknowledge_privacy_notice(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_CHECKSUM_METHOD_CHATSERVICE_ASK
 #define UNIFFI_FFIDEF_UNIFFI_MKCORE_CHECKSUM_METHOD_CHATSERVICE_ASK
 uint16_t uniffi_mkcore_checksum_method_chatservice_ask(void
@@ -1568,9 +1410,21 @@ uint16_t uniffi_mkcore_checksum_method_chatservice_create_chat(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_CHECKSUM_METHOD_CHATSERVICE_FITS_RAG
+#define UNIFFI_FFIDEF_UNIFFI_MKCORE_CHECKSUM_METHOD_CHATSERVICE_FITS_RAG
+uint16_t uniffi_mkcore_checksum_method_chatservice_fits_rag(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_CHECKSUM_METHOD_CHATSERVICE_GET_CHAT
 #define UNIFFI_FFIDEF_UNIFFI_MKCORE_CHECKSUM_METHOD_CHATSERVICE_GET_CHAT
 uint16_t uniffi_mkcore_checksum_method_chatservice_get_chat(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_CHECKSUM_METHOD_CHATSERVICE_PRIVACY_NOTICE_ACKNOWLEDGED
+#define UNIFFI_FFIDEF_UNIFFI_MKCORE_CHECKSUM_METHOD_CHATSERVICE_PRIVACY_NOTICE_ACKNOWLEDGED
+uint16_t uniffi_mkcore_checksum_method_chatservice_privacy_notice_acknowledged(void
     
 );
 #endif
@@ -1595,6 +1449,12 @@ uint16_t uniffi_mkcore_checksum_method_chatservice_stop(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_CHECKSUM_METHOD_CHATSERVICE_SWITCH_MODEL
 #define UNIFFI_FFIDEF_UNIFFI_MKCORE_CHECKSUM_METHOD_CHATSERVICE_SWITCH_MODEL
 uint16_t uniffi_mkcore_checksum_method_chatservice_switch_model(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_CHECKSUM_METHOD_CHATSERVICE_TEST_CONNECTION
+#define UNIFFI_FFIDEF_UNIFFI_MKCORE_CHECKSUM_METHOD_CHATSERVICE_TEST_CONNECTION
+uint16_t uniffi_mkcore_checksum_method_chatservice_test_connection(void
     
 );
 #endif
@@ -1643,12 +1503,6 @@ uint16_t uniffi_mkcore_checksum_method_core_jobs(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_CHECKSUM_METHOD_CORE_LIBRARIES
 #define UNIFFI_FFIDEF_UNIFFI_MKCORE_CHECKSUM_METHOD_CORE_LIBRARIES
 uint16_t uniffi_mkcore_checksum_method_core_libraries(void
-    
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_CHECKSUM_METHOD_CORE_PROVIDERS
-#define UNIFFI_FFIDEF_UNIFFI_MKCORE_CHECKSUM_METHOD_CORE_PROVIDERS
-uint16_t uniffi_mkcore_checksum_method_core_providers(void
     
 );
 #endif
@@ -1871,90 +1725,6 @@ uint16_t uniffi_mkcore_checksum_method_jobstream_cancel(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_CHECKSUM_METHOD_JOBSTREAM_NEXT
 #define UNIFFI_FFIDEF_UNIFFI_MKCORE_CHECKSUM_METHOD_JOBSTREAM_NEXT
 uint16_t uniffi_mkcore_checksum_method_jobstream_next(void
-    
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_CHECKSUM_METHOD_PROVIDERSERVICE_ACKNOWLEDGE_PRIVACY_NOTICE
-#define UNIFFI_FFIDEF_UNIFFI_MKCORE_CHECKSUM_METHOD_PROVIDERSERVICE_ACKNOWLEDGE_PRIVACY_NOTICE
-uint16_t uniffi_mkcore_checksum_method_providerservice_acknowledge_privacy_notice(void
-    
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_CHECKSUM_METHOD_PROVIDERSERVICE_ADD_MODEL
-#define UNIFFI_FFIDEF_UNIFFI_MKCORE_CHECKSUM_METHOD_PROVIDERSERVICE_ADD_MODEL
-uint16_t uniffi_mkcore_checksum_method_providerservice_add_model(void
-    
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_CHECKSUM_METHOD_PROVIDERSERVICE_CLEAR_API_KEY
-#define UNIFFI_FFIDEF_UNIFFI_MKCORE_CHECKSUM_METHOD_PROVIDERSERVICE_CLEAR_API_KEY
-uint16_t uniffi_mkcore_checksum_method_providerservice_clear_api_key(void
-    
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_CHECKSUM_METHOD_PROVIDERSERVICE_CREATE_CUSTOM_PROVIDER
-#define UNIFFI_FFIDEF_UNIFFI_MKCORE_CHECKSUM_METHOD_PROVIDERSERVICE_CREATE_CUSTOM_PROVIDER
-uint16_t uniffi_mkcore_checksum_method_providerservice_create_custom_provider(void
-    
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_CHECKSUM_METHOD_PROVIDERSERVICE_DEFAULT_MODEL
-#define UNIFFI_FFIDEF_UNIFFI_MKCORE_CHECKSUM_METHOD_PROVIDERSERVICE_DEFAULT_MODEL
-uint16_t uniffi_mkcore_checksum_method_providerservice_default_model(void
-    
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_CHECKSUM_METHOD_PROVIDERSERVICE_DELETE_CUSTOM_PROVIDER
-#define UNIFFI_FFIDEF_UNIFFI_MKCORE_CHECKSUM_METHOD_PROVIDERSERVICE_DELETE_CUSTOM_PROVIDER
-uint16_t uniffi_mkcore_checksum_method_providerservice_delete_custom_provider(void
-    
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_CHECKSUM_METHOD_PROVIDERSERVICE_LIST_PROVIDERS
-#define UNIFFI_FFIDEF_UNIFFI_MKCORE_CHECKSUM_METHOD_PROVIDERSERVICE_LIST_PROVIDERS
-uint16_t uniffi_mkcore_checksum_method_providerservice_list_providers(void
-    
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_CHECKSUM_METHOD_PROVIDERSERVICE_PRIVACY_NOTICE_ACKNOWLEDGED
-#define UNIFFI_FFIDEF_UNIFFI_MKCORE_CHECKSUM_METHOD_PROVIDERSERVICE_PRIVACY_NOTICE_ACKNOWLEDGED
-uint16_t uniffi_mkcore_checksum_method_providerservice_privacy_notice_acknowledged(void
-    
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_CHECKSUM_METHOD_PROVIDERSERVICE_REMOVE_MODEL
-#define UNIFFI_FFIDEF_UNIFFI_MKCORE_CHECKSUM_METHOD_PROVIDERSERVICE_REMOVE_MODEL
-uint16_t uniffi_mkcore_checksum_method_providerservice_remove_model(void
-    
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_CHECKSUM_METHOD_PROVIDERSERVICE_SET_API_KEY
-#define UNIFFI_FFIDEF_UNIFFI_MKCORE_CHECKSUM_METHOD_PROVIDERSERVICE_SET_API_KEY
-uint16_t uniffi_mkcore_checksum_method_providerservice_set_api_key(void
-    
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_CHECKSUM_METHOD_PROVIDERSERVICE_SET_DEFAULT_MODEL
-#define UNIFFI_FFIDEF_UNIFFI_MKCORE_CHECKSUM_METHOD_PROVIDERSERVICE_SET_DEFAULT_MODEL
-uint16_t uniffi_mkcore_checksum_method_providerservice_set_default_model(void
-    
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_CHECKSUM_METHOD_PROVIDERSERVICE_TEST_CONNECTION
-#define UNIFFI_FFIDEF_UNIFFI_MKCORE_CHECKSUM_METHOD_PROVIDERSERVICE_TEST_CONNECTION
-uint16_t uniffi_mkcore_checksum_method_providerservice_test_connection(void
-    
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_CHECKSUM_METHOD_PROVIDERSERVICE_UPDATE_CUSTOM_PROVIDER
-#define UNIFFI_FFIDEF_UNIFFI_MKCORE_CHECKSUM_METHOD_PROVIDERSERVICE_UPDATE_CUSTOM_PROVIDER
-uint16_t uniffi_mkcore_checksum_method_providerservice_update_custom_provider(void
-    
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MKCORE_CHECKSUM_METHOD_PROVIDERSERVICE_UPDATE_MODEL
-#define UNIFFI_FFIDEF_UNIFFI_MKCORE_CHECKSUM_METHOD_PROVIDERSERVICE_UPDATE_MODEL
-uint16_t uniffi_mkcore_checksum_method_providerservice_update_model(void
     
 );
 #endif

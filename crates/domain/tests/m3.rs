@@ -9,8 +9,8 @@ use mk_ports::{
         FakeChatClient, FakeDownload, FakeDownloader, FakeEmbedderFactory, FakePdf,
         FakePdfExtractor,
     },
-    status, CancelToken, ChatClient, ChatEvent, ChatEventStream, ChatRequest, ChatRole, DocId,
-    Endpoint, HitKind, PortError,
+    status, CancelToken, ChatApiFormat, ChatClient, ChatEvent, ChatEventStream, ChatRequest,
+    ChatRole, DocId, Endpoint, HitKind, PortError,
 };
 use std::{
     sync::{mpsc, Arc, Mutex},
@@ -19,6 +19,29 @@ use std::{
 use support::{embedding, TestIndex, GGUF, URL};
 
 const WAIT: Duration = Duration::from_secs(5);
+const INITIAL_CREDENTIAL: &str = "fixture-a";
+const REPLACEMENT_CREDENTIAL: &str = "fixture-b";
+
+fn turn_model() -> TurnModel {
+    TurnModel {
+        model_ref: ModelRef {
+            provider_id: "app-id".into(),
+            model_id: "local-model".into(),
+        },
+        name: "remote-model".into(),
+        context_window: 8192,
+        max_output: 2048,
+    }
+}
+
+fn endpoint() -> Endpoint {
+    Endpoint {
+        format: ChatApiFormat::OpenAi,
+        base_url: "https://example.invalid/v1".into(),
+        api_key: INITIAL_CREDENTIAL.into(),
+        timeout: Duration::from_secs(60),
+    }
+}
 
 struct Client {
     calls: Mutex<Vec<(ChatRequest, CancelToken)>>,
@@ -59,7 +82,13 @@ impl ChatClient for Client {
         cancel: &CancelToken,
     ) -> mk_ports::Result<Box<dyn ChatEventStream>> {
         assert_eq!(endpoint.timeout, Duration::from_secs(60));
-        assert_eq!(endpoint.api_key, "test-token");
+        if request.model == "replacement" {
+            assert!(endpoint.api_key == REPLACEMENT_CREDENTIAL);
+            assert_eq!(endpoint.format, ChatApiFormat::Anthropic);
+            assert_eq!(endpoint.base_url, "https://second.invalid");
+        } else {
+            assert!(endpoint.api_key == INITIAL_CREDENTIAL);
+        }
         self.calls.lock().unwrap().push((request, cancel.clone()));
         let stream = FakeChatClient::new(self.response.lock().unwrap().clone()).stream(
             endpoint,
@@ -89,7 +118,6 @@ struct Fixture {
     dir: tempfile::TempDir,
     index: Arc<TestIndex>,
     client: Arc<Client>,
-    secrets: Arc<dyn SecretStore>,
     queries: Arc<Mutex<Vec<String>>>,
 }
 
@@ -117,7 +145,6 @@ impl Fixture {
                 ]),
                 gate: Mutex::default(),
             }),
-            secrets: support::chat().secrets,
             queries,
         }
     }
@@ -132,10 +159,7 @@ impl Fixture {
             Config {
                 data_dir: self.dir.path().into(),
                 max_threads: 2,
-                chat: ChatConfig {
-                    client: self.client.clone(),
-                    secrets: self.secrets.clone(),
-                },
+                chat_client: self.client.clone(),
                 embedding: embedding(
                     Arc::new(FakeEmbedderFactory),
                     Arc::new(FakeDownloader::new([(URL.into(), response)])),
@@ -166,22 +190,12 @@ impl Fixture {
         assert!(
             matches!(result(&core,&change.embed_job.unwrap()).await,JobResult::Embed{failed_docs} if failed_docs.is_empty())
         );
-        let p = core.providers().list_providers().await.unwrap().remove(0);
-        let model = ModelRef {
-            provider_id: p.id,
-            model_id: p.models[0].id.clone(),
-        };
-        (core, doc, change.library.id, model)
+        (core, doc, change.library.id, turn_model().model_ref)
     }
     async fn start(&self) -> (Core, DocId, ChatSummary) {
         let (core, doc, lib, model) = self.setup().await;
-        core.providers().acknowledge_privacy_notice().await.unwrap();
-        core.providers()
-            .set_api_key(&model.provider_id, "test-token")
-            .await
-            .unwrap();
-        core.providers().set_default_model(model).await.unwrap();
-        let chat = core.chats().create_chat(&lib, None).await.unwrap();
+        core.chats().acknowledge_privacy_notice().await.unwrap();
+        let chat = core.chats().create_chat(&lib, model).await.unwrap();
         (core, doc, chat)
     }
 }
@@ -212,30 +226,49 @@ async fn privacy_and_model_checks_precede_registration_and_network() {
     let f = Fixture::new();
     let (core, _, lib, model) = f.setup().await;
     let chats = core.chats();
-    assert_eq!(code(chats.create_chat("missing", None).await), 40400);
-    assert_eq!(code(chats.create_chat(&lib, None).await), 40402);
-    let chat = chats.create_chat(&lib, Some(model.clone())).await.unwrap();
+    assert_eq!(
+        code(chats.create_chat("missing", model.clone()).await),
+        40400
+    );
+    let chat = chats.create_chat(&lib, model).await.unwrap();
     let id = &chat.id;
     assert!(chat.title.is_empty());
-    assert_eq!(code(chats.ask("unknown", "book").await), 40400);
-    assert_eq!(code(chats.ask(id, "  ").await), 40000);
-    assert_eq!(code(chats.retry_last(id).await), 40300);
-    assert_eq!(code(chats.ask(id, "book").await), 40302);
-    core.providers().acknowledge_privacy_notice().await.unwrap();
-    assert_eq!(code(chats.ask(id, "book").await), 40101);
+    assert_eq!(
+        code(chats.ask("unknown", "book", turn_model(), endpoint()).await),
+        40400
+    );
+    assert_eq!(
+        code(chats.ask(id, "  ", turn_model(), endpoint()).await),
+        40000
+    );
+    assert_eq!(
+        code(chats.retry_last(id, turn_model(), endpoint()).await),
+        40300
+    );
+    assert_eq!(
+        code(chats.ask(id, "book", turn_model(), endpoint()).await),
+        40302
+    );
+    chats.acknowledge_privacy_notice().await.unwrap();
+    let mut stale = turn_model();
+    stale.model_ref.provider_id = "previous".into();
+    assert_eq!(code(chats.ask(id, "book", stale, endpoint()).await), 40000);
     assert!(chats.get_chat(id).await.unwrap().turns.is_empty());
     assert!(f.client.calls.lock().unwrap().is_empty());
-    core.providers()
-        .set_api_key(&model.provider_id, "test-token")
-        .await
-        .unwrap();
     let q = "🧭".repeat(32);
-    finish(chats.ask(id, &q).await.unwrap(), 20000).await;
+    finish(
+        chats.ask(id, &q, turn_model(), endpoint()).await.unwrap(),
+        20000,
+    )
+    .await;
     assert_eq!(
         chats.get_chat(id).await.unwrap().summary.title,
         "🧭".repeat(30)
     );
-    assert_eq!(code(chats.retry_last(id).await), 40300);
+    assert_eq!(
+        code(chats.retry_last(id, turn_model(), endpoint()).await),
+        40300
+    );
     assert_eq!(
         chats.rename_chat(id, "  reading  ").await.unwrap().title,
         "reading"
@@ -247,7 +280,10 @@ async fn follow_up_reuses_retrieval_but_sends_only_current_evidence_and_logs_one
     let f = Fixture::new();
     let (core, doc, chat) = f.start().await;
     let chats = core.chats();
-    let stream = chats.ask(&chat.id, "book").await.unwrap();
+    let stream = chats
+        .ask(&chat.id, "book", turn_model(), endpoint())
+        .await
+        .unwrap();
     assert!(matches!(next(&stream).await,AnswerEvent::Started{question,..} if question=="book"));
     assert!(matches!(
         next(&stream).await,
@@ -287,7 +323,14 @@ async fn follow_up_reuses_retrieval_but_sends_only_current_evidence_and_logs_one
         [(2..5, 1), (5..8, 2), (8..11, 1)]
     );
     assert_eq!(first.citations.len(), 2);
-    let second = finish(chats.ask(&chat.id, "几本？").await.unwrap(), 20000).await;
+    let second = finish(
+        chats
+            .ask(&chat.id, "几本？", turn_model(), endpoint())
+            .await
+            .unwrap(),
+        20000,
+    )
+    .await;
     assert_eq!(*f.queries.lock().unwrap(), ["book", "几本？\nbook"]);
     {
         let calls = f.client.calls.lock().unwrap();
@@ -329,7 +372,10 @@ async fn cancellation_replay_and_retry_preserve_partial_answer_and_isolate_turns
     let chats = core.chats();
     let id = &chat.id;
     let release = f.client.pause_after_first();
-    let stream = chats.ask(id, "book").await.unwrap();
+    let stream = chats
+        .ask(id, "book", turn_model(), endpoint())
+        .await
+        .unwrap();
     assert!(matches!(next(&stream).await, AnswerEvent::Started { .. }));
     assert!(matches!(next(&stream).await, AnswerEvent::Retrieved { .. }));
     assert!(matches!(next(&stream).await, AnswerEvent::Delta { .. }));
@@ -342,8 +388,14 @@ async fn cancellation_replay_and_retry_preserve_partial_answer_and_isolate_turns
             text: "🧭据".into()
         }
     );
-    assert_eq!(code(chats.ask(id, "other").await), 40902);
-    assert_eq!(code(chats.retry_last(id).await), 40902);
+    assert_eq!(
+        code(chats.ask(id, "other", turn_model(), endpoint()).await),
+        40902
+    );
+    assert_eq!(
+        code(chats.retry_last(id, turn_model(), endpoint()).await),
+        40902
+    );
     let second = chats.watch_active_turn(id).await.unwrap().unwrap();
     replay.cancel();
     assert_eq!(
@@ -355,7 +407,10 @@ async fn cancellation_replay_and_retry_preserve_partial_answer_and_isolate_turns
     assert!(partial.citations.is_empty());
     assert!(f.client.calls.lock().unwrap()[0].1.is_cancelled());
     release.send(()).unwrap();
-    let retry = chats.retry_last(id).await.unwrap();
+    let retry = chats
+        .retry_last(id, turn_model(), endpoint())
+        .await
+        .unwrap();
     second.cancel();
     assert_eq!(finish(second, 49900).await, partial);
     let done = finish(retry, 20000).await;
@@ -370,7 +425,11 @@ async fn cancel_signals_the_client_without_waiting_for_a_database_writer() {
     let f = Fixture::new();
     let (core, _, chat) = f.start().await;
     let gate = f.client.pause_after_first();
-    let stream = core.chats().ask(&chat.id, "book").await.unwrap();
+    let stream = core
+        .chats()
+        .ask(&chat.id, "book", turn_model(), endpoint())
+        .await
+        .unwrap();
     while !matches!(next(&stream).await, AnswerEvent::Delta { .. }) {}
     let db = rusqlite::Connection::open(f.dir.path().join("metadata.sqlite3")).unwrap();
     db.execute_batch("BEGIN IMMEDIATE").unwrap();
@@ -393,7 +452,11 @@ async fn checkpoint_background_expiry_and_startup_recovery_do_not_resend() {
     let (core, _, chat) = f.start().await;
     *f.client.response.lock().unwrap() = vec![delta("first【1】"), Ok(ChatEvent::Finished)];
     let release = f.client.pause_after_first();
-    let stream = core.chats().ask(&chat.id, "book").await.unwrap();
+    let stream = core
+        .chats()
+        .ask(&chat.id, "book", turn_model(), endpoint())
+        .await
+        .unwrap();
     while !matches!(next(&stream).await, AnswerEvent::CitationAdded { .. }) {}
     core.jobs().enter_background().await.unwrap();
     let db = rusqlite::Connection::open(f.dir.path().join("metadata.sqlite3")).unwrap();
@@ -421,6 +484,14 @@ async fn checkpoint_background_expiry_and_startup_recovery_do_not_resend() {
     let partial = finish(stream, 50401).await;
     assert_eq!(partial.citations.len(), 1);
     assert_eq!(partial.answer, "first[1]");
+    assert_eq!(
+        code(
+            core.chats()
+                .retry_last(&chat.id, turn_model(), endpoint())
+                .await
+        ),
+        status::NETWORK_INTERRUPTED
+    );
     drop(core);
     // Recreate the last committed checkpoint as left by a process killed before Finished.
     db.execute("UPDATE turns SET code=10200", []).unwrap();
@@ -438,7 +509,11 @@ async fn history_cursor_keeps_its_original_position_when_the_chat_moves() {
     let f = Fixture::new();
     let (core, _, older) = f.start().await;
     let lib = older.library_id.as_ref().unwrap();
-    let chat = core.chats().create_chat(lib, None).await.unwrap();
+    let chat = core
+        .chats()
+        .create_chat(lib, older.model.clone())
+        .await
+        .unwrap();
     let search = core.search().search(lib, "book", 1).await.unwrap();
     let history = core.history();
     let page = history
@@ -487,7 +562,14 @@ async fn mixed_history_and_deleted_sources_survive_reopen_and_deleted_library_is
     let (core, doc, chat) = f.start().await;
     let lib = chat.library_id.as_ref().unwrap();
     let id = &chat.id;
-    let first = finish(core.chats().ask(id, "book").await.unwrap(), 20000).await;
+    let first = finish(
+        core.chats()
+            .ask(id, "book", turn_model(), endpoint())
+            .await
+            .unwrap(),
+        20000,
+    )
+    .await;
     let search = core.search().search(lib, "book", 1).await.unwrap();
     let page = core
         .history()
@@ -518,7 +600,14 @@ async fn mixed_history_and_deleted_sources_survive_reopen_and_deleted_library_is
         "new"
     );
     core.documents().delete_documents(&[doc]).await.unwrap();
-    finish(core.chats().ask(id, "book").await.unwrap(), 40001).await;
+    finish(
+        core.chats()
+            .ask(id, "book", turn_model(), endpoint())
+            .await
+            .unwrap(),
+        40001,
+    )
+    .await;
     assert_eq!(f.client.calls.lock().unwrap().len(), 1);
     core.vector_libraries()
         .rename_library(lib, "after")
@@ -544,8 +633,14 @@ async fn mixed_history_and_deleted_sources_survive_reopen_and_deleted_library_is
     assert_eq!(detail.turns[0].answer, first.answer);
     assert_eq!(detail.turns[0].citation_spans, first.citation_spans);
     assert!(detail.turns[0].citations.iter().all(|c| c.source.is_none()));
-    assert_eq!(code(chats.ask(id, "book").await), 40303);
-    assert_eq!(code(chats.retry_last(id).await), 40303);
+    assert_eq!(
+        code(chats.ask(id, "book", turn_model(), endpoint()).await),
+        40303
+    );
+    assert_eq!(
+        code(chats.retry_last(id, turn_model(), endpoint()).await),
+        40303
+    );
     assert_eq!(code(chats.switch_model(id, chat.model).await), 40303);
     core.history().delete_chat(id).await.unwrap();
     assert_eq!(code(chats.get_chat(id).await), 40400);
@@ -556,25 +651,30 @@ async fn mixed_history_and_deleted_sources_survive_reopen_and_deleted_library_is
 }
 
 #[tokio::test]
-async fn changing_model_affects_only_next_turn_and_a_missing_model_does_not_erase_history() {
+async fn switch_pins_active_turn_and_stale_retry_preserves_history() {
     let f = Fixture::new();
     let (core, _, chat) = f.start().await;
     let chats = core.chats();
-    let providers = core.providers();
     let id = &chat.id;
-    let provider = &chat.model.provider_id;
-    let input = |window| ChatModelInput {
-        name: "short".into(),
-        context_window: Some(window),
-        max_output: Some(32),
-    };
-    let model = providers.add_model(provider, input(1)).await.unwrap();
     let selected = ModelRef {
-        provider_id: provider.clone(),
-        model_id: model.id,
+        provider_id: "second".into(),
+        model_id: "other".into(),
     };
+    let mut updated = TurnModel {
+        model_ref: selected.clone(),
+        name: "replacement".into(),
+        context_window: 1,
+        max_output: 32,
+    };
+    let mut target = endpoint();
+    target.format = ChatApiFormat::Anthropic;
+    target.base_url = "https://second.invalid".into();
+    target.api_key = REPLACEMENT_CREDENTIAL.into();
     let gate = f.client.pause_after_first();
-    let stream = chats.ask(id, "book").await.unwrap();
+    let stream = chats
+        .ask(id, "book", turn_model(), endpoint())
+        .await
+        .unwrap();
     while !matches!(next(&stream).await, AnswerEvent::Delta { .. }) {}
     assert_eq!(
         chats
@@ -587,27 +687,58 @@ async fn changing_model_affects_only_next_turn_and_a_missing_model_does_not_eras
     gate.send(()).unwrap();
     let first = finish(stream, 20000).await;
     assert_eq!(first.model, chat.model);
-    let failed = finish(chats.ask(id, "again").await.unwrap(), 40002).await;
+    let failed = finish(
+        chats
+            .ask(id, "again", updated.clone(), target.clone())
+            .await
+            .unwrap(),
+        40002,
+    )
+    .await;
     assert_eq!(failed.model, selected);
     assert_eq!(f.client.calls.lock().unwrap().len(), 1);
-    providers
-        .update_model(provider, &selected.model_id, input(8192))
-        .await
-        .unwrap();
-    providers.clear_api_key(provider).await.unwrap();
-    assert_eq!(code(chats.retry_last(id).await), 40101);
+    assert_eq!(
+        code(chats.retry_last(id, turn_model(), endpoint()).await),
+        40000
+    );
     assert_eq!(chats.get_chat(id).await.unwrap().turns[1], failed);
-    providers.set_api_key(provider, "test-token").await.unwrap();
-    let retry = finish(chats.retry_last(id).await.unwrap(), 20000).await;
+    updated.context_window = 8192;
+    let retry = finish(chats.retry_last(id, updated, target).await.unwrap(), 20000).await;
     assert_eq!(retry.model, selected);
-    assert_eq!(f.client.calls.lock().unwrap()[1].0.max_output_tokens, 32);
-    providers
-        .remove_model(provider, &selected.model_id)
-        .await
-        .unwrap();
-    assert_eq!(code(chats.ask(id, "another").await), 40402);
-    assert_eq!(chats.get_chat(id).await.unwrap().turns, [first, retry]);
-    chats.switch_model(id, chat.model).await.unwrap();
+    assert_ne!(retry.id, failed.id);
+    assert_eq!(retry.question, failed.question);
+    {
+        let calls = f.client.calls.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].0.model, "remote-model");
+        assert_eq!(calls[1].0.model, "replacement");
+        assert_eq!(calls[1].0.max_output_tokens, 32);
+    }
+    drop(chats);
+    drop(core);
+    let core = f.open().await;
+    assert!(core.chats().privacy_notice_acknowledged().await.unwrap());
+    assert_eq!(
+        core.chats().get_chat(id).await.unwrap().turns,
+        [first, retry]
+    );
+    core.chats().switch_model(id, chat.model).await.unwrap();
+    for name in ["metadata.sqlite3", "metadata.sqlite3-wal"] {
+        let path = f.dir.path().join(name);
+        if path.is_file() {
+            let bytes = std::fs::read(path).unwrap();
+            for marker in [
+                INITIAL_CREDENTIAL,
+                REPLACEMENT_CREDENTIAL,
+                "https://second.invalid",
+                "remote-model",
+            ] {
+                assert!(!bytes
+                    .windows(marker.len())
+                    .any(|chunk| chunk == marker.as_bytes()));
+            }
+        }
+    }
 }
 
 #[tokio::test]
@@ -617,31 +748,21 @@ async fn long_followup_is_lexical_only_and_trimming_never_removes_saved_turns() 
     let chats = core.chats();
     let id = &chat.id;
     let q = "book ".repeat(600);
-    let first = finish(chats.ask(id, &q).await.unwrap(), 20000).await;
-    let provider = &chat.model.provider_id;
-    let short = core
-        .providers()
-        .add_model(
-            provider,
-            ChatModelInput {
-                name: "short".into(),
-                context_window: Some(900),
-                max_output: Some(32),
-            },
-        )
-        .await
-        .unwrap();
+    let first = finish(
+        chats.ask(id, &q, turn_model(), endpoint()).await.unwrap(),
+        20000,
+    )
+    .await;
+    let mut short = turn_model();
+    short.model_ref.model_id = "short".into();
+    short.name = "short".into();
+    short.context_window = 900;
+    short.max_output = 32;
     chats
-        .switch_model(
-            id,
-            ModelRef {
-                provider_id: provider.clone(),
-                model_id: short.id,
-            },
-        )
+        .switch_model(id, short.model_ref.clone())
         .await
         .unwrap();
-    let stream = chats.ask(id, "next").await.unwrap();
+    let stream = chats.ask(id, "next", short, endpoint()).await.unwrap();
     assert!(matches!(next(&stream).await, AnswerEvent::Started { .. }));
     assert!(matches!(
         next(&stream).await,
@@ -686,9 +807,9 @@ async fn no_hits_send_empty_evidence_and_provider_failures_keep_text_without_aut
     {
         *f.client.response.lock().unwrap() = vec![delta("partial [1]【"), Err(error.clone())];
         let stream = if i == 0 {
-            core.chats().ask(id, &q).await
+            core.chats().ask(id, &q, turn_model(), endpoint()).await
         } else {
-            core.chats().retry_last(id).await
+            core.chats().retry_last(id, turn_model(), endpoint()).await
         }
         .unwrap();
         assert!(matches!(next(&stream).await, AnswerEvent::Started { .. }));
@@ -715,7 +836,11 @@ async fn deleting_a_document_redacts_unread_citation_and_finished_events() {
     let f = Fixture::new();
     let (core, doc, chat) = f.start().await;
     let gate = f.client.pause_after_first();
-    let stream = core.chats().ask(&chat.id, "book").await.unwrap();
+    let stream = core
+        .chats()
+        .ask(&chat.id, "book", turn_model(), endpoint())
+        .await
+        .unwrap();
     while !matches!(next(&stream).await, AnswerEvent::Delta { .. }) {}
     let unread = core
         .chats()
@@ -749,7 +874,11 @@ async fn deleting_a_document_mid_stream_clears_both_already_cited_and_later_sour
         Ok(ChatEvent::Finished),
     ];
     let gate = f.client.pause_after_first();
-    let stream = core.chats().ask(&chat.id, "book").await.unwrap();
+    let stream = core
+        .chats()
+        .ask(&chat.id, "book", turn_model(), endpoint())
+        .await
+        .unwrap();
     while !matches!(next(&stream).await, AnswerEvent::CitationAdded { .. }) {}
     core.documents().delete_documents(&[doc]).await.unwrap();
     gate.send(()).unwrap();
@@ -769,14 +898,20 @@ async fn separate_chats_run_concurrently_and_stop_or_delete_cancels_only_its_own
     let (core, _, chat) = f.start().await;
     let chats = core.chats();
     let other = chats
-        .create_chat(chat.library_id.as_ref().unwrap(), None)
+        .create_chat(chat.library_id.as_ref().unwrap(), chat.model.clone())
         .await
         .unwrap();
     let gate = f.client.pause_after_first();
-    let first = chats.ask(&chat.id, "book").await.unwrap();
+    let first = chats
+        .ask(&chat.id, "book", turn_model(), endpoint())
+        .await
+        .unwrap();
     while !matches!(next(&first).await, AnswerEvent::Delta { .. }) {}
     let gate2 = f.client.pause_after_first();
-    let second = chats.ask(&other.id, "book").await.unwrap();
+    let second = chats
+        .ask(&other.id, "book", turn_model(), endpoint())
+        .await
+        .unwrap();
     while !matches!(next(&second).await, AnswerEvent::Delta { .. }) {}
     chats.stop(&chat.id).await.unwrap();
     let partial = finish(first, 49900).await;
@@ -806,7 +941,11 @@ async fn cancellation_during_retrieval_never_starts_a_remote_request() {
             Ok(())
         }));
     let (core, _, chat) = f.start().await;
-    let stream = core.chats().ask(&chat.id, "book").await.unwrap();
+    let stream = core
+        .chats()
+        .ask(&chat.id, "book", turn_model(), endpoint())
+        .await
+        .unwrap();
     let token = tokio::time::timeout(WAIT, waiting).await.unwrap().unwrap();
     core.chats().stop(&chat.id).await.unwrap();
     assert!(token.is_cancelled());
@@ -838,7 +977,14 @@ async fn failed_write(operation: &str) {
                       BEGIN SELECT RAISE(ABORT,'failed write'); END;"
     ))
     .unwrap();
-    let turn = finish(core.chats().ask(&chat.id, "book").await.unwrap(), 50000).await;
+    let turn = finish(
+        core.chats()
+            .ask(&chat.id, "book", turn_model(), endpoint())
+            .await
+            .unwrap(),
+        50000,
+    )
+    .await;
     assert!(!turn.answer.is_empty());
     let saved = core
         .chats()
@@ -856,7 +1002,14 @@ async fn failed_write(operation: &str) {
         .unwrap()
         .is_none());
     db.execute_batch("DROP TRIGGER fail_answer").unwrap();
-    let retry = finish(core.chats().retry_last(&chat.id).await.unwrap(), 20000).await;
+    let retry = finish(
+        core.chats()
+            .retry_last(&chat.id, turn_model(), endpoint())
+            .await
+            .unwrap(),
+        20000,
+    )
+    .await;
     assert_ne!(retry.id, saved.id);
     assert_eq!(
         core.chats().get_chat(&chat.id).await.unwrap().turns,

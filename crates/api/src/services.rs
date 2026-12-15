@@ -1,4 +1,4 @@
-//! 九组服务与流对象（api-v0.md §2～§11）的 Fake 实现
+//! 八组服务与流对象（api-v0.md §2～§11）的 Fake 实现
 
 use std::collections::HashSet;
 use std::io::Write;
@@ -15,7 +15,7 @@ use crate::adapters::{AdapterError, FileSource, FolderSource};
 use crate::error::{fail, CoreError, CoreResult, Status};
 use crate::state::*;
 use crate::types::*;
-use crate::validation::{BaseUrl, Limit, ModelInput, Name, ValidPage};
+use crate::validation::{Limit, Name, ValidPage};
 
 /// 适配器是阻塞调用，放到 core 自己的阻塞线程池里（§13.2 第 1 条）
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
@@ -46,4 +46,3 @@ include!("services/chats.rs");
 include!("services/history.rs");
 include!("services/embedding_models.rs");
 include!("services/jobs.rs");
-include!("services/providers.rs");

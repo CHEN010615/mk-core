@@ -14,7 +14,6 @@ import uniffi.mkcore.BackgroundWork
 import uniffi.mkcore.FileSource
 import uniffi.mkcore.FolderEntry
 import uniffi.mkcore.FolderSource
-import uniffi.mkcore.SecretStore
 import uniffi.mkcore.SourceResolver
 
 private const val NOT_FOUND = 40400u
@@ -116,34 +115,15 @@ internal class Adapters(spec: JsonObject, fixtures: Path) {
     private val folders = spec.getAsJsonObject("folders")?.entrySet().orEmpty().associate { (key, item) ->
         key to FolderFixture(item.asJsonObject, files)
     }
-    private val secretError = spec.optionalAdapterCode("secret_error")
-    private val secrets = ConcurrentHashMap<String, String>()
     private val scheduled = ConcurrentHashMap.newKeySet<BackgroundWork>()
     private val released = ConcurrentHashMap.newKeySet<String>()
     val dataDirName = spec.optString("data_dir_name") ?: "data"
 
     init {
-        spec.checkKeys("files", "folders", "secret_error", "data_dir_name")
+        spec.checkKeys("files", "folders", "data_dir_name")
         val path = Path.of(dataDirName)
         require(dataDirName !in listOf("", ".", "..") && path.fileName == path) {
             "data_dir_name must be a single directory name"
-        }
-    }
-
-    val secretStore = object : SecretStore {
-        override fun get(key: String) = secrets[key]
-
-        override fun set(key: String, value: String) {
-            secrets[key] = value
-        }
-
-        override fun delete(key: String) {
-            secrets.remove(key)
-        }
-
-        override fun listKeys(): List<String> {
-            if (secretError != null) throw AdapterException.Failure(secretError)
-            return secrets.keys.sorted()
         }
     }
 

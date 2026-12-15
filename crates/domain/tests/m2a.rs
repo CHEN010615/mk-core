@@ -1,3 +1,5 @@
+#[path = "support/chat.rs"]
+mod chat;
 #[path = "support/inputs.rs"]
 mod inputs;
 mod support;
@@ -23,7 +25,7 @@ async fn open(path: &Path, index: Arc<dyn IndexStore>, embedding: EmbeddingConfi
     Core::open(
         Config {
             data_dir: path.to_owned(),
-            chat: support::chat(),
+            chat_client: chat::client(),
             max_threads: 2,
             embedding,
         },
@@ -730,7 +732,7 @@ async fn deleting_a_document_during_inference_cannot_publish_its_batch() {
 
 #[tokio::test]
 async fn older_schemas_are_rejected_without_overwriting_metadata() {
-    for version in [2, 3, 4, 5, 6] {
+    for version in [2, 3, 4, 5, 6, 7] {
         let dir = tempfile::tempdir().unwrap();
         let metadata = dir.path().join("metadata.sqlite3");
         let db = rusqlite::Connection::open(&metadata).unwrap();
@@ -746,7 +748,7 @@ async fn older_schemas_are_rejected_without_overwriting_metadata() {
         let error = Core::open(
             Config {
                 data_dir: dir.path().to_owned(),
-                chat: support::chat(),
+                chat_client: chat::client(),
                 max_threads: 1,
                 embedding: config(response(GGUF)),
             },
@@ -1167,7 +1169,7 @@ async fn invalid_model_job_status_is_rejected_before_recovering_other_checkpoint
     let error = Core::open(
         Config {
             data_dir: dir.path().to_owned(),
-            chat: support::chat(),
+            chat_client: chat::client(),
             max_threads: 1,
             embedding: config(response(GGUF)),
         },
@@ -1283,7 +1285,7 @@ async fn preload_does_not_wait_for_the_only_permit_while_the_model_downloads() {
     let core = Core::open(
         Config {
             data_dir: dir.path().to_owned(),
-            chat: support::chat(),
+            chat_client: chat::client(),
             max_threads: 1,
             embedding: embedding(
                 Arc::new(FakeEmbedderFactory),

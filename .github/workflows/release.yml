@@ -46,10 +46,15 @@ jobs:
         with:
           persist-credentials: false
       - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
       - name: 构建并测量 iOS 产物
         run: |
           xcodebuild -version
-          scripts/build-ios-release.sh "$VERSION" "$RUNNER_TEMP/ios-release"
+          python3 -m pip install cmake==4.5.1 ninja==1.13.2
+          scripts/build-ios-release.sh "$VERSION" "$RUNNER_TEMP/ios-release" fake
+          scripts/build-ios-release.sh "$VERSION" "$RUNNER_TEMP/ios-release" real
       - uses: actions/upload-artifact@v4
         with:
           name: ios-release
@@ -58,6 +63,10 @@ jobs:
             ${{ runner.temp }}/ios-release/MKCoreFake.xcframework.zip.sha256
             ${{ runner.temp }}/ios-release/ios-debug-symbols.zip
             ${{ runner.temp }}/ios-release/ios-sizes.md
+            ${{ runner.temp }}/ios-release/MKCore.xcframework.zip
+            ${{ runner.temp }}/ios-release/MKCore.xcframework.zip.sha256
+            ${{ runner.temp }}/ios-release/ios-real-debug-symbols.zip
+            ${{ runner.temp }}/ios-release/ios-real-sizes.md
           if-no-files-found: error
 
   android:
@@ -121,16 +130,25 @@ jobs:
           scripts/check-release-version.sh "$VERSION"
           cd "$RUNNER_TEMP/core-release"
           test -s ios-sizes.md
+          test -s ios-real-sizes.md
           test -s android-sizes.md
-          sha256sum -c MKCoreFake.xcframework.zip.sha256
-          unzip -tq MKCoreFake.xcframework.zip
+          for archive in MKCoreFake.xcframework.zip MKCore.xcframework.zip; do
+            sha256sum -c "$archive.sha256"
+            unzip -tq "$archive"
+          done
           unzip -tq "core-fake-$VERSION.aar"
-          for archive in ios-debug-symbols.zip android-debug-symbols.zip; do
+          for archive in ios-debug-symbols.zip ios-real-debug-symbols.zip android-debug-symbols.zip; do
             unzip -tq "$archive"
             sha256sum "$archive" > "$archive.sha256"
           done
           {
+            printf 'iOS 真实版选择 `MKCore`，模拟版选择 `MKCoreFake`。同一进程只链接一个产品。Android 提供 `core-fake`。\n\n'
+            if [[ "$VERSION" == 0.3.0 ]]; then
+              printf '本次包含破坏性变更。App 负责厂商、模型和密钥，问答、重试和连接测试按次传入配置与独立 API Key。旧 Fake 配置可一次性导入，密钥需重新输入。\n\n'
+            fi
             printf '## 产物体积\n\n'
+            cat ios-real-sizes.md
+            printf '\n'
             cat ios-sizes.md
             printf '\n'
             cat android-sizes.md
@@ -141,22 +159,24 @@ jobs:
           } > release-notes.md
       - name: 写入 SwiftPM 校验和并打 tag
         run: |
-          export SWIFTPM_CHECKSUM
-          SWIFTPM_CHECKSUM=$(sha256sum "$RUNNER_TEMP/core-release/MKCoreFake.xcframework.zip" | cut -d' ' -f1)
           python3 - <<'PY'
+          import hashlib
           import os
           from pathlib import Path
 
           manifest = Path("Package.swift")
           version = os.environ["VERSION"]
-          checksum = os.environ["SWIFTPM_CHECKSUM"]
-          old = 'let fakeBinary = Target.binaryTarget(name: "MKCoreFakeNative", path: "dist/MKCoreFake.xcframework")'
-          url = f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/releases/download/v{version}/MKCoreFake.xcframework.zip"
-          new = f'let fakeBinary = Target.binaryTarget(name: "MKCoreFakeNative", url: "{url}", checksum: "{checksum}")'
+          output = Path(os.environ["RUNNER_TEMP"]) / "core-release"
           text = manifest.read_text()
-          if text.count(old) != 1:
-              raise SystemExit("Package.swift missing the local binaryTarget")
-          manifest.write_text(text.replace(old, new, 1))
+          for product in ("MKCore", "MKCoreFake"):
+              archive = output / f"{product}.xcframework.zip"
+              checksum = hashlib.sha256(archive.read_bytes()).hexdigest()
+              url = f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/releases/download/v{version}/{archive.name}"
+              old = f'name: "{product}Native", path: "dist/{product}.xcframework"'
+              if text.count(old) != 1:
+                  raise SystemExit(f"Expected one local binaryTarget for {product}")
+              text = text.replace(old, f'name: "{product}Native", url: "{url}", checksum: "{checksum}"')
+          manifest.write_text(text)
           PY
           git add Package.swift
           git -c user.name='github-actions[bot]' \
@@ -178,7 +198,9 @@ jobs:
           gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "v$VERSION" --notes-file release-notes.md "${release_flags[@]}" \
             MKCoreFake.xcframework.zip MKCoreFake.xcframework.zip.sha256 \
+            MKCore.xcframework.zip MKCore.xcframework.zip.sha256 \
             ios-debug-symbols.zip ios-debug-symbols.zip.sha256 \
+            ios-real-debug-symbols.zip ios-real-debug-symbols.zip.sha256 \
             android-debug-symbols.zip android-debug-symbols.zip.sha256
       - name: 发布同一份 AAR 到 GitHub Packages
         env:

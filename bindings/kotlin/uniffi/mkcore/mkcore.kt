@@ -751,18 +751,6 @@ internal interface UniffiCallbackInterfaceFolderSourceMethod3 : com.sun.jna.Call
 internal interface UniffiCallbackInterfaceFolderSourceMethod4 : com.sun.jna.Callback {
     fun callback(`uniffiHandle`: Long,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
 }
-internal interface UniffiCallbackInterfaceSecretStoreMethod0 : com.sun.jna.Callback {
-    fun callback(`uniffiHandle`: Long,`key`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
-}
-internal interface UniffiCallbackInterfaceSecretStoreMethod1 : com.sun.jna.Callback {
-    fun callback(`uniffiHandle`: Long,`key`: RustBuffer.ByValue,`value`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
-}
-internal interface UniffiCallbackInterfaceSecretStoreMethod2 : com.sun.jna.Callback {
-    fun callback(`uniffiHandle`: Long,`key`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
-}
-internal interface UniffiCallbackInterfaceSecretStoreMethod3 : com.sun.jna.Callback {
-    fun callback(`uniffiHandle`: Long,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
-}
 internal interface UniffiCallbackInterfaceSourceResolverMethod0 : com.sun.jna.Callback {
     fun callback(`uniffiHandle`: Long,`token`: RustBuffer.ByValue,`uniffiOutReturn`: LongByReference,uniffiCallStatus: UniffiRustCallStatus,)
 }
@@ -856,34 +844,6 @@ internal open class UniffiVTableCallbackInterfaceFolderSource(
     }
 
 }
-@Structure.FieldOrder("uniffiFree", "uniffiClone", "get", "set", "delete", "listKeys")
-internal open class UniffiVTableCallbackInterfaceSecretStore(
-    @JvmField internal var `uniffiFree`: UniffiCallbackInterfaceFree? = null,
-    @JvmField internal var `uniffiClone`: UniffiCallbackInterfaceClone? = null,
-    @JvmField internal var `get`: UniffiCallbackInterfaceSecretStoreMethod0? = null,
-    @JvmField internal var `set`: UniffiCallbackInterfaceSecretStoreMethod1? = null,
-    @JvmField internal var `delete`: UniffiCallbackInterfaceSecretStoreMethod2? = null,
-    @JvmField internal var `listKeys`: UniffiCallbackInterfaceSecretStoreMethod3? = null,
-) : Structure() {
-    class UniffiByValue(
-        `uniffiFree`: UniffiCallbackInterfaceFree? = null,
-        `uniffiClone`: UniffiCallbackInterfaceClone? = null,
-        `get`: UniffiCallbackInterfaceSecretStoreMethod0? = null,
-        `set`: UniffiCallbackInterfaceSecretStoreMethod1? = null,
-        `delete`: UniffiCallbackInterfaceSecretStoreMethod2? = null,
-        `listKeys`: UniffiCallbackInterfaceSecretStoreMethod3? = null,
-    ): UniffiVTableCallbackInterfaceSecretStore(`uniffiFree`,`uniffiClone`,`get`,`set`,`delete`,`listKeys`,), Structure.ByValue
-
-   internal fun uniffiSetValue(other: UniffiVTableCallbackInterfaceSecretStore) {
-        `uniffiFree` = other.`uniffiFree`
-        `uniffiClone` = other.`uniffiClone`
-        `get` = other.`get`
-        `set` = other.`set`
-        `delete` = other.`delete`
-        `listKeys` = other.`listKeys`
-    }
-
-}
 @Structure.FieldOrder("uniffiFree", "uniffiClone", "resolveFile", "resolveFolder", "release")
 internal open class UniffiVTableCallbackInterfaceSourceResolver(
     @JvmField internal var `uniffiFree`: UniffiCallbackInterfaceFree? = null,
@@ -962,14 +922,6 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_mkcore_checksum_method_foldersource_finish(
     ): Int
-    external fun uniffi_mkcore_checksum_method_secretstore_get(
-    ): Int
-    external fun uniffi_mkcore_checksum_method_secretstore_set(
-    ): Int
-    external fun uniffi_mkcore_checksum_method_secretstore_delete(
-    ): Int
-    external fun uniffi_mkcore_checksum_method_secretstore_list_keys(
-    ): Int
     external fun uniffi_mkcore_checksum_method_sourceresolver_resolve_file(
     ): Int
     external fun uniffi_mkcore_checksum_method_sourceresolver_resolve_folder(
@@ -984,11 +936,17 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_mkcore_checksum_method_changestream_next(
     ): Int
+    external fun uniffi_mkcore_checksum_method_chatservice_acknowledge_privacy_notice(
+    ): Int
     external fun uniffi_mkcore_checksum_method_chatservice_ask(
     ): Int
     external fun uniffi_mkcore_checksum_method_chatservice_create_chat(
     ): Int
+    external fun uniffi_mkcore_checksum_method_chatservice_fits_rag(
+    ): Int
     external fun uniffi_mkcore_checksum_method_chatservice_get_chat(
+    ): Int
+    external fun uniffi_mkcore_checksum_method_chatservice_privacy_notice_acknowledged(
     ): Int
     external fun uniffi_mkcore_checksum_method_chatservice_rename_chat(
     ): Int
@@ -997,6 +955,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_mkcore_checksum_method_chatservice_stop(
     ): Int
     external fun uniffi_mkcore_checksum_method_chatservice_switch_model(
+    ): Int
+    external fun uniffi_mkcore_checksum_method_chatservice_test_connection(
     ): Int
     external fun uniffi_mkcore_checksum_method_chatservice_watch_active_turn(
     ): Int
@@ -1013,8 +973,6 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_mkcore_checksum_method_core_jobs(
     ): Int
     external fun uniffi_mkcore_checksum_method_core_libraries(
-    ): Int
-    external fun uniffi_mkcore_checksum_method_core_providers(
     ): Int
     external fun uniffi_mkcore_checksum_method_core_search(
     ): Int
@@ -1090,34 +1048,6 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_mkcore_checksum_method_jobstream_next(
     ): Int
-    external fun uniffi_mkcore_checksum_method_providerservice_acknowledge_privacy_notice(
-    ): Int
-    external fun uniffi_mkcore_checksum_method_providerservice_add_model(
-    ): Int
-    external fun uniffi_mkcore_checksum_method_providerservice_clear_api_key(
-    ): Int
-    external fun uniffi_mkcore_checksum_method_providerservice_create_custom_provider(
-    ): Int
-    external fun uniffi_mkcore_checksum_method_providerservice_default_model(
-    ): Int
-    external fun uniffi_mkcore_checksum_method_providerservice_delete_custom_provider(
-    ): Int
-    external fun uniffi_mkcore_checksum_method_providerservice_list_providers(
-    ): Int
-    external fun uniffi_mkcore_checksum_method_providerservice_privacy_notice_acknowledged(
-    ): Int
-    external fun uniffi_mkcore_checksum_method_providerservice_remove_model(
-    ): Int
-    external fun uniffi_mkcore_checksum_method_providerservice_set_api_key(
-    ): Int
-    external fun uniffi_mkcore_checksum_method_providerservice_set_default_model(
-    ): Int
-    external fun uniffi_mkcore_checksum_method_providerservice_test_connection(
-    ): Int
-    external fun uniffi_mkcore_checksum_method_providerservice_update_custom_provider(
-    ): Int
-    external fun uniffi_mkcore_checksum_method_providerservice_update_model(
-    ): Int
     external fun uniffi_mkcore_checksum_method_searchservice_search(
     ): Int
     external fun uniffi_mkcore_checksum_method_vectorlibraryservice_add_members(
@@ -1156,7 +1086,6 @@ internal object UniffiLib {
         uniffiCallbackInterfaceBackgroundScheduler.register(this)
         uniffiCallbackInterfaceFileSource.register(this)
         uniffiCallbackInterfaceFolderSource.register(this)
-        uniffiCallbackInterfaceSecretStore.register(this)
         uniffiCallbackInterfaceSourceResolver.register(this)
         
     }
@@ -1204,20 +1133,6 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_mkcore_fn_method_foldersource_finish(`ptr`: Long,uniffi_out_err: Pointer, 
     ): Unit
-    external fun uniffi_mkcore_fn_clone_secretstore(`handle`: Long,uniffi_out_err: Pointer, 
-    ): Long
-    external fun uniffi_mkcore_fn_free_secretstore(`handle`: Long,uniffi_out_err: Pointer, 
-    ): Unit
-    external fun uniffi_mkcore_fn_init_callback_vtable_secretstore(`vtable`: UniffiVTableCallbackInterfaceSecretStore,
-    ): Unit
-    external fun uniffi_mkcore_fn_method_secretstore_get(`ptr`: Long,`key`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
-    ): RustBuffer.ByValue
-    external fun uniffi_mkcore_fn_method_secretstore_set(`ptr`: Long,`key`: RustBuffer.ByValue,`value`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
-    ): Unit
-    external fun uniffi_mkcore_fn_method_secretstore_delete(`ptr`: Long,`key`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
-    ): Unit
-    external fun uniffi_mkcore_fn_method_secretstore_list_keys(`ptr`: Long,uniffi_out_err: Pointer, 
-    ): RustBuffer.ByValue
     external fun uniffi_mkcore_fn_clone_sourceresolver(`handle`: Long,uniffi_out_err: Pointer, 
     ): Long
     external fun uniffi_mkcore_fn_free_sourceresolver(`handle`: Long,uniffi_out_err: Pointer, 
@@ -1250,19 +1165,27 @@ internal object UniffiLib {
     ): Long
     external fun uniffi_mkcore_fn_free_chatservice(`handle`: Long,uniffi_out_err: Pointer, 
     ): Unit
-    external fun uniffi_mkcore_fn_method_chatservice_ask(`ptr`: Long,`id`: RustBuffer.ByValue,`question`: RustBuffer.ByValue,
+    external fun uniffi_mkcore_fn_method_chatservice_acknowledge_privacy_notice(`ptr`: Long,
+    ): Long
+    external fun uniffi_mkcore_fn_method_chatservice_ask(`ptr`: Long,`id`: RustBuffer.ByValue,`question`: RustBuffer.ByValue,`config`: RustBuffer.ByValue,`apiKey`: RustBuffer.ByValue,
     ): Long
     external fun uniffi_mkcore_fn_method_chatservice_create_chat(`ptr`: Long,`libraryId`: RustBuffer.ByValue,`model`: RustBuffer.ByValue,
     ): Long
+    external fun uniffi_mkcore_fn_method_chatservice_fits_rag(`ptr`: Long,`contextWindow`: Int,`maxOutput`: Int,uniffi_out_err: Pointer, 
+    ): Byte
     external fun uniffi_mkcore_fn_method_chatservice_get_chat(`ptr`: Long,`id`: RustBuffer.ByValue,
+    ): Long
+    external fun uniffi_mkcore_fn_method_chatservice_privacy_notice_acknowledged(`ptr`: Long,
     ): Long
     external fun uniffi_mkcore_fn_method_chatservice_rename_chat(`ptr`: Long,`id`: RustBuffer.ByValue,`title`: RustBuffer.ByValue,
     ): Long
-    external fun uniffi_mkcore_fn_method_chatservice_retry_last(`ptr`: Long,`id`: RustBuffer.ByValue,
+    external fun uniffi_mkcore_fn_method_chatservice_retry_last(`ptr`: Long,`id`: RustBuffer.ByValue,`config`: RustBuffer.ByValue,`apiKey`: RustBuffer.ByValue,
     ): Long
     external fun uniffi_mkcore_fn_method_chatservice_stop(`ptr`: Long,`id`: RustBuffer.ByValue,
     ): Long
     external fun uniffi_mkcore_fn_method_chatservice_switch_model(`ptr`: Long,`id`: RustBuffer.ByValue,`model`: RustBuffer.ByValue,
+    ): Long
+    external fun uniffi_mkcore_fn_method_chatservice_test_connection(`ptr`: Long,`target`: RustBuffer.ByValue,`apiKey`: RustBuffer.ByValue,
     ): Long
     external fun uniffi_mkcore_fn_method_chatservice_watch_active_turn(`ptr`: Long,`id`: RustBuffer.ByValue,
     ): Long
@@ -1283,8 +1206,6 @@ internal object UniffiLib {
     external fun uniffi_mkcore_fn_method_core_jobs(`ptr`: Long,uniffi_out_err: Pointer, 
     ): Long
     external fun uniffi_mkcore_fn_method_core_libraries(`ptr`: Long,uniffi_out_err: Pointer, 
-    ): Long
-    external fun uniffi_mkcore_fn_method_core_providers(`ptr`: Long,uniffi_out_err: Pointer, 
     ): Long
     external fun uniffi_mkcore_fn_method_core_search(`ptr`: Long,uniffi_out_err: Pointer, 
     ): Long
@@ -1384,38 +1305,6 @@ internal object UniffiLib {
     ): Unit
     external fun uniffi_mkcore_fn_method_jobstream_next(`ptr`: Long,
     ): Long
-    external fun uniffi_mkcore_fn_clone_providerservice(`handle`: Long,uniffi_out_err: Pointer, 
-    ): Long
-    external fun uniffi_mkcore_fn_free_providerservice(`handle`: Long,uniffi_out_err: Pointer, 
-    ): Unit
-    external fun uniffi_mkcore_fn_method_providerservice_acknowledge_privacy_notice(`ptr`: Long,
-    ): Long
-    external fun uniffi_mkcore_fn_method_providerservice_add_model(`ptr`: Long,`id`: RustBuffer.ByValue,`input`: RustBuffer.ByValue,
-    ): Long
-    external fun uniffi_mkcore_fn_method_providerservice_clear_api_key(`ptr`: Long,`id`: RustBuffer.ByValue,
-    ): Long
-    external fun uniffi_mkcore_fn_method_providerservice_create_custom_provider(`ptr`: Long,`input`: RustBuffer.ByValue,
-    ): Long
-    external fun uniffi_mkcore_fn_method_providerservice_default_model(`ptr`: Long,
-    ): Long
-    external fun uniffi_mkcore_fn_method_providerservice_delete_custom_provider(`ptr`: Long,`id`: RustBuffer.ByValue,
-    ): Long
-    external fun uniffi_mkcore_fn_method_providerservice_list_providers(`ptr`: Long,
-    ): Long
-    external fun uniffi_mkcore_fn_method_providerservice_privacy_notice_acknowledged(`ptr`: Long,
-    ): Long
-    external fun uniffi_mkcore_fn_method_providerservice_remove_model(`ptr`: Long,`id`: RustBuffer.ByValue,`modelId`: RustBuffer.ByValue,
-    ): Long
-    external fun uniffi_mkcore_fn_method_providerservice_set_api_key(`ptr`: Long,`id`: RustBuffer.ByValue,`key`: RustBuffer.ByValue,
-    ): Long
-    external fun uniffi_mkcore_fn_method_providerservice_set_default_model(`ptr`: Long,`model`: RustBuffer.ByValue,
-    ): Long
-    external fun uniffi_mkcore_fn_method_providerservice_test_connection(`ptr`: Long,`test`: RustBuffer.ByValue,
-    ): Long
-    external fun uniffi_mkcore_fn_method_providerservice_update_custom_provider(`ptr`: Long,`id`: RustBuffer.ByValue,`input`: RustBuffer.ByValue,
-    ): Long
-    external fun uniffi_mkcore_fn_method_providerservice_update_model(`ptr`: Long,`id`: RustBuffer.ByValue,`modelId`: RustBuffer.ByValue,`input`: RustBuffer.ByValue,
-    ): Long
     external fun uniffi_mkcore_fn_clone_searchservice(`handle`: Long,uniffi_out_err: Pointer, 
     ): Long
     external fun uniffi_mkcore_fn_free_searchservice(`handle`: Long,uniffi_out_err: Pointer, 
@@ -1444,7 +1333,7 @@ internal object UniffiLib {
     ): Long
     external fun uniffi_mkcore_fn_func_core_version(uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_mkcore_fn_func_open_core(`config`: RustBuffer.ByValue,`secretStore`: Long,`backgroundScheduler`: Long,`sourceResolver`: Long,
+    external fun uniffi_mkcore_fn_func_open_core(`config`: RustBuffer.ByValue,`backgroundScheduler`: Long,`sourceResolver`: Long,
     ): Long
     external fun ffi_mkcore_rustbuffer_alloc(`size`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
@@ -1568,7 +1457,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_mkcore_checksum_func_core_version() and 0xFFFF) != 51292) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_mkcore_checksum_func_open_core() and 0xFFFF) != 51276) {
+    if ((lib.uniffi_mkcore_checksum_func_open_core() and 0xFFFF) != 6976) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_mkcore_checksum_method_backgroundscheduler_request_run() and 0xFFFF) != 1507) {
@@ -1607,18 +1496,6 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_mkcore_checksum_method_foldersource_finish() and 0xFFFF) != 2468) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_mkcore_checksum_method_secretstore_get() and 0xFFFF) != 30011) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
-    if ((lib.uniffi_mkcore_checksum_method_secretstore_set() and 0xFFFF) != 36124) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
-    if ((lib.uniffi_mkcore_checksum_method_secretstore_delete() and 0xFFFF) != 56010) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
-    if ((lib.uniffi_mkcore_checksum_method_secretstore_list_keys() and 0xFFFF) != 13622) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
     if ((lib.uniffi_mkcore_checksum_method_sourceresolver_resolve_file() and 0xFFFF) != 65461) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1640,25 +1517,37 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_mkcore_checksum_method_changestream_next() and 0xFFFF) != 30562) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_mkcore_checksum_method_chatservice_ask() and 0xFFFF) != 14487) {
+    if ((lib.uniffi_mkcore_checksum_method_chatservice_acknowledge_privacy_notice() and 0xFFFF) != 14080) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_mkcore_checksum_method_chatservice_create_chat() and 0xFFFF) != 897) {
+    if ((lib.uniffi_mkcore_checksum_method_chatservice_ask() and 0xFFFF) != 38858) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_mkcore_checksum_method_chatservice_create_chat() and 0xFFFF) != 926) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_mkcore_checksum_method_chatservice_fits_rag() and 0xFFFF) != 48739) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_mkcore_checksum_method_chatservice_get_chat() and 0xFFFF) != 23524) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_mkcore_checksum_method_chatservice_privacy_notice_acknowledged() and 0xFFFF) != 13346) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_mkcore_checksum_method_chatservice_rename_chat() and 0xFFFF) != 62486) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_mkcore_checksum_method_chatservice_retry_last() and 0xFFFF) != 59219) {
+    if ((lib.uniffi_mkcore_checksum_method_chatservice_retry_last() and 0xFFFF) != 44848) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_mkcore_checksum_method_chatservice_stop() and 0xFFFF) != 58117) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_mkcore_checksum_method_chatservice_switch_model() and 0xFFFF) != 59802) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_mkcore_checksum_method_chatservice_test_connection() and 0xFFFF) != 61790) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_mkcore_checksum_method_chatservice_watch_active_turn() and 0xFFFF) != 57845) {
@@ -1683,9 +1572,6 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_mkcore_checksum_method_core_libraries() and 0xFFFF) != 47078) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
-    if ((lib.uniffi_mkcore_checksum_method_core_providers() and 0xFFFF) != 26030) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_mkcore_checksum_method_core_search() and 0xFFFF) != 40241) {
@@ -1797,48 +1683,6 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_mkcore_checksum_method_jobstream_next() and 0xFFFF) != 42127) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
-    if ((lib.uniffi_mkcore_checksum_method_providerservice_acknowledge_privacy_notice() and 0xFFFF) != 59575) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
-    if ((lib.uniffi_mkcore_checksum_method_providerservice_add_model() and 0xFFFF) != 41204) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
-    if ((lib.uniffi_mkcore_checksum_method_providerservice_clear_api_key() and 0xFFFF) != 62833) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
-    if ((lib.uniffi_mkcore_checksum_method_providerservice_create_custom_provider() and 0xFFFF) != 38736) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
-    if ((lib.uniffi_mkcore_checksum_method_providerservice_default_model() and 0xFFFF) != 61158) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
-    if ((lib.uniffi_mkcore_checksum_method_providerservice_delete_custom_provider() and 0xFFFF) != 12719) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
-    if ((lib.uniffi_mkcore_checksum_method_providerservice_list_providers() and 0xFFFF) != 13817) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
-    if ((lib.uniffi_mkcore_checksum_method_providerservice_privacy_notice_acknowledged() and 0xFFFF) != 47229) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
-    if ((lib.uniffi_mkcore_checksum_method_providerservice_remove_model() and 0xFFFF) != 34803) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
-    if ((lib.uniffi_mkcore_checksum_method_providerservice_set_api_key() and 0xFFFF) != 49026) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
-    if ((lib.uniffi_mkcore_checksum_method_providerservice_set_default_model() and 0xFFFF) != 22013) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
-    if ((lib.uniffi_mkcore_checksum_method_providerservice_test_connection() and 0xFFFF) != 12664) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
-    if ((lib.uniffi_mkcore_checksum_method_providerservice_update_custom_provider() and 0xFFFF) != 41876) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
-    if ((lib.uniffi_mkcore_checksum_method_providerservice_update_model() and 0xFFFF) != 55442) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_mkcore_checksum_method_searchservice_search() and 0xFFFF) != 20848) {
@@ -3319,22 +3163,27 @@ public object FfiConverterTypeChangeStream: FfiConverter<ChangeStream, Long> {
 
 public interface ChatServiceInterface {
     
-    suspend fun `ask`(`id`: kotlin.String, `question`: kotlin.String): AnswerStream
+    suspend fun `acknowledgePrivacyNotice`()
     
-    suspend fun `createChat`(`libraryId`: kotlin.String, `model`: ModelRef?): ChatSummary
+    suspend fun `ask`(`id`: kotlin.String, `question`: kotlin.String, `config`: ChatConfig, `apiKey`: kotlin.String): AnswerStream
+    
+    suspend fun `createChat`(`libraryId`: kotlin.String, `model`: ModelRef): ChatSummary
+    
+    fun `fitsRag`(`contextWindow`: kotlin.Int, `maxOutput`: kotlin.Int): kotlin.Boolean
     
     suspend fun `getChat`(`id`: kotlin.String): ChatDetail
     
+    suspend fun `privacyNoticeAcknowledged`(): kotlin.Boolean
+    
     suspend fun `renameChat`(`id`: kotlin.String, `title`: kotlin.String): ChatSummary
     
-    /**
-     * 只能用于已停止或失败的最后一轮。
-     */
-    suspend fun `retryLast`(`id`: kotlin.String): AnswerStream
+    suspend fun `retryLast`(`id`: kotlin.String, `config`: ChatConfig, `apiKey`: kotlin.String): AnswerStream
     
     suspend fun `stop`(`id`: kotlin.String)
     
     suspend fun `switchModel`(`id`: kotlin.String, `model`: ModelRef): ChatSummary
+    
+    suspend fun `testConnection`(`target`: ChatTarget, `apiKey`: kotlin.String): ConnectionTestResult
     
     /**
      * 重新接上正在生成的回答：先发 Started 和包含已生成全部文本的 Delta
@@ -3453,7 +3302,29 @@ open class ChatService: Disposable, AutoCloseable, ChatServiceInterface
     
     @Throws(CoreException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `ask`(`id`: kotlin.String, `question`: kotlin.String) : AnswerStream {
+    override suspend fun `acknowledgePrivacyNotice`() {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_mkcore_fn_method_chatservice_acknowledge_privacy_notice(
+                uniffiHandle,
+                
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_mkcore_rust_future_poll_void(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_mkcore_rust_future_complete_void(future, continuation) },
+        { future -> UniffiLib.ffi_mkcore_rust_future_free_void(future) },
+        // lift function
+        { },
+        
+        // Error FFI converter
+        CoreException.ErrorHandler,
+    )
+    }
+
+    
+    @Throws(CoreException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `ask`(`id`: kotlin.String, `question`: kotlin.String, `config`: ChatConfig, `apiKey`: kotlin.String) : AnswerStream {
         return uniffiRustCallAsync(
         callWithHandle { uniffiHandle ->
             UniffiLib.uniffi_mkcore_fn_method_chatservice_ask(
@@ -3461,6 +3332,8 @@ open class ChatService: Disposable, AutoCloseable, ChatServiceInterface
                 
         FfiConverterString.lower(`id`),
         FfiConverterString.lower(`question`),
+        FfiConverterTypeChatConfig.lower(`config`),
+        FfiConverterString.lower(`apiKey`),
             )
         },
         { future, callback, continuation -> UniffiLib.ffi_mkcore_rust_future_poll_u64(future, callback, continuation) },
@@ -3476,14 +3349,14 @@ open class ChatService: Disposable, AutoCloseable, ChatServiceInterface
     
     @Throws(CoreException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `createChat`(`libraryId`: kotlin.String, `model`: ModelRef?) : ChatSummary {
+    override suspend fun `createChat`(`libraryId`: kotlin.String, `model`: ModelRef) : ChatSummary {
         return uniffiRustCallAsync(
         callWithHandle { uniffiHandle ->
             UniffiLib.uniffi_mkcore_fn_method_chatservice_create_chat(
                 uniffiHandle,
                 
         FfiConverterString.lower(`libraryId`),
-        FfiConverterOptionalTypeModelRef.lower(`model`),
+        FfiConverterTypeModelRef.lower(`model`),
             )
         },
         { future, callback, continuation -> UniffiLib.ffi_mkcore_rust_future_poll_rust_buffer(future, callback, continuation) },
@@ -3495,6 +3368,22 @@ open class ChatService: Disposable, AutoCloseable, ChatServiceInterface
         CoreException.ErrorHandler,
     )
     }
+
+    
+    @Throws(CoreException::class)override fun `fitsRag`(`contextWindow`: kotlin.Int, `maxOutput`: kotlin.Int): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithHandle {
+    uniffiRustCallWithError(CoreException) { _status ->
+    UniffiLib.uniffi_mkcore_fn_method_chatservice_fits_rag(
+        it,
+        
+        FfiConverterInt.lower(`contextWindow`),
+        FfiConverterInt.lower(`maxOutput`),_status)
+}
+    }
+    )
+    }
+    
 
     
     @Throws(CoreException::class)
@@ -3513,6 +3402,27 @@ open class ChatService: Disposable, AutoCloseable, ChatServiceInterface
         { future -> UniffiLib.ffi_mkcore_rust_future_free_rust_buffer(future) },
         // lift function
         { FfiConverterTypeChatDetail.lift(it) },
+        // Error FFI converter
+        CoreException.ErrorHandler,
+    )
+    }
+
+    
+    @Throws(CoreException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `privacyNoticeAcknowledged`() : kotlin.Boolean {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_mkcore_fn_method_chatservice_privacy_notice_acknowledged(
+                uniffiHandle,
+                
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_mkcore_rust_future_poll_i8(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_mkcore_rust_future_complete_i8(future, continuation) },
+        { future -> UniffiLib.ffi_mkcore_rust_future_free_i8(future) },
+        // lift function
+        { FfiConverterBoolean.lift(it) },
         // Error FFI converter
         CoreException.ErrorHandler,
     )
@@ -3542,18 +3452,17 @@ open class ChatService: Disposable, AutoCloseable, ChatServiceInterface
     }
 
     
-    /**
-     * 只能用于已停止或失败的最后一轮。
-     */
     @Throws(CoreException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `retryLast`(`id`: kotlin.String) : AnswerStream {
+    override suspend fun `retryLast`(`id`: kotlin.String, `config`: ChatConfig, `apiKey`: kotlin.String) : AnswerStream {
         return uniffiRustCallAsync(
         callWithHandle { uniffiHandle ->
             UniffiLib.uniffi_mkcore_fn_method_chatservice_retry_last(
                 uniffiHandle,
                 
         FfiConverterString.lower(`id`),
+        FfiConverterTypeChatConfig.lower(`config`),
+        FfiConverterString.lower(`apiKey`),
             )
         },
         { future, callback, continuation -> UniffiLib.ffi_mkcore_rust_future_poll_u64(future, callback, continuation) },
@@ -3607,6 +3516,29 @@ open class ChatService: Disposable, AutoCloseable, ChatServiceInterface
         { future -> UniffiLib.ffi_mkcore_rust_future_free_rust_buffer(future) },
         // lift function
         { FfiConverterTypeChatSummary.lift(it) },
+        // Error FFI converter
+        CoreException.ErrorHandler,
+    )
+    }
+
+    
+    @Throws(CoreException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `testConnection`(`target`: ChatTarget, `apiKey`: kotlin.String) : ConnectionTestResult {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_mkcore_fn_method_chatservice_test_connection(
+                uniffiHandle,
+                
+        FfiConverterTypeChatTarget.lower(`target`),
+        FfiConverterString.lower(`apiKey`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_mkcore_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_mkcore_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.ffi_mkcore_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeConnectionTestResult.lift(it) },
         // Error FFI converter
         CoreException.ErrorHandler,
     )
@@ -3786,8 +3718,6 @@ public interface CoreInterface {
     fun `jobs`(): JobService
     
     fun `libraries`(): VectorLibraryService
-    
-    fun `providers`(): ProviderService
     
     fun `search`(): SearchService
     
@@ -3988,19 +3918,6 @@ open class Core: Disposable, AutoCloseable, CoreInterface
     callWithHandle {
     uniffiRustCall() { _status ->
     UniffiLib.uniffi_mkcore_fn_method_core_libraries(
-        it,
-        _status)
-}
-    }
-    )
-    }
-    
-
-    override fun `providers`(): ProviderService {
-            return FfiConverterTypeProviderService.lift(
-    callWithHandle {
-    uniffiRustCall() { _status ->
-    UniffiLib.uniffi_mkcore_fn_method_core_providers(
         it,
         _status)
 }
@@ -7442,607 +7359,6 @@ public object FfiConverterTypeJobStream: FfiConverter<JobStream, Long> {
 //
 
 
-public interface ProviderServiceInterface {
-    
-    suspend fun `acknowledgePrivacyNotice`()
-    
-    suspend fun `addModel`(`id`: kotlin.String, `input`: ChatModelInput): ChatModel
-    
-    suspend fun `clearApiKey`(`id`: kotlin.String)
-    
-    suspend fun `createCustomProvider`(`input`: CustomProviderInput): Provider
-    
-    suspend fun `defaultModel`(): ModelRef?
-    
-    suspend fun `deleteCustomProvider`(`id`: kotlin.String)
-    
-    /**
-     * 总是列出全部内置厂商（含未设置 Key 的），自定义的按创建时间排在后面
-     */
-    suspend fun `listProviders`(): List<Provider>
-    
-    suspend fun `privacyNoticeAcknowledged`(): kotlin.Boolean
-    
-    suspend fun `removeModel`(`id`: kotlin.String, `modelId`: kotlin.String)
-    
-    suspend fun `setApiKey`(`id`: kotlin.String, `key`: kotlin.String)
-    
-    suspend fun `setDefaultModel`(`model`: ModelRef)
-    
-    /**
-     * 不需要先保存；连接本身的失败放在结果里，只有参数不合法时才抛出
-     */
-    suspend fun `testConnection`(`test`: ConnectionTest): ConnectionTestResult
-    
-    suspend fun `updateCustomProvider`(`id`: kotlin.String, `input`: CustomProviderInput): Provider
-    
-    suspend fun `updateModel`(`id`: kotlin.String, `modelId`: kotlin.String, `input`: ChatModelInput): ChatModel
-    
-    companion object
-}
-
-open class ProviderService: Disposable, AutoCloseable, ProviderServiceInterface
-{
-
-    @Suppress("UNUSED_PARAMETER")
-    /**
-     * @suppress
-     */
-    constructor(withHandle: UniffiWithHandle, handle: Long) {
-        this.handle = handle
-        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(handle))
-    }
-
-    /**
-     * @suppress
-     *
-     * This constructor can be used to instantiate a fake object. Only used for tests. Any
-     * attempt to actually use an object constructed this way will fail as there is no
-     * connected Rust object.
-     */
-    @Suppress("UNUSED_PARAMETER")
-    constructor(noHandle: NoHandle) {
-        this.handle = 0
-        this.cleanable = null
-    }
-
-    protected val handle: Long
-    protected val cleanable: UniffiCleaner.Cleanable?
-
-    private val wasDestroyed = AtomicBoolean(false)
-    private val callCounter = AtomicLong(1)
-
-    /**
-     * Whether the current object has been destroyed and its reference is gone in the Rust side.
-     */
-    val uniffiIsDestroyed: Boolean get() = wasDestroyed.get()
-
-    override fun destroy() {
-        // Only allow a single call to this method.
-        // TODO: maybe we should log a warning if called more than once?
-        if (this.wasDestroyed.compareAndSet(false, true)) {
-            // This decrement always matches the initial count of 1 given at creation time.
-            if (this.callCounter.decrementAndGet() == 0L) {
-                cleanable?.clean()
-            }
-        }
-    }
-
-    @Synchronized
-    override fun close() {
-        this.destroy()
-    }
-
-    internal inline fun <R> callWithHandle(block: (handle: Long) -> R): R {
-        // Check and increment the call counter, to keep the object alive.
-        // This needs a compare-and-set retry loop in case of concurrent updates.
-        do {
-            val c = this.callCounter.get()
-            if (c == 0L) {
-                throw IllegalStateException("${this.javaClass.simpleName} object has already been destroyed")
-            }
-            if (c == Long.MAX_VALUE) {
-                throw IllegalStateException("${this.javaClass.simpleName} call counter would overflow")
-            }
-        } while (! this.callCounter.compareAndSet(c, c + 1L))
-        // Now we can safely do the method call without the handle being freed concurrently.
-        try {
-            return block(this.uniffiCloneHandle())
-        } finally {
-            // This decrement always matches the increment we performed above.
-            if (this.callCounter.decrementAndGet() == 0L) {
-                cleanable?.clean()
-            }
-        }
-    }
-
-    // Use a static inner class instead of a closure so as not to accidentally
-    // capture `this` as part of the cleanable's action.
-    private class UniffiCleanAction(private val handle: Long) : Runnable {
-        override fun run() {
-            if (handle == 0.toLong()) {
-                // Fake object created with `NoHandle`, don't try to free.
-                return;
-            }
-            uniffiRustCall { status ->
-                UniffiLib.uniffi_mkcore_fn_free_providerservice(handle, status)
-            }
-        }
-    }
-
-    /**
-     * @suppress
-     */
-    fun uniffiCloneHandle(): Long {
-        if (handle == 0.toLong()) {
-            throw InternalException("uniffiCloneHandle() called on NoHandle object");
-        }
-        return uniffiRustCall() { status ->
-            UniffiLib.uniffi_mkcore_fn_clone_providerservice(handle, status).also {
-                // Use a reachability fence to ensure this object isn't finalized while `handle` is
-                // "in-flight" to the Rust side of things.  Otherwise, it's possible that the GC could
-                // finalize this object and free the handle before Rust can clone it.
-                java.lang.ref.Reference.reachabilityFence(this)
-            }
-        }
-    }
-
-    
-    @Throws(CoreException::class)
-    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `acknowledgePrivacyNotice`() {
-        return uniffiRustCallAsync(
-        callWithHandle { uniffiHandle ->
-            UniffiLib.uniffi_mkcore_fn_method_providerservice_acknowledge_privacy_notice(
-                uniffiHandle,
-                
-            )
-        },
-        { future, callback, continuation -> UniffiLib.ffi_mkcore_rust_future_poll_void(future, callback, continuation) },
-        { future, continuation -> UniffiLib.ffi_mkcore_rust_future_complete_void(future, continuation) },
-        { future -> UniffiLib.ffi_mkcore_rust_future_free_void(future) },
-        // lift function
-        { },
-        
-        // Error FFI converter
-        CoreException.ErrorHandler,
-    )
-    }
-
-    
-    @Throws(CoreException::class)
-    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `addModel`(`id`: kotlin.String, `input`: ChatModelInput) : ChatModel {
-        return uniffiRustCallAsync(
-        callWithHandle { uniffiHandle ->
-            UniffiLib.uniffi_mkcore_fn_method_providerservice_add_model(
-                uniffiHandle,
-                
-        FfiConverterString.lower(`id`),
-        FfiConverterTypeChatModelInput.lower(`input`),
-            )
-        },
-        { future, callback, continuation -> UniffiLib.ffi_mkcore_rust_future_poll_rust_buffer(future, callback, continuation) },
-        { future, continuation -> UniffiLib.ffi_mkcore_rust_future_complete_rust_buffer(future, continuation) },
-        { future -> UniffiLib.ffi_mkcore_rust_future_free_rust_buffer(future) },
-        // lift function
-        { FfiConverterTypeChatModel.lift(it) },
-        // Error FFI converter
-        CoreException.ErrorHandler,
-    )
-    }
-
-    
-    @Throws(CoreException::class)
-    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `clearApiKey`(`id`: kotlin.String) {
-        return uniffiRustCallAsync(
-        callWithHandle { uniffiHandle ->
-            UniffiLib.uniffi_mkcore_fn_method_providerservice_clear_api_key(
-                uniffiHandle,
-                
-        FfiConverterString.lower(`id`),
-            )
-        },
-        { future, callback, continuation -> UniffiLib.ffi_mkcore_rust_future_poll_void(future, callback, continuation) },
-        { future, continuation -> UniffiLib.ffi_mkcore_rust_future_complete_void(future, continuation) },
-        { future -> UniffiLib.ffi_mkcore_rust_future_free_void(future) },
-        // lift function
-        { },
-        
-        // Error FFI converter
-        CoreException.ErrorHandler,
-    )
-    }
-
-    
-    @Throws(CoreException::class)
-    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `createCustomProvider`(`input`: CustomProviderInput) : Provider {
-        return uniffiRustCallAsync(
-        callWithHandle { uniffiHandle ->
-            UniffiLib.uniffi_mkcore_fn_method_providerservice_create_custom_provider(
-                uniffiHandle,
-                
-        FfiConverterTypeCustomProviderInput.lower(`input`),
-            )
-        },
-        { future, callback, continuation -> UniffiLib.ffi_mkcore_rust_future_poll_rust_buffer(future, callback, continuation) },
-        { future, continuation -> UniffiLib.ffi_mkcore_rust_future_complete_rust_buffer(future, continuation) },
-        { future -> UniffiLib.ffi_mkcore_rust_future_free_rust_buffer(future) },
-        // lift function
-        { FfiConverterTypeProvider.lift(it) },
-        // Error FFI converter
-        CoreException.ErrorHandler,
-    )
-    }
-
-    
-    @Throws(CoreException::class)
-    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `defaultModel`() : ModelRef? {
-        return uniffiRustCallAsync(
-        callWithHandle { uniffiHandle ->
-            UniffiLib.uniffi_mkcore_fn_method_providerservice_default_model(
-                uniffiHandle,
-                
-            )
-        },
-        { future, callback, continuation -> UniffiLib.ffi_mkcore_rust_future_poll_rust_buffer(future, callback, continuation) },
-        { future, continuation -> UniffiLib.ffi_mkcore_rust_future_complete_rust_buffer(future, continuation) },
-        { future -> UniffiLib.ffi_mkcore_rust_future_free_rust_buffer(future) },
-        // lift function
-        { FfiConverterOptionalTypeModelRef.lift(it) },
-        // Error FFI converter
-        CoreException.ErrorHandler,
-    )
-    }
-
-    
-    @Throws(CoreException::class)
-    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `deleteCustomProvider`(`id`: kotlin.String) {
-        return uniffiRustCallAsync(
-        callWithHandle { uniffiHandle ->
-            UniffiLib.uniffi_mkcore_fn_method_providerservice_delete_custom_provider(
-                uniffiHandle,
-                
-        FfiConverterString.lower(`id`),
-            )
-        },
-        { future, callback, continuation -> UniffiLib.ffi_mkcore_rust_future_poll_void(future, callback, continuation) },
-        { future, continuation -> UniffiLib.ffi_mkcore_rust_future_complete_void(future, continuation) },
-        { future -> UniffiLib.ffi_mkcore_rust_future_free_void(future) },
-        // lift function
-        { },
-        
-        // Error FFI converter
-        CoreException.ErrorHandler,
-    )
-    }
-
-    
-    /**
-     * 总是列出全部内置厂商（含未设置 Key 的），自定义的按创建时间排在后面
-     */
-    @Throws(CoreException::class)
-    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `listProviders`() : List<Provider> {
-        return uniffiRustCallAsync(
-        callWithHandle { uniffiHandle ->
-            UniffiLib.uniffi_mkcore_fn_method_providerservice_list_providers(
-                uniffiHandle,
-                
-            )
-        },
-        { future, callback, continuation -> UniffiLib.ffi_mkcore_rust_future_poll_rust_buffer(future, callback, continuation) },
-        { future, continuation -> UniffiLib.ffi_mkcore_rust_future_complete_rust_buffer(future, continuation) },
-        { future -> UniffiLib.ffi_mkcore_rust_future_free_rust_buffer(future) },
-        // lift function
-        { FfiConverterSequenceTypeProvider.lift(it) },
-        // Error FFI converter
-        CoreException.ErrorHandler,
-    )
-    }
-
-    
-    @Throws(CoreException::class)
-    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `privacyNoticeAcknowledged`() : kotlin.Boolean {
-        return uniffiRustCallAsync(
-        callWithHandle { uniffiHandle ->
-            UniffiLib.uniffi_mkcore_fn_method_providerservice_privacy_notice_acknowledged(
-                uniffiHandle,
-                
-            )
-        },
-        { future, callback, continuation -> UniffiLib.ffi_mkcore_rust_future_poll_i8(future, callback, continuation) },
-        { future, continuation -> UniffiLib.ffi_mkcore_rust_future_complete_i8(future, continuation) },
-        { future -> UniffiLib.ffi_mkcore_rust_future_free_i8(future) },
-        // lift function
-        { FfiConverterBoolean.lift(it) },
-        // Error FFI converter
-        CoreException.ErrorHandler,
-    )
-    }
-
-    
-    @Throws(CoreException::class)
-    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `removeModel`(`id`: kotlin.String, `modelId`: kotlin.String) {
-        return uniffiRustCallAsync(
-        callWithHandle { uniffiHandle ->
-            UniffiLib.uniffi_mkcore_fn_method_providerservice_remove_model(
-                uniffiHandle,
-                
-        FfiConverterString.lower(`id`),
-        FfiConverterString.lower(`modelId`),
-            )
-        },
-        { future, callback, continuation -> UniffiLib.ffi_mkcore_rust_future_poll_void(future, callback, continuation) },
-        { future, continuation -> UniffiLib.ffi_mkcore_rust_future_complete_void(future, continuation) },
-        { future -> UniffiLib.ffi_mkcore_rust_future_free_void(future) },
-        // lift function
-        { },
-        
-        // Error FFI converter
-        CoreException.ErrorHandler,
-    )
-    }
-
-    
-    @Throws(CoreException::class)
-    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `setApiKey`(`id`: kotlin.String, `key`: kotlin.String) {
-        return uniffiRustCallAsync(
-        callWithHandle { uniffiHandle ->
-            UniffiLib.uniffi_mkcore_fn_method_providerservice_set_api_key(
-                uniffiHandle,
-                
-        FfiConverterString.lower(`id`),
-        FfiConverterString.lower(`key`),
-            )
-        },
-        { future, callback, continuation -> UniffiLib.ffi_mkcore_rust_future_poll_void(future, callback, continuation) },
-        { future, continuation -> UniffiLib.ffi_mkcore_rust_future_complete_void(future, continuation) },
-        { future -> UniffiLib.ffi_mkcore_rust_future_free_void(future) },
-        // lift function
-        { },
-        
-        // Error FFI converter
-        CoreException.ErrorHandler,
-    )
-    }
-
-    
-    @Throws(CoreException::class)
-    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `setDefaultModel`(`model`: ModelRef) {
-        return uniffiRustCallAsync(
-        callWithHandle { uniffiHandle ->
-            UniffiLib.uniffi_mkcore_fn_method_providerservice_set_default_model(
-                uniffiHandle,
-                
-        FfiConverterTypeModelRef.lower(`model`),
-            )
-        },
-        { future, callback, continuation -> UniffiLib.ffi_mkcore_rust_future_poll_void(future, callback, continuation) },
-        { future, continuation -> UniffiLib.ffi_mkcore_rust_future_complete_void(future, continuation) },
-        { future -> UniffiLib.ffi_mkcore_rust_future_free_void(future) },
-        // lift function
-        { },
-        
-        // Error FFI converter
-        CoreException.ErrorHandler,
-    )
-    }
-
-    
-    /**
-     * 不需要先保存；连接本身的失败放在结果里，只有参数不合法时才抛出
-     */
-    @Throws(CoreException::class)
-    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `testConnection`(`test`: ConnectionTest) : ConnectionTestResult {
-        return uniffiRustCallAsync(
-        callWithHandle { uniffiHandle ->
-            UniffiLib.uniffi_mkcore_fn_method_providerservice_test_connection(
-                uniffiHandle,
-                
-        FfiConverterTypeConnectionTest.lower(`test`),
-            )
-        },
-        { future, callback, continuation -> UniffiLib.ffi_mkcore_rust_future_poll_rust_buffer(future, callback, continuation) },
-        { future, continuation -> UniffiLib.ffi_mkcore_rust_future_complete_rust_buffer(future, continuation) },
-        { future -> UniffiLib.ffi_mkcore_rust_future_free_rust_buffer(future) },
-        // lift function
-        { FfiConverterTypeConnectionTestResult.lift(it) },
-        // Error FFI converter
-        CoreException.ErrorHandler,
-    )
-    }
-
-    
-    @Throws(CoreException::class)
-    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `updateCustomProvider`(`id`: kotlin.String, `input`: CustomProviderInput) : Provider {
-        return uniffiRustCallAsync(
-        callWithHandle { uniffiHandle ->
-            UniffiLib.uniffi_mkcore_fn_method_providerservice_update_custom_provider(
-                uniffiHandle,
-                
-        FfiConverterString.lower(`id`),
-        FfiConverterTypeCustomProviderInput.lower(`input`),
-            )
-        },
-        { future, callback, continuation -> UniffiLib.ffi_mkcore_rust_future_poll_rust_buffer(future, callback, continuation) },
-        { future, continuation -> UniffiLib.ffi_mkcore_rust_future_complete_rust_buffer(future, continuation) },
-        { future -> UniffiLib.ffi_mkcore_rust_future_free_rust_buffer(future) },
-        // lift function
-        { FfiConverterTypeProvider.lift(it) },
-        // Error FFI converter
-        CoreException.ErrorHandler,
-    )
-    }
-
-    
-    @Throws(CoreException::class)
-    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `updateModel`(`id`: kotlin.String, `modelId`: kotlin.String, `input`: ChatModelInput) : ChatModel {
-        return uniffiRustCallAsync(
-        callWithHandle { uniffiHandle ->
-            UniffiLib.uniffi_mkcore_fn_method_providerservice_update_model(
-                uniffiHandle,
-                
-        FfiConverterString.lower(`id`),
-        FfiConverterString.lower(`modelId`),
-        FfiConverterTypeChatModelInput.lower(`input`),
-            )
-        },
-        { future, callback, continuation -> UniffiLib.ffi_mkcore_rust_future_poll_rust_buffer(future, callback, continuation) },
-        { future, continuation -> UniffiLib.ffi_mkcore_rust_future_complete_rust_buffer(future, continuation) },
-        { future -> UniffiLib.ffi_mkcore_rust_future_free_rust_buffer(future) },
-        // lift function
-        { FfiConverterTypeChatModel.lift(it) },
-        // Error FFI converter
-        CoreException.ErrorHandler,
-    )
-    }
-
-    
-
-    
-
-
-    
-    
-    /**
-     * @suppress
-     */
-    companion object
-    
-}
-
-
-/**
- * @suppress
- */
-public object FfiConverterTypeProviderService: FfiConverter<ProviderService, Long> {
-    override fun lower(value: ProviderService): Long {
-        return value.uniffiCloneHandle()
-    }
-
-    override fun lift(value: Long): ProviderService {
-        return ProviderService(UniffiWithHandle, value)
-    }
-
-    override fun read(buf: ByteBuffer): ProviderService {
-        return lift(buf.getLong())
-    }
-
-    override fun allocationSize(value: ProviderService) = 8UL
-
-    override fun write(value: ProviderService, buf: ByteBuffer) {
-        buf.putLong(lower(value))
-    }
-}
-
-
-// This template implements a class for working with a Rust struct via a handle
-// to the live Rust struct on the other side of the FFI.
-//
-// There's some subtlety here, because we have to be careful not to operate on a Rust
-// struct after it has been dropped, and because we must expose a public API for freeing
-// theq Kotlin wrapper object in lieu of reliable finalizers. The core requirements are:
-//
-//   * Each instance holds an opaque handle to the underlying Rust struct.
-//     Method calls need to read this handle from the object's state and pass it in to
-//     the Rust FFI.
-//
-//   * When an instance is no longer needed, its handle should be passed to a
-//     special destructor function provided by the Rust FFI, which will drop the
-//     underlying Rust struct.
-//
-//   * Given an instance, calling code is expected to call the special
-//     `destroy` method in order to free it after use, either by calling it explicitly
-//     or by using a higher-level helper like the `use` method. Failing to do so risks
-//     leaking the underlying Rust struct.
-//
-//   * We can't assume that calling code will do the right thing, and must be prepared
-//     to handle Kotlin method calls executing concurrently with or even after a call to
-//     `destroy`, and to handle multiple (possibly concurrent!) calls to `destroy`.
-//
-//   * We must never allow Rust code to operate on the underlying Rust struct after
-//     the destructor has been called, and must never call the destructor more than once.
-//     Doing so may trigger memory unsafety.
-//
-//   * To mitigate many of the risks of leaking memory and use-after-free unsafety, a `Cleaner`
-//     is implemented to call the destructor when the Kotlin object becomes unreachable.
-//     This is done in a background thread. This is not a panacea, and client code should be aware that
-//      1. the thread may starve if some there are objects that have poorly performing
-//     `drop` methods or do significant work in their `drop` methods.
-//      2. the thread is shared across the whole library. This can be tuned by using `android_cleaner = true`,
-//         or `android = true` in the [`kotlin` section of the `uniffi.toml` file](https://mozilla.github.io/uniffi-rs/kotlin/configuration.html).
-//
-// If we try to implement this with mutual exclusion on access to the handle, there is the
-// possibility of a race between a method call and a concurrent call to `destroy`:
-//
-//    * Thread A starts a method call, reads the value of the handle, but is interrupted
-//      before it can pass the handle over the FFI to Rust.
-//    * Thread B calls `destroy` and frees the underlying Rust struct.
-//    * Thread A resumes, passing the already-read handle value to Rust and triggering
-//      a use-after-free.
-//
-// One possible solution would be to use a `ReadWriteLock`, with each method call taking
-// a read lock (and thus allowed to run concurrently) and the special `destroy` method
-// taking a write lock (and thus blocking on live method calls). However, we aim not to
-// generate methods with any hidden blocking semantics, and a `destroy` method that might
-// block if called incorrectly seems to meet that bar.
-//
-// So, we achieve our goals by giving each instance an associated `AtomicLong` counter to track
-// the number of in-flight method calls, and an `AtomicBoolean` flag to indicate whether `destroy`
-// has been called. These are updated according to the following rules:
-//
-//    * The initial value of the counter is 1, indicating a live object with no in-flight calls.
-//      The initial value for the flag is false.
-//
-//    * At the start of each method call, we atomically check the counter.
-//      If it is 0 then the underlying Rust struct has already been destroyed and the call is aborted.
-//      If it is nonzero them we atomically increment it by 1 and proceed with the method call.
-//
-//    * At the end of each method call, we atomically decrement and check the counter.
-//      If it has reached zero then we destroy the underlying Rust struct.
-//
-//    * When `destroy` is called, we atomically flip the flag from false to true.
-//      If the flag was already true we silently fail.
-//      Otherwise we atomically decrement and check the counter.
-//      If it has reached zero then we destroy the underlying Rust struct.
-//
-// Astute readers may observe that this all sounds very similar to the way that Rust's `Arc<T>` works,
-// and indeed it is, with the addition of a flag to guard against multiple calls to `destroy`.
-//
-// The overall effect is that the underlying Rust struct is destroyed only when `destroy` has been
-// called *and* all in-flight method calls have completed, avoiding violating any of the expectations
-// of the underlying Rust code.
-//
-// This makes a cleaner a better alternative to _not_ calling `destroy()` as
-// and when the object is finished with, but the abstraction is not perfect: if the Rust object's `drop`
-// method is slow, and/or there are many objects to cleanup, and it's on a low end Android device, then the cleaner
-// thread may be starved, and the app will leak memory.
-//
-// In this case, `destroy`ing manually may be a better solution.
-//
-// The cleaner can live side by side with the manual calling of `destroy`. In the order of responsiveness, uniffi objects
-// with Rust peers are reclaimed:
-//
-// 1. By calling the `destroy` method of the object, which calls `rustObject.free()`. If that doesn't happen:
-// 2. When the object becomes unreachable, AND the Cleaner thread gets to call `rustObject.free()`. If the thread is starved then:
-// 3. The memory is reclaimed when the process terminates.
-//
-// [1] https://stackoverflow.com/questions/24376768/can-java-finalize-an-object-when-it-is-still-in-scope/24380219
-//
-
-
 public interface SearchServiceInterface {
     
     suspend fun `search`(`libraryId`: kotlin.String, `query`: kotlin.String, `limit`: kotlin.Int): SearchResult
@@ -8214,438 +7530,6 @@ public object FfiConverterTypeSearchService: FfiConverter<SearchService, Long> {
     override fun allocationSize(value: SearchService) = 8UL
 
     override fun write(value: SearchService, buf: ByteBuffer) {
-        buf.putLong(lower(value))
-    }
-}
-
-
-// This template implements a class for working with a Rust struct via a handle
-// to the live Rust struct on the other side of the FFI.
-//
-// There's some subtlety here, because we have to be careful not to operate on a Rust
-// struct after it has been dropped, and because we must expose a public API for freeing
-// theq Kotlin wrapper object in lieu of reliable finalizers. The core requirements are:
-//
-//   * Each instance holds an opaque handle to the underlying Rust struct.
-//     Method calls need to read this handle from the object's state and pass it in to
-//     the Rust FFI.
-//
-//   * When an instance is no longer needed, its handle should be passed to a
-//     special destructor function provided by the Rust FFI, which will drop the
-//     underlying Rust struct.
-//
-//   * Given an instance, calling code is expected to call the special
-//     `destroy` method in order to free it after use, either by calling it explicitly
-//     or by using a higher-level helper like the `use` method. Failing to do so risks
-//     leaking the underlying Rust struct.
-//
-//   * We can't assume that calling code will do the right thing, and must be prepared
-//     to handle Kotlin method calls executing concurrently with or even after a call to
-//     `destroy`, and to handle multiple (possibly concurrent!) calls to `destroy`.
-//
-//   * We must never allow Rust code to operate on the underlying Rust struct after
-//     the destructor has been called, and must never call the destructor more than once.
-//     Doing so may trigger memory unsafety.
-//
-//   * To mitigate many of the risks of leaking memory and use-after-free unsafety, a `Cleaner`
-//     is implemented to call the destructor when the Kotlin object becomes unreachable.
-//     This is done in a background thread. This is not a panacea, and client code should be aware that
-//      1. the thread may starve if some there are objects that have poorly performing
-//     `drop` methods or do significant work in their `drop` methods.
-//      2. the thread is shared across the whole library. This can be tuned by using `android_cleaner = true`,
-//         or `android = true` in the [`kotlin` section of the `uniffi.toml` file](https://mozilla.github.io/uniffi-rs/kotlin/configuration.html).
-//
-// If we try to implement this with mutual exclusion on access to the handle, there is the
-// possibility of a race between a method call and a concurrent call to `destroy`:
-//
-//    * Thread A starts a method call, reads the value of the handle, but is interrupted
-//      before it can pass the handle over the FFI to Rust.
-//    * Thread B calls `destroy` and frees the underlying Rust struct.
-//    * Thread A resumes, passing the already-read handle value to Rust and triggering
-//      a use-after-free.
-//
-// One possible solution would be to use a `ReadWriteLock`, with each method call taking
-// a read lock (and thus allowed to run concurrently) and the special `destroy` method
-// taking a write lock (and thus blocking on live method calls). However, we aim not to
-// generate methods with any hidden blocking semantics, and a `destroy` method that might
-// block if called incorrectly seems to meet that bar.
-//
-// So, we achieve our goals by giving each instance an associated `AtomicLong` counter to track
-// the number of in-flight method calls, and an `AtomicBoolean` flag to indicate whether `destroy`
-// has been called. These are updated according to the following rules:
-//
-//    * The initial value of the counter is 1, indicating a live object with no in-flight calls.
-//      The initial value for the flag is false.
-//
-//    * At the start of each method call, we atomically check the counter.
-//      If it is 0 then the underlying Rust struct has already been destroyed and the call is aborted.
-//      If it is nonzero them we atomically increment it by 1 and proceed with the method call.
-//
-//    * At the end of each method call, we atomically decrement and check the counter.
-//      If it has reached zero then we destroy the underlying Rust struct.
-//
-//    * When `destroy` is called, we atomically flip the flag from false to true.
-//      If the flag was already true we silently fail.
-//      Otherwise we atomically decrement and check the counter.
-//      If it has reached zero then we destroy the underlying Rust struct.
-//
-// Astute readers may observe that this all sounds very similar to the way that Rust's `Arc<T>` works,
-// and indeed it is, with the addition of a flag to guard against multiple calls to `destroy`.
-//
-// The overall effect is that the underlying Rust struct is destroyed only when `destroy` has been
-// called *and* all in-flight method calls have completed, avoiding violating any of the expectations
-// of the underlying Rust code.
-//
-// This makes a cleaner a better alternative to _not_ calling `destroy()` as
-// and when the object is finished with, but the abstraction is not perfect: if the Rust object's `drop`
-// method is slow, and/or there are many objects to cleanup, and it's on a low end Android device, then the cleaner
-// thread may be starved, and the app will leak memory.
-//
-// In this case, `destroy`ing manually may be a better solution.
-//
-// The cleaner can live side by side with the manual calling of `destroy`. In the order of responsiveness, uniffi objects
-// with Rust peers are reclaimed:
-//
-// 1. By calling the `destroy` method of the object, which calls `rustObject.free()`. If that doesn't happen:
-// 2. When the object becomes unreachable, AND the Cleaner thread gets to call `rustObject.free()`. If the thread is starved then:
-// 3. The memory is reclaimed when the process terminates.
-//
-// [1] https://stackoverflow.com/questions/24376768/can-java-finalize-an-object-when-it-is-still-in-scope/24380219
-//
-
-
-public interface SecretStore {
-    
-    fun `get`(`key`: kotlin.String): kotlin.String?
-    
-    fun `set`(`key`: kotlin.String, `value`: kotlin.String)
-    
-    fun `delete`(`key`: kotlin.String)
-    
-    /**
-     * 只列出 core 写入的键，用于清理孤立条目
-     */
-    fun `listKeys`(): List<kotlin.String>
-    
-    companion object
-}
-
-open class SecretStoreImpl: Disposable, AutoCloseable, SecretStore
-{
-
-    @Suppress("UNUSED_PARAMETER")
-    /**
-     * @suppress
-     */
-    constructor(withHandle: UniffiWithHandle, handle: Long) {
-        this.handle = handle
-        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(handle))
-    }
-
-    /**
-     * @suppress
-     *
-     * This constructor can be used to instantiate a fake object. Only used for tests. Any
-     * attempt to actually use an object constructed this way will fail as there is no
-     * connected Rust object.
-     */
-    @Suppress("UNUSED_PARAMETER")
-    constructor(noHandle: NoHandle) {
-        this.handle = 0
-        this.cleanable = null
-    }
-
-    protected val handle: Long
-    protected val cleanable: UniffiCleaner.Cleanable?
-
-    private val wasDestroyed = AtomicBoolean(false)
-    private val callCounter = AtomicLong(1)
-
-    /**
-     * Whether the current object has been destroyed and its reference is gone in the Rust side.
-     */
-    val uniffiIsDestroyed: Boolean get() = wasDestroyed.get()
-
-    override fun destroy() {
-        // Only allow a single call to this method.
-        // TODO: maybe we should log a warning if called more than once?
-        if (this.wasDestroyed.compareAndSet(false, true)) {
-            // This decrement always matches the initial count of 1 given at creation time.
-            if (this.callCounter.decrementAndGet() == 0L) {
-                cleanable?.clean()
-            }
-        }
-    }
-
-    @Synchronized
-    override fun close() {
-        this.destroy()
-    }
-
-    internal inline fun <R> callWithHandle(block: (handle: Long) -> R): R {
-        // Check and increment the call counter, to keep the object alive.
-        // This needs a compare-and-set retry loop in case of concurrent updates.
-        do {
-            val c = this.callCounter.get()
-            if (c == 0L) {
-                throw IllegalStateException("${this.javaClass.simpleName} object has already been destroyed")
-            }
-            if (c == Long.MAX_VALUE) {
-                throw IllegalStateException("${this.javaClass.simpleName} call counter would overflow")
-            }
-        } while (! this.callCounter.compareAndSet(c, c + 1L))
-        // Now we can safely do the method call without the handle being freed concurrently.
-        try {
-            return block(this.uniffiCloneHandle())
-        } finally {
-            // This decrement always matches the increment we performed above.
-            if (this.callCounter.decrementAndGet() == 0L) {
-                cleanable?.clean()
-            }
-        }
-    }
-
-    // Use a static inner class instead of a closure so as not to accidentally
-    // capture `this` as part of the cleanable's action.
-    private class UniffiCleanAction(private val handle: Long) : Runnable {
-        override fun run() {
-            if (handle == 0.toLong()) {
-                // Fake object created with `NoHandle`, don't try to free.
-                return;
-            }
-            uniffiRustCall { status ->
-                UniffiLib.uniffi_mkcore_fn_free_secretstore(handle, status)
-            }
-        }
-    }
-
-    /**
-     * @suppress
-     */
-    fun uniffiCloneHandle(): Long {
-        if (handle == 0.toLong()) {
-            throw InternalException("uniffiCloneHandle() called on NoHandle object");
-        }
-        return uniffiRustCall() { status ->
-            UniffiLib.uniffi_mkcore_fn_clone_secretstore(handle, status).also {
-                // Use a reachability fence to ensure this object isn't finalized while `handle` is
-                // "in-flight" to the Rust side of things.  Otherwise, it's possible that the GC could
-                // finalize this object and free the handle before Rust can clone it.
-                java.lang.ref.Reference.reachabilityFence(this)
-            }
-        }
-    }
-
-    
-    @Throws(AdapterException::class)override fun `get`(`key`: kotlin.String): kotlin.String? {
-            return FfiConverterOptionalString.lift(
-    callWithHandle {
-    uniffiRustCallWithError(AdapterException) { _status ->
-    UniffiLib.uniffi_mkcore_fn_method_secretstore_get(
-        it,
-        
-        FfiConverterString.lower(`key`),_status)
-}
-    }
-    )
-    }
-    
-
-    
-    @Throws(AdapterException::class)override fun `set`(`key`: kotlin.String, `value`: kotlin.String)
-        = 
-    callWithHandle {
-    uniffiRustCallWithError(AdapterException) { _status ->
-    UniffiLib.uniffi_mkcore_fn_method_secretstore_set(
-        it,
-        
-        FfiConverterString.lower(`key`),
-        FfiConverterString.lower(`value`),_status)
-}
-    }
-    
-    
-
-    
-    @Throws(AdapterException::class)override fun `delete`(`key`: kotlin.String)
-        = 
-    callWithHandle {
-    uniffiRustCallWithError(AdapterException) { _status ->
-    UniffiLib.uniffi_mkcore_fn_method_secretstore_delete(
-        it,
-        
-        FfiConverterString.lower(`key`),_status)
-}
-    }
-    
-    
-
-    
-    /**
-     * 只列出 core 写入的键，用于清理孤立条目
-     */
-    @Throws(AdapterException::class)override fun `listKeys`(): List<kotlin.String> {
-            return FfiConverterSequenceString.lift(
-    callWithHandle {
-    uniffiRustCallWithError(AdapterException) { _status ->
-    UniffiLib.uniffi_mkcore_fn_method_secretstore_list_keys(
-        it,
-        _status)
-}
-    }
-    )
-    }
-    
-
-    
-
-    
-
-
-    
-    
-    /**
-     * @suppress
-     */
-    companion object
-    
-}
-
-
-
-// Put the implementation in an object so we don't pollute the top-level namespace
-internal object uniffiCallbackInterfaceSecretStore {
-    internal object `get`: UniffiCallbackInterfaceSecretStoreMethod0 {
-        override fun callback(`uniffiHandle`: Long,`key`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,) {
-            val uniffiObj = FfiConverterTypeSecretStore.handleMap.get(uniffiHandle)
-            val makeCall = { ->
-                uniffiObj.`get`(
-                    FfiConverterString.lift(`key`),
-                )
-            }
-            val writeReturn = { value: kotlin.String? -> uniffiOutReturn.setValue(FfiConverterOptionalString.lower(value)) }
-            uniffiTraitInterfaceCallWithError(
-                uniffiCallStatus,
-                makeCall,
-                writeReturn,
-                { e: AdapterException -> FfiConverterTypeAdapterError.lower(e) }
-            )
-        }
-    }
-    internal object `set`: UniffiCallbackInterfaceSecretStoreMethod1 {
-        override fun callback(`uniffiHandle`: Long,`key`: RustBuffer.ByValue,`value`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,) {
-            val uniffiObj = FfiConverterTypeSecretStore.handleMap.get(uniffiHandle)
-            val makeCall = { ->
-                uniffiObj.`set`(
-                    FfiConverterString.lift(`key`),
-                    FfiConverterString.lift(`value`),
-                )
-            }
-            val writeReturn = { _: Unit -> Unit }
-            uniffiTraitInterfaceCallWithError(
-                uniffiCallStatus,
-                makeCall,
-                writeReturn,
-                { e: AdapterException -> FfiConverterTypeAdapterError.lower(e) }
-            )
-        }
-    }
-    internal object `delete`: UniffiCallbackInterfaceSecretStoreMethod2 {
-        override fun callback(`uniffiHandle`: Long,`key`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,) {
-            val uniffiObj = FfiConverterTypeSecretStore.handleMap.get(uniffiHandle)
-            val makeCall = { ->
-                uniffiObj.`delete`(
-                    FfiConverterString.lift(`key`),
-                )
-            }
-            val writeReturn = { _: Unit -> Unit }
-            uniffiTraitInterfaceCallWithError(
-                uniffiCallStatus,
-                makeCall,
-                writeReturn,
-                { e: AdapterException -> FfiConverterTypeAdapterError.lower(e) }
-            )
-        }
-    }
-    internal object `listKeys`: UniffiCallbackInterfaceSecretStoreMethod3 {
-        override fun callback(`uniffiHandle`: Long,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,) {
-            val uniffiObj = FfiConverterTypeSecretStore.handleMap.get(uniffiHandle)
-            val makeCall = { ->
-                uniffiObj.`listKeys`(
-                )
-            }
-            val writeReturn = { value: List<kotlin.String> -> uniffiOutReturn.setValue(FfiConverterSequenceString.lower(value)) }
-            uniffiTraitInterfaceCallWithError(
-                uniffiCallStatus,
-                makeCall,
-                writeReturn,
-                { e: AdapterException -> FfiConverterTypeAdapterError.lower(e) }
-            )
-        }
-    }
-
-    internal object uniffiFree: UniffiCallbackInterfaceFree {
-        override fun callback(handle: Long) {
-            FfiConverterTypeSecretStore.handleMap.remove(handle)
-        }
-    }
-
-    internal object uniffiClone: UniffiCallbackInterfaceClone {
-        override fun callback(handle: Long): Long {
-            return FfiConverterTypeSecretStore.handleMap.clone(handle)
-        }
-    }
-
-    internal var vtable = UniffiVTableCallbackInterfaceSecretStore.UniffiByValue(
-        uniffiFree,
-        uniffiClone,
-        `get`,
-        `set`,
-        `delete`,
-        `listKeys`,
-    )
-
-    // Registers the foreign callback with the Rust side.
-    // This method is generated for each callback interface.
-    internal fun register(lib: UniffiLib) {
-        lib.uniffi_mkcore_fn_init_callback_vtable_secretstore(vtable)
-    }
-}
-
-/**
- * @suppress
- */
-public object FfiConverterTypeSecretStore: FfiConverter<SecretStore, Long> {
-    internal val handleMap = UniffiHandleMap<SecretStore>()
-
-    override fun lower(value: SecretStore): Long {
-        if (value is SecretStoreImpl) {
-             // Rust-implemented object.  Clone the handle and return it
-            return value.uniffiCloneHandle()
-         } else {
-            // Kotlin object, generate a new vtable handle and return that.
-            return handleMap.insert(value)
-         }
-    }
-
-    override fun lift(value: Long): SecretStore {
-        if ((value and 1.toLong()) == 0.toLong()) {
-            // Rust-generated handle, construct a new class that uses the handle to implement the
-            // interface
-            return SecretStoreImpl(UniffiWithHandle, value)
-        } else {
-            // Kotlin-generated handle, get the object from the handle map
-            return handleMap.remove(value)
-        }
-    }
-
-    override fun read(buf: ByteBuffer): SecretStore {
-        return lift(buf.getLong())
-    }
-
-    override fun allocationSize(value: SecretStore) = 8UL
-
-    override fun write(value: SecretStore, buf: ByteBuffer) {
         buf.putLong(lower(value))
     }
 }
@@ -9568,6 +8452,57 @@ public object FfiConverterTypeCharRange: FfiConverterRustBuffer<CharRange> {
 
 
 
+/**
+ * Key is a separate argument and never part of a printable configuration record.
+ */
+data class ChatConfig (
+    var `modelRef`: ModelRef
+    , 
+    var `target`: ChatTarget
+    , 
+    var `contextWindow`: kotlin.Int
+    , 
+    var `maxOutput`: kotlin.Int
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeChatConfig: FfiConverterRustBuffer<ChatConfig> {
+    override fun read(buf: ByteBuffer): ChatConfig {
+        return ChatConfig(
+            FfiConverterTypeModelRef.read(buf),
+            FfiConverterTypeChatTarget.read(buf),
+            FfiConverterInt.read(buf),
+            FfiConverterInt.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: ChatConfig) = (
+            FfiConverterTypeModelRef.allocationSize(value.`modelRef`) +
+            FfiConverterTypeChatTarget.allocationSize(value.`target`) +
+            FfiConverterInt.allocationSize(value.`contextWindow`) +
+            FfiConverterInt.allocationSize(value.`maxOutput`)
+    )
+
+    override fun write(value: ChatConfig, buf: ByteBuffer) {
+            FfiConverterTypeModelRef.write(value.`modelRef`, buf)
+            FfiConverterTypeChatTarget.write(value.`target`, buf)
+            FfiConverterInt.write(value.`contextWindow`, buf)
+            FfiConverterInt.write(value.`maxOutput`, buf)
+    }
+}
+
+
+
 data class ChatDetail (
     var `summary`: ChatSummary
     , 
@@ -9601,107 +8536,6 @@ public object FfiConverterTypeChatDetail: FfiConverterRustBuffer<ChatDetail> {
     override fun write(value: ChatDetail, buf: ByteBuffer) {
             FfiConverterTypeChatSummary.write(value.`summary`, buf)
             FfiConverterSequenceTypeTurn.write(value.`turns`, buf)
-    }
-}
-
-
-
-data class ChatModel (
-    var `id`: kotlin.String
-    , 
-    var `name`: kotlin.String
-    , 
-    var `contextWindow`: kotlin.Int
-    , 
-    var `maxOutput`: kotlin.Int
-    , 
-    var `isBuiltin`: kotlin.Boolean
-    , 
-    var `fitsRag`: kotlin.Boolean
-    
-){
-    
-
-    
-
-    
-    companion object
-}
-
-/**
- * @suppress
- */
-public object FfiConverterTypeChatModel: FfiConverterRustBuffer<ChatModel> {
-    override fun read(buf: ByteBuffer): ChatModel {
-        return ChatModel(
-            FfiConverterString.read(buf),
-            FfiConverterString.read(buf),
-            FfiConverterInt.read(buf),
-            FfiConverterInt.read(buf),
-            FfiConverterBoolean.read(buf),
-            FfiConverterBoolean.read(buf),
-        )
-    }
-
-    override fun allocationSize(value: ChatModel) = (
-            FfiConverterString.allocationSize(value.`id`) +
-            FfiConverterString.allocationSize(value.`name`) +
-            FfiConverterInt.allocationSize(value.`contextWindow`) +
-            FfiConverterInt.allocationSize(value.`maxOutput`) +
-            FfiConverterBoolean.allocationSize(value.`isBuiltin`) +
-            FfiConverterBoolean.allocationSize(value.`fitsRag`)
-    )
-
-    override fun write(value: ChatModel, buf: ByteBuffer) {
-            FfiConverterString.write(value.`id`, buf)
-            FfiConverterString.write(value.`name`, buf)
-            FfiConverterInt.write(value.`contextWindow`, buf)
-            FfiConverterInt.write(value.`maxOutput`, buf)
-            FfiConverterBoolean.write(value.`isBuiltin`, buf)
-            FfiConverterBoolean.write(value.`fitsRag`, buf)
-    }
-}
-
-
-
-data class ChatModelInput (
-    var `name`: kotlin.String
-    , 
-    var `contextWindow`: kotlin.Int?
-    , 
-    var `maxOutput`: kotlin.Int?
-    
-){
-    
-
-    
-
-    
-    companion object
-}
-
-/**
- * @suppress
- */
-public object FfiConverterTypeChatModelInput: FfiConverterRustBuffer<ChatModelInput> {
-    override fun read(buf: ByteBuffer): ChatModelInput {
-        return ChatModelInput(
-            FfiConverterString.read(buf),
-            FfiConverterOptionalInt.read(buf),
-            FfiConverterOptionalInt.read(buf),
-        )
-    }
-
-    override fun allocationSize(value: ChatModelInput) = (
-            FfiConverterString.allocationSize(value.`name`) +
-            FfiConverterOptionalInt.allocationSize(value.`contextWindow`) +
-            FfiConverterOptionalInt.allocationSize(value.`maxOutput`)
-    )
-
-    override fun write(value: ChatModelInput, buf: ByteBuffer) {
-            FfiConverterString.write(value.`name`, buf)
-            FfiConverterOptionalInt.write(value.`contextWindow`, buf)
-            FfiConverterOptionalInt.write(value.`maxOutput`, buf)
     }
 }
 
@@ -9780,6 +8614,49 @@ public object FfiConverterTypeChatSummary: FfiConverterRustBuffer<ChatSummary> {
 
 
 
+data class ChatTarget (
+    var `baseUrl`: kotlin.String
+    , 
+    var `apiFormat`: ApiFormat
+    , 
+    var `modelName`: kotlin.String
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeChatTarget: FfiConverterRustBuffer<ChatTarget> {
+    override fun read(buf: ByteBuffer): ChatTarget {
+        return ChatTarget(
+            FfiConverterString.read(buf),
+            FfiConverterTypeApiFormat.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: ChatTarget) = (
+            FfiConverterString.allocationSize(value.`baseUrl`) +
+            FfiConverterTypeApiFormat.allocationSize(value.`apiFormat`) +
+            FfiConverterString.allocationSize(value.`modelName`)
+    )
+
+    override fun write(value: ChatTarget, buf: ByteBuffer) {
+            FfiConverterString.write(value.`baseUrl`, buf)
+            FfiConverterTypeApiFormat.write(value.`apiFormat`, buf)
+            FfiConverterString.write(value.`modelName`, buf)
+    }
+}
+
+
+
 data class Citation (
     var `index`: kotlin.Int
     , 
@@ -9851,59 +8728,6 @@ public object FfiConverterTypeCitationSpan: FfiConverterRustBuffer<CitationSpan>
     override fun write(value: CitationSpan, buf: ByteBuffer) {
             FfiConverterTypeCharRange.write(value.`range`, buf)
             FfiConverterInt.write(value.`index`, buf)
-    }
-}
-
-
-
-data class ConnectionTest (
-    var `apiFormat`: ApiFormat
-    , 
-    var `baseUrl`: kotlin.String
-    , 
-    var `apiKey`: kotlin.String?
-    , 
-    var `providerId`: kotlin.String?
-    , 
-    var `modelName`: kotlin.String
-    
-){
-    
-
-    
-
-    
-    companion object
-}
-
-/**
- * @suppress
- */
-public object FfiConverterTypeConnectionTest: FfiConverterRustBuffer<ConnectionTest> {
-    override fun read(buf: ByteBuffer): ConnectionTest {
-        return ConnectionTest(
-            FfiConverterTypeApiFormat.read(buf),
-            FfiConverterString.read(buf),
-            FfiConverterOptionalString.read(buf),
-            FfiConverterOptionalString.read(buf),
-            FfiConverterString.read(buf),
-        )
-    }
-
-    override fun allocationSize(value: ConnectionTest) = (
-            FfiConverterTypeApiFormat.allocationSize(value.`apiFormat`) +
-            FfiConverterString.allocationSize(value.`baseUrl`) +
-            FfiConverterOptionalString.allocationSize(value.`apiKey`) +
-            FfiConverterOptionalString.allocationSize(value.`providerId`) +
-            FfiConverterString.allocationSize(value.`modelName`)
-    )
-
-    override fun write(value: ConnectionTest, buf: ByteBuffer) {
-            FfiConverterTypeApiFormat.write(value.`apiFormat`, buf)
-            FfiConverterString.write(value.`baseUrl`, buf)
-            FfiConverterOptionalString.write(value.`apiKey`, buf)
-            FfiConverterOptionalString.write(value.`providerId`, buf)
-            FfiConverterString.write(value.`modelName`, buf)
     }
 }
 
@@ -9993,49 +8817,6 @@ public object FfiConverterTypeCoreConfig: FfiConverterRustBuffer<CoreConfig> {
             FfiConverterString.write(value.`cacheDir`, buf)
             FfiConverterTypeDeviceProfile.write(value.`device`, buf)
             FfiConverterOptionalTypeFakeOptions.write(value.`fake`, buf)
-    }
-}
-
-
-
-data class CustomProviderInput (
-    var `name`: kotlin.String
-    , 
-    var `apiFormat`: ApiFormat
-    , 
-    var `baseUrl`: kotlin.String
-    
-){
-    
-
-    
-
-    
-    companion object
-}
-
-/**
- * @suppress
- */
-public object FfiConverterTypeCustomProviderInput: FfiConverterRustBuffer<CustomProviderInput> {
-    override fun read(buf: ByteBuffer): CustomProviderInput {
-        return CustomProviderInput(
-            FfiConverterString.read(buf),
-            FfiConverterTypeApiFormat.read(buf),
-            FfiConverterString.read(buf),
-        )
-    }
-
-    override fun allocationSize(value: CustomProviderInput) = (
-            FfiConverterString.allocationSize(value.`name`) +
-            FfiConverterTypeApiFormat.allocationSize(value.`apiFormat`) +
-            FfiConverterString.allocationSize(value.`baseUrl`)
-    )
-
-    override fun write(value: CustomProviderInput, buf: ByteBuffer) {
-            FfiConverterString.write(value.`name`, buf)
-            FfiConverterTypeApiFormat.write(value.`apiFormat`, buf)
-            FfiConverterString.write(value.`baseUrl`, buf)
     }
 }
 
@@ -11288,69 +10069,6 @@ public object FfiConverterTypePdfRect: FfiConverterRustBuffer<PdfRect> {
 
 
 
-data class Provider (
-    var `id`: kotlin.String
-    , 
-    var `kind`: ProviderKind
-    , 
-    var `name`: kotlin.String
-    , 
-    var `apiFormat`: ApiFormat
-    , 
-    var `baseUrl`: kotlin.String
-    , 
-    var `hasApiKey`: kotlin.Boolean
-    , 
-    var `models`: List<ChatModel>
-    
-){
-    
-
-    
-
-    
-    companion object
-}
-
-/**
- * @suppress
- */
-public object FfiConverterTypeProvider: FfiConverterRustBuffer<Provider> {
-    override fun read(buf: ByteBuffer): Provider {
-        return Provider(
-            FfiConverterString.read(buf),
-            FfiConverterTypeProviderKind.read(buf),
-            FfiConverterString.read(buf),
-            FfiConverterTypeApiFormat.read(buf),
-            FfiConverterString.read(buf),
-            FfiConverterBoolean.read(buf),
-            FfiConverterSequenceTypeChatModel.read(buf),
-        )
-    }
-
-    override fun allocationSize(value: Provider) = (
-            FfiConverterString.allocationSize(value.`id`) +
-            FfiConverterTypeProviderKind.allocationSize(value.`kind`) +
-            FfiConverterString.allocationSize(value.`name`) +
-            FfiConverterTypeApiFormat.allocationSize(value.`apiFormat`) +
-            FfiConverterString.allocationSize(value.`baseUrl`) +
-            FfiConverterBoolean.allocationSize(value.`hasApiKey`) +
-            FfiConverterSequenceTypeChatModel.allocationSize(value.`models`)
-    )
-
-    override fun write(value: Provider, buf: ByteBuffer) {
-            FfiConverterString.write(value.`id`, buf)
-            FfiConverterTypeProviderKind.write(value.`kind`, buf)
-            FfiConverterString.write(value.`name`, buf)
-            FfiConverterTypeApiFormat.write(value.`apiFormat`, buf)
-            FfiConverterString.write(value.`baseUrl`, buf)
-            FfiConverterBoolean.write(value.`hasApiKey`, buf)
-            FfiConverterSequenceTypeChatModel.write(value.`models`, buf)
-    }
-}
-
-
-
 data class SearchCoverage (
     var `totalDocs`: kotlin.Int
     , 
@@ -12099,7 +10817,6 @@ enum class DataChange {
     GROUPS,
     LIBRARIES,
     HISTORY,
-    PROVIDERS,
     EMBEDDING_MODELS,
     JOBS;
 
@@ -12742,79 +11459,6 @@ public object FfiConverterTypeProgressUnit: FfiConverterRustBuffer<ProgressUnit>
 
 
 
-sealed class ProviderKind {
-    
-    data class Builtin(
-        val `vendor`: kotlin.String) : ProviderKind()
-        
-    {
-        
-
-        companion object
-    }
-    
-    object Custom : ProviderKind()
-    
-    
-
-    
-
-    
-    
-
-
-    companion object
-}
-
-/**
- * @suppress
- */
-public object FfiConverterTypeProviderKind : FfiConverterRustBuffer<ProviderKind>{
-    override fun read(buf: ByteBuffer): ProviderKind {
-        return when(buf.getInt()) {
-            1 -> ProviderKind.Builtin(
-                FfiConverterString.read(buf),
-                )
-            2 -> ProviderKind.Custom
-            else -> throw RuntimeException("invalid enum value, something is very wrong!!")
-        }
-    }
-
-    override fun allocationSize(value: ProviderKind): ULong = when(value) {
-        is ProviderKind.Builtin -> {
-            // Add the size for the Int that specifies the variant plus the size needed for all fields
-            (
-                4UL
-                + FfiConverterString.allocationSize(value.`vendor`)
-            )
-        }
-        is ProviderKind.Custom -> {
-            // Add the size for the Int that specifies the variant plus the size needed for all fields
-            (
-                4UL
-            )
-        }
-    }
-
-    override fun write(value: ProviderKind, buf: ByteBuffer) {
-        when(value) {
-            is ProviderKind.Builtin -> {
-                buf.putInt(1)
-                FfiConverterString.write(value.`vendor`, buf)
-                Unit
-            }
-            is ProviderKind.Custom -> {
-                buf.putInt(2)
-                Unit
-            }
-        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
-    }
-}
-
-
-
-
-
 
 /**
  * @suppress
@@ -13011,38 +11655,6 @@ public object FfiConverterOptionalTypeHit: FfiConverterRustBuffer<Hit?> {
 /**
  * @suppress
  */
-public object FfiConverterOptionalTypeModelRef: FfiConverterRustBuffer<ModelRef?> {
-    override fun read(buf: ByteBuffer): ModelRef? {
-        if (buf.get().toInt() == 0) {
-            return null
-        }
-        return FfiConverterTypeModelRef.read(buf)
-    }
-
-    override fun allocationSize(value: ModelRef?): ULong {
-        if (value == null) {
-            return 1UL
-        } else {
-            return 1UL + FfiConverterTypeModelRef.allocationSize(value)
-        }
-    }
-
-    override fun write(value: ModelRef?, buf: ByteBuffer) {
-        if (value == null) {
-            buf.put(0)
-        } else {
-            buf.put(1)
-            FfiConverterTypeModelRef.write(value, buf)
-        }
-    }
-}
-
-
-
-
-/**
- * @suppress
- */
 public object FfiConverterOptionalTypeAnswerEvent: FfiConverterRustBuffer<AnswerEvent?> {
     override fun read(buf: ByteBuffer): AnswerEvent? {
         if (buf.get().toInt() == 0) {
@@ -13213,34 +11825,6 @@ public object FfiConverterSequenceTypeCharRange: FfiConverterRustBuffer<List<Cha
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypeCharRange.write(it, buf)
-        }
-    }
-}
-
-
-
-
-/**
- * @suppress
- */
-public object FfiConverterSequenceTypeChatModel: FfiConverterRustBuffer<List<ChatModel>> {
-    override fun read(buf: ByteBuffer): List<ChatModel> {
-        val len = buf.getInt()
-        return List<ChatModel>(len) {
-            FfiConverterTypeChatModel.read(buf)
-        }
-    }
-
-    override fun allocationSize(value: List<ChatModel>): ULong {
-        val sizeForLength = 4UL
-        val sizeForItems = value.map { FfiConverterTypeChatModel.allocationSize(it) }.sum()
-        return sizeForLength + sizeForItems
-    }
-
-    override fun write(value: List<ChatModel>, buf: ByteBuffer) {
-        buf.putInt(value.size)
-        value.iterator().forEach {
-            FfiConverterTypeChatModel.write(it, buf)
         }
     }
 }
@@ -13587,34 +12171,6 @@ public object FfiConverterSequenceTypePdfRect: FfiConverterRustBuffer<List<PdfRe
 /**
  * @suppress
  */
-public object FfiConverterSequenceTypeProvider: FfiConverterRustBuffer<List<Provider>> {
-    override fun read(buf: ByteBuffer): List<Provider> {
-        val len = buf.getInt()
-        return List<Provider>(len) {
-            FfiConverterTypeProvider.read(buf)
-        }
-    }
-
-    override fun allocationSize(value: List<Provider>): ULong {
-        val sizeForLength = 4UL
-        val sizeForItems = value.map { FfiConverterTypeProvider.allocationSize(it) }.sum()
-        return sizeForLength + sizeForItems
-    }
-
-    override fun write(value: List<Provider>, buf: ByteBuffer) {
-        buf.putInt(value.size)
-        value.iterator().forEach {
-            FfiConverterTypeProvider.write(it, buf)
-        }
-    }
-}
-
-
-
-
-/**
- * @suppress
- */
 public object FfiConverterSequenceTypeTurn: FfiConverterRustBuffer<List<Turn>> {
     override fun read(buf: ByteBuffer): List<Turn> {
         val len = buf.getInt()
@@ -13747,11 +12303,10 @@ public object FfiConverterSequenceOptionalTypeHit: FfiConverterRustBuffer<List<H
          */
     @Throws(CoreException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-     suspend fun `openCore`(`config`: CoreConfig, `secretStore`: SecretStore, `backgroundScheduler`: BackgroundScheduler, `sourceResolver`: SourceResolver) : Core {
+     suspend fun `openCore`(`config`: CoreConfig, `backgroundScheduler`: BackgroundScheduler, `sourceResolver`: SourceResolver) : Core {
         return uniffiRustCallAsync(
         UniffiLib.uniffi_mkcore_fn_func_open_core(
         FfiConverterTypeCoreConfig.lower(`config`),
-        FfiConverterTypeSecretStore.lower(`secretStore`),
         FfiConverterTypeBackgroundScheduler.lower(`backgroundScheduler`),
         FfiConverterTypeSourceResolver.lower(`sourceResolver`),),
         { future, callback, continuation -> UniffiLib.ffi_mkcore_rust_future_poll_u64(future, callback, continuation) },

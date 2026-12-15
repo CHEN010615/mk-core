@@ -1,19 +1,31 @@
-//! mk-core 对外接口（UniFFI）。当前只有 Fake 实现（api-v0.md §14）。
+//! mk-core 对外接口（UniFFI）。构建时选择 Fake 或真实版（api-v0.md §14）。
 
-use std::collections::HashSet;
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::Arc;
 
-use mk_ports::status;
+#[cfg(any(
+    all(feature = "fake", feature = "real"),
+    not(any(feature = "fake", feature = "real"))
+))]
+compile_error!("select exactly one of fake and real");
+
+#[cfg(all(feature = "real-contract", not(debug_assertions)))]
+compile_error!("real-contract is for host development tests only");
 
 uniffi::setup_scaffolding!();
 
 mod adapters;
 mod error;
+#[cfg(feature = "fake")]
 mod fake_errors;
+#[cfg(feature = "fake")]
 mod fixtures;
+#[cfg(feature = "fake")]
 mod persist;
+#[cfg(feature = "real")]
+mod real;
+#[cfg_attr(feature = "real", path = "real/services.rs")]
 mod services;
+#[cfg(feature = "fake")]
 mod state;
 mod types;
 mod validation;
@@ -23,17 +35,10 @@ pub use error::*;
 pub use services::*;
 pub use types::*;
 
-fn open_dirs() -> &'static Mutex<HashSet<String>> {
-    static D: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
-    D.get_or_init(|| Mutex::new(HashSet::new()))
-}
-
-pub(crate) fn release_data_dir(dir: &str) {
-    open_dirs()
-        .lock()
-        .expect("data_dir 锁中毒，不能继续访问打开目录集合")
-        .remove(dir);
-}
+#[cfg(feature = "fake")]
+mod fake;
+#[cfg(feature = "fake")]
+use fake::release_data_dir;
 
 /// core 的语义版本号
 #[uniffi::export]
@@ -46,91 +51,15 @@ pub fn core_version() -> String {
 #[uniffi::export(async_runtime = "tokio")]
 pub async fn open_core(
     config: CoreConfig,
-    secret_store: Arc<dyn SecretStore>,
     background_scheduler: Arc<dyn BackgroundScheduler>,
     source_resolver: Arc<dyn SourceResolver>,
 ) -> CoreResult<Arc<Core>> {
-    let mut fake = match config.fake {
-        Some(fake) => fake,
-        None => FakeOptions {
-            scenario: "default".into(),
-            speed: 1.0,
-            persist: false,
-        },
-    };
-    let validation::Speed(speed) = validation::Speed::try_from(fake.speed)?;
-    fake.speed = speed;
-    let dir = config.data_dir.clone();
-    if dir.is_empty() {
-        return Err(fail(status::INVALID_ARGUMENT));
-    }
-    let data_dir = PathBuf::from(&dir);
-    if fake.scenario == "errors"
-        && data_dir
-            .file_name()
-            .is_some_and(|name| name == "fake-storage-corrupted")
+    #[cfg(feature = "fake")]
     {
-        return Err(fail(status::STORAGE_CORRUPTED));
+        fake::open(config, background_scheduler, source_resolver)
     }
-    if !open_dirs()
-        .lock()
-        .expect("data_dir 锁中毒，不能继续访问打开目录集合")
-        .insert(dir.clone())
+    #[cfg(feature = "real")]
     {
-        return Err(fail(status::STORAGE_LOCKED));
+        real::open(config, background_scheduler, source_resolver).await
     }
-    let prepared = (|| -> std::io::Result<()> {
-        std::fs::create_dir_all(data_dir.join("files"))?;
-        std::fs::create_dir_all(data_dir.join("samples"))?;
-        std::fs::create_dir_all(&config.cache_dir)
-    })();
-    if prepared.is_err() {
-        release_data_dir(&dir);
-        return Err(fail(status::STORAGE_FULL));
-    }
-    let sh = match state::Shared::new(
-        data_dir,
-        &fake,
-        secret_store.clone(),
-        background_scheduler,
-        source_resolver,
-        dir.clone(),
-    ) {
-        Ok(sh) => sh,
-        Err(error) => {
-            release_data_dir(&dir);
-            return Err(error);
-        }
-    };
-    // 快照通过版本和完整性检查后才更新示例，避免打开旧快照时改写数据。
-    std::fs::write(sh.data_dir.join("samples/sample.pdf"), fixtures::SAMPLE_PDF)
-        .map_err(|_| fail(status::STORAGE_FULL))?;
-
-    // 清理孤立的密钥，并恢复“已设置 Key”的标记（§13.2 第 5 条）
-    let sh2 = sh.clone();
-    let store = secret_store;
-    state::runtime()
-        .spawn_blocking(move || -> CoreResult<()> {
-            let keys = store.list_keys().map_err(CoreError::from)?;
-            for key in keys
-                .into_iter()
-                .filter(|key| key.starts_with("mk.provider."))
-            {
-                let id = &key["mk.provider.".len()..];
-                let known = match sh2.lock().providers.iter_mut().find(|p| p.id == id) {
-                    Some(provider) => {
-                        provider.has_key = true;
-                        true
-                    }
-                    None => false,
-                };
-                if !known {
-                    store.delete(key).map_err(CoreError::from)?;
-                }
-            }
-            sh2.checkpoint(&sh2.lock())
-        })
-        .await
-        .expect("安全存储初始化线程不应 panic")?;
-    Ok(Arc::new(Core::new(sh)))
 }

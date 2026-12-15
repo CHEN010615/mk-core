@@ -1,6 +1,6 @@
-use crate::{history, store, types::*, ModelRef, State};
+use crate::{history, store, types::*, State};
 use mk_ports::status;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 
 pub(crate) fn summary(db: &Connection, id: &str) -> Result<ChatSummary> {
     Ok(db
@@ -70,12 +70,48 @@ pub(super) fn detail(db: &Connection, id: &str) -> Result<ChatDetail> {
     Ok(ChatDetail { summary, turns })
 }
 
+pub(super) fn acknowledged(db: &Connection) -> Result<bool> {
+    Ok(
+        db.query_row("SELECT EXISTS(SELECT 1 FROM chat_privacy)", [], |r| {
+            r.get(0)
+        })?,
+    )
+}
+
 pub(super) fn begin(
     state: &mut State,
-    chat: &ChatSummary,
+    id: &str,
+    selected: &ModelRef,
     question: Option<String>,
-) -> Result<Turn> {
+) -> Result<(Turn, String)> {
     let tx = state.db.transaction()?;
+    let chat = summary(&tx, id)?;
+    let library = chat
+        .library_id
+        .ok_or_else(|| Status::new(status::CHAT_READ_ONLY))?;
+    if state.answers.contains_key(id) {
+        return Err(Status::new(status::CHAT_BUSY));
+    }
+    if question.is_none() {
+        let last = tx
+            .query_row(
+                "SELECT id,code FROM turns WHERE chat=?1 ORDER BY id DESC LIMIT 1",
+                [id],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, u32>(1)?)),
+            )
+            .optional()?;
+        if !last.is_some_and(|(id, code)| code >= 40000 || state.unsaved_statuses.contains_key(&id))
+        {
+            return Err(Status::new(status::NOT_ALLOWED));
+        }
+    }
+    if !acknowledged(&tx)? {
+        return Err(Status::new(status::PRIVACY_NOTICE_REQUIRED));
+    }
+    // The App may have switched models while it was reading the credential.
+    if &chat.model != selected {
+        return Err(Status::new(status::INVALID_ARGUMENT));
+    }
     let (question, replaced) = match question {
         Some(q) => (q, None),
         None => tx.query_row(
@@ -90,7 +126,7 @@ pub(super) fn begin(
     let title = if chat.title.is_empty() && chat.turn_count == 0 {
         question.chars().take(30).collect()
     } else {
-        chat.title.clone()
+        chat.title
     };
     tx.execute(
         "UPDATE chats SET title=?1,updated_at=?2 WHERE id=?3",
@@ -112,18 +148,21 @@ pub(super) fn begin(
     if let Some(replaced) = replaced {
         state.unsaved_statuses.remove(&replaced);
     }
-    Ok(Turn {
-        id,
-        question,
-        answer: String::new(),
-        citations: vec![],
-        citation_spans: vec![],
-        model: chat.model.clone(),
-        status: TurnStatus {
-            status: Status::new(status::RUNNING),
+    Ok((
+        Turn {
+            id,
+            question,
+            answer: String::new(),
+            citations: vec![],
+            citation_spans: vec![],
+            model: chat.model,
+            status: TurnStatus {
+                status: Status::new(status::RUNNING),
+            },
+            created_at,
         },
-        created_at,
-    })
+        library,
+    ))
 }
 
 pub(super) fn save(db: &mut Connection, chat: &str, turn: &Turn) -> Result<()> {

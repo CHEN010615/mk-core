@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::state::{State, CHUNKS_PER_DOC, DEFAULT_GROUP_ID};
 use crate::{fail, CoreResult, ImportItem, JobKind, JobResult, Status};
 
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 const SNAPSHOT: &str = "fake-state.json";
 const TEMPORARY: &str = "fake-state.tmp";
 
@@ -30,19 +30,113 @@ pub(crate) fn load(data_dir: &Path) -> CoreResult<Option<State>> {
             return Err(fail(status::STORAGE_CORRUPTED));
         }
     };
-    let snapshot: Snapshot<State> =
-        serde_json::from_slice(&bytes).map_err(|_| fail(status::STORAGE_CORRUPTED))?;
-    if snapshot.version != VERSION {
-        return Err(fail(status::STORAGE_CORRUPTED));
+    let corrupt = || fail(status::STORAGE_CORRUPTED);
+    let snapshot: Snapshot<&serde_json::value::RawValue> =
+        serde_json::from_slice(&bytes).map_err(|_| corrupt())?;
+    let (state, export) = match snapshot.version {
+        VERSION => (
+            serde_json::from_str(snapshot.state.get()).map_err(|_| corrupt())?,
+            None,
+        ),
+        2 => {
+            let mut previous: serde_json::Value =
+                serde_json::from_str(snapshot.state.get()).map_err(|_| corrupt())?;
+            let fields = previous.as_object_mut().ok_or_else(corrupt)?;
+            let providers = fields.remove("providers").ok_or_else(corrupt)?;
+            let default_model = fields.remove("default_model").ok_or_else(corrupt)?;
+            let export = ProviderExport {
+                version: 1,
+                providers: serde_json::from_value(providers).map_err(|_| corrupt())?,
+                default_model: serde_json::from_value(default_model).map_err(|_| corrupt())?,
+            };
+            (
+                serde_json::from_value(previous).map_err(|_| corrupt())?,
+                Some(export),
+            )
+        }
+        _ => return Err(corrupt()),
+    };
+    if !valid(&state) || export.as_ref().is_some_and(|catalog| !catalog.valid()) {
+        return Err(corrupt());
     }
-    if !valid(&snapshot.state) {
-        return Err(fail(status::STORAGE_CORRUPTED));
+    recover_deletions(data_dir, &state).map_err(|_| corrupt())?;
+    // open_core commits v3 after this write. A crash before that point leaves v2 authoritative.
+    if let Some(export) = export {
+        write_json(
+            data_dir,
+            "provider-export-v1.json",
+            "provider-export-v1.tmp",
+            &export,
+        )?;
     }
-    recover_deletions(data_dir, &snapshot.state).map_err(|_| fail(status::STORAGE_CORRUPTED))?;
-    Ok(Some(snapshot.state))
+    Ok(Some(state))
 }
 
-// A v2 snapshot can contain only statuses produced by the Fake service that saved it.
+// The v2 handoff is deliberately an allowlist. Never copy arbitrary snapshot fields to the App.
+#[derive(Serialize)]
+struct ProviderExport {
+    version: u32,
+    providers: Vec<LegacyProvider>,
+    default_model: Option<crate::ModelRef>,
+}
+
+impl ProviderExport {
+    fn valid(&self) -> bool {
+        let mut providers = HashSet::new();
+        let mut models = HashSet::new();
+        self.providers.iter().all(|p| {
+            !p.id.trim().is_empty()
+                && providers.insert(&p.id)
+                && !p.name.trim().is_empty()
+                && p.models.iter().all(|m| {
+                    !m.id.trim().is_empty()
+                        && models.insert((&p.id, &m.id))
+                        && !m.name.trim().is_empty()
+                        && m.context_window > 0
+                        && m.max_output > 0
+                })
+        }) && self
+            .default_model
+            .as_ref()
+            .is_none_or(|m| models.contains(&(&m.provider_id, &m.model_id)))
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+enum LegacyKind {
+    Builtin { vendor: String },
+    Custom,
+}
+
+#[derive(Deserialize, Serialize)]
+struct LegacyProvider {
+    id: String,
+    name: String,
+    kind: LegacyKind,
+    api_format: crate::ApiFormat,
+    #[serde(serialize_with = "export_address")]
+    base_url: String,
+    models: Vec<LegacyModel>,
+}
+
+fn export_address<S: serde::Serializer>(address: &str, serializer: S) -> Result<S::Ok, S::Error> {
+    if crate::validation::valid_base_url(address) {
+        serializer.serialize_str(address)
+    } else {
+        serializer.serialize_none()
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+struct LegacyModel {
+    id: String,
+    name: String,
+    context_window: i32,
+    max_output: i32,
+    is_builtin: bool,
+}
+
+// A snapshot can contain only statuses produced by the Fake service that saved it.
 const CHECKPOINT_FAILURES: &[u32] = &[status::INTERNAL, status::STORAGE_FULL];
 const CALLBACK_FAILURES: &[u32] = &[
     status::FILE_UNREADABLE,
@@ -251,19 +345,31 @@ fn recover_deletions(data_dir: &Path, state: &State) -> io::Result<()> {
 }
 
 pub(crate) fn save(data_dir: &Path, state: &State) -> CoreResult<()> {
-    let bytes = serde_json::to_vec(&Snapshot {
-        version: VERSION,
-        state,
-    })
-    .map_err(|_| fail(status::INTERNAL))?;
+    write_json(
+        data_dir,
+        SNAPSHOT,
+        TEMPORARY,
+        &Snapshot {
+            version: VERSION,
+            state,
+        },
+    )
+}
 
-    let temporary = data_dir.join(TEMPORARY);
+fn write_json(
+    data_dir: &Path,
+    destination: &str,
+    temporary: &str,
+    value: &impl Serialize,
+) -> CoreResult<()> {
+    let bytes = serde_json::to_vec(value).map_err(|_| fail(status::INTERNAL))?;
+    let temporary = data_dir.join(temporary);
     let write = || -> io::Result<()> {
         let mut file = File::create(&temporary)?;
         file.write_all(&bytes)?;
         file.sync_all()?;
         drop(file);
-        fs::rename(temporary, data_dir.join(SNAPSHOT))
+        fs::rename(temporary, data_dir.join(destination))
     };
     write().map_err(|_| fail(status::STORAGE_FULL))
 }

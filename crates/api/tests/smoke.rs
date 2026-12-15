@@ -6,8 +6,11 @@ use std::time::Duration;
 use mk_ports::status;
 use mkcore::*;
 
+#[path = "support/chat.rs"]
+mod chat;
 mod support;
-use support::{open, Resolver, Sched, Secrets};
+use chat::chat_config;
+use support::{open, Resolver, Sched};
 
 struct MemFile {
     name: String,
@@ -61,7 +64,7 @@ async fn wait_job(core: &Core, id: &str) -> JobInfo {
 #[tokio::test(flavor = "multi_thread")]
 async fn default_scenario_flow() {
     let core = open("/tmp/mk-smoke-default", "default").await;
-    assert_eq!(core_version(), "0.2.0");
+    assert_eq!(core_version(), "0.3.0");
 
     // 场景内容（§14.3）：3 个分组、20 个文档、2 个向量库、5 条历史
     assert_eq!(core.groups().list_groups().await.unwrap().len(), 3);
@@ -149,16 +152,21 @@ async fn default_scenario_flow() {
     // 问答：流式输出，以 Finished 结束；引用已规范化
     let chat = core
         .chats()
-        .create_chat(lib1.id.clone(), None)
+        .create_chat(lib1.id.clone(), chat_config().model_ref)
         .await
         .unwrap();
     let stream = core
         .chats()
-        .ask(chat.id.clone(), "什么是混合检索？".into())
+        .ask(
+            chat.id.clone(),
+            "什么是混合检索？".into(),
+            chat_config(),
+            "test-key".into(),
+        )
         .await
         .unwrap();
     assert!(
-        matches!(core.chats().ask(chat.id.clone(), "再问".into()).await, Err(CoreError::Failure { status: info }) if info.code == status::CHAT_BUSY)
+        matches!(core.chats().ask(chat.id.clone(), "再问".into(), chat_config(), "test-key".into()).await, Err(CoreError::Failure { status: info }) if info.code == status::CHAT_BUSY)
     );
     let (mut deltas, mut cites, mut finished) = (0, 0, None);
     while let Some(ev) = stream.next().await {
@@ -180,7 +188,12 @@ async fn default_scenario_flow() {
     // 停止：状态 Stopped，之后可以重新生成
     let stream = core
         .chats()
-        .ask(chat.id.clone(), "介绍滑动窗口".into())
+        .ask(
+            chat.id.clone(),
+            "介绍滑动窗口".into(),
+            chat_config(),
+            "test-key".into(),
+        )
         .await
         .unwrap();
     stream.cancel();
@@ -191,10 +204,14 @@ async fn default_scenario_flow() {
         }
     }
     assert_eq!(last.unwrap().status.status.code, status::CANCELLED);
-    let again = core.chats().retry_last(chat.id.clone()).await.unwrap();
+    let again = core
+        .chats()
+        .retry_last(chat.id.clone(), chat_config(), "test-key".into())
+        .await
+        .unwrap();
     while again.next().await.is_some() {}
     assert!(
-        matches!(core.chats().retry_last(chat.id.clone()).await, Err(CoreError::Failure { status: info }) if info.code == status::NOT_ALLOWED)
+        matches!(core.chats().retry_last(chat.id.clone(), chat_config(), "test-key".into()).await, Err(CoreError::Failure { status: info }) if info.code == status::NOT_ALLOWED)
     );
 }
 
@@ -313,7 +330,6 @@ async fn import_dedupe_and_library_embedding() {
             },
             fake: None,
         },
-        Arc::new(Secrets(Mutex::new(vec![]))),
         Arc::new(Sched),
         Arc::new(Resolver),
     )
@@ -439,27 +455,22 @@ async fn pagination_rejects_malformed_cursor_without_overflow() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn provider_inputs_are_validated_on_create_and_update() {
+async fn connection_target_is_validated_before_io() {
     let core = open("/tmp/mk-a2-provider-input", "empty").await;
-    let input = |name: &str, base_url: &str| CustomProviderInput {
-        name: name.into(),
-        api_format: ApiFormat::OpenAi,
-        base_url: base_url.into(),
+    let chats = core.chats();
+    let probe = |url: &str| ChatTarget {
+        base_url: url.into(),
+        ..chat_config().target
     };
-    let provider = core
-        .providers()
-        .create_custom_provider(input("  自定义  ", "https://example.com/v1"))
-        .await
-        .unwrap();
-    assert_eq!(provider.name, "自定义");
-    assert_error(
-        core.providers()
-            .update_custom_provider(provider.id.clone(), input("  ", "https://example.com"))
-            .await,
-        status::INVALID_ARGUMENT,
-    );
     for url in [
         "https:// ",
+        "https://user@host/path",
+        "https://@host",
+        "https://host?token=value",
+        "https://host#frag",
+        "http://127.0.0.2",
+        "http://localhost.example",
+        "https:user@host/next://target",
         "https:///v1",
         "https://:443",
         "https://example.com:bad",
@@ -471,27 +482,7 @@ async fn provider_inputs_are_validated_on_create_and_update() {
         r"http://example.com\@localhost",
     ] {
         assert_error(
-            core.providers()
-                .create_custom_provider(input("测试", url))
-                .await,
-            status::INVALID_ARGUMENT,
-        );
-        assert_error(
-            core.providers()
-                .update_custom_provider(provider.id.clone(), input("测试", url))
-                .await,
-            status::INVALID_ARGUMENT,
-        );
-        assert_error(
-            core.providers()
-                .test_connection(ConnectionTest {
-                    api_format: ApiFormat::OpenAi,
-                    base_url: url.into(),
-                    api_key: Some("key".into()),
-                    provider_id: None,
-                    model_name: "model".into(),
-                })
-                .await,
+            chats.test_connection(probe(url), "draft".into()).await,
             status::INVALID_ARGUMENT,
         );
     }
@@ -505,11 +496,26 @@ async fn provider_inputs_are_validated_on_create_and_update() {
         "http://172.16.0.1",
         "http://172.31.255.255",
     ] {
-        core.providers()
-            .update_custom_provider(provider.id.clone(), input("测试", url))
+        let result = chats
+            .test_connection(probe(url), "draft".into())
             .await
             .unwrap();
+        assert_eq!(result.status.code, status::OK);
+        assert!(result.latency_ms.is_some());
     }
+    let missing = chats
+        .test_connection(chat_config().target, "  ".into())
+        .await
+        .unwrap();
+    assert_eq!(missing.status.code, status::API_KEY_MISSING);
+    assert_eq!(missing.latency_ms, None);
+    assert_error(
+        chats
+            .test_connection(chat_config().target, "a\nb".into())
+            .await,
+        status::INVALID_ARGUMENT,
+    );
+    assert!(!chats.privacy_notice_acknowledged().await.unwrap());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -592,35 +598,6 @@ async fn deletion_failure_keeps_document_and_membership_for_retry() {
         .is_empty());
 }
 
-struct FailingSecrets {
-    fail_list: bool,
-    orphan: bool,
-}
-impl SecretStore for FailingSecrets {
-    fn get(&self, _: String) -> Result<Option<String>, AdapterError> {
-        Ok(None)
-    }
-    fn set(&self, _: String, _: String) -> Result<(), AdapterError> {
-        Ok(())
-    }
-    fn delete(&self, _: String) -> Result<(), AdapterError> {
-        Err(AdapterError::Failure {
-            code: status::SECRET_UNAVAILABLE,
-        })
-    }
-    fn list_keys(&self) -> Result<Vec<String>, AdapterError> {
-        if self.fail_list {
-            Err(AdapterError::Failure {
-                code: status::SECRET_UNAVAILABLE,
-            })
-        } else if self.orphan {
-            Ok(vec!["mk.provider.orphan".into()])
-        } else {
-            Ok(vec![])
-        }
-    }
-}
-
 fn config(dir: &str) -> CoreConfig {
     CoreConfig {
         data_dir: format!("{dir}/data"),
@@ -636,70 +613,6 @@ fn config(dir: &str) -> CoreConfig {
             persist: false,
         }),
     }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn opening_propagates_secret_failures_and_releases_directory_lock() {
-    for (dir, fail_list, orphan) in [
-        ("/tmp/mk-a2-secret-list", true, false),
-        ("/tmp/mk-a2-secret-orphan", false, true),
-    ] {
-        assert_error(
-            open_core(
-                config(dir),
-                Arc::new(FailingSecrets { fail_list, orphan }),
-                Arc::new(Sched),
-                Arc::new(Resolver),
-            )
-            .await,
-            status::SECRET_UNAVAILABLE,
-        );
-        open_core(
-            config(dir),
-            Arc::new(Secrets(Mutex::new(vec![]))),
-            Arc::new(Sched),
-            Arc::new(Resolver),
-        )
-        .await
-        .unwrap();
-    }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn deleting_provider_propagates_secret_failure_and_keeps_provider() {
-    let core = open_core(
-        config("/tmp/mk-a2-secret-delete"),
-        Arc::new(FailingSecrets {
-            fail_list: false,
-            orphan: false,
-        }),
-        Arc::new(Sched),
-        Arc::new(Resolver),
-    )
-    .await
-    .unwrap();
-    let provider = core
-        .providers()
-        .create_custom_provider(CustomProviderInput {
-            name: "test".into(),
-            api_format: ApiFormat::OpenAi,
-            base_url: "https://example.com".into(),
-        })
-        .await
-        .unwrap();
-    assert_error(
-        core.providers()
-            .delete_custom_provider(provider.id.clone())
-            .await,
-        status::SECRET_UNAVAILABLE,
-    );
-    assert!(core
-        .providers()
-        .list_providers()
-        .await
-        .unwrap()
-        .iter()
-        .any(|p| p.id == provider.id));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -768,10 +681,19 @@ async fn names_and_search_limits_keep_their_contract_boundaries() {
 async fn failed_retry_keeps_the_previous_turn() {
     let core = open("/tmp/mk-a2-failed-retry", "default").await;
     let library = core.libraries().list_libraries().await.unwrap().remove(0);
-    let chat = core.chats().create_chat(library.id, None).await.unwrap();
+    let chat = core
+        .chats()
+        .create_chat(library.id, chat_config().model_ref)
+        .await
+        .unwrap();
     let stream = core
         .chats()
-        .ask(chat.id.clone(), "保留已停止回答".into())
+        .ask(
+            chat.id.clone(),
+            "保留已停止回答".into(),
+            chat_config(),
+            "test-key".into(),
+        )
         .await
         .unwrap();
     stream.cancel();
@@ -779,88 +701,113 @@ async fn failed_retry_keeps_the_previous_turn() {
     let before = core.chats().get_chat(chat.id.clone()).await.unwrap();
     assert_eq!(before.turns.len(), 1);
     assert_eq!(before.turns[0].status.status.code, status::CANCELLED);
-    let provider = before.turns[0].model.provider_id.clone();
-    core.providers().clear_api_key(provider).await.unwrap();
+    let mut wrong = chat_config();
+    wrong.model_ref.model_id = "other".into();
     assert_error(
-        core.chats().retry_last(chat.id.clone()).await,
-        status::API_KEY_MISSING,
-    );
-    let after = core.chats().get_chat(chat.id).await.unwrap();
-    assert_eq!(after.turns.len(), 1);
-    assert_eq!(after.turns[0].id, before.turns[0].id);
-    assert_eq!(after.turns[0].answer, before.turns[0].answer);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn model_names_are_validated_and_defaults_remain_explicit() {
-    let core = open("/tmp/mk-a2-model-name", "empty").await;
-    let provider = core.providers().list_providers().await.unwrap().remove(0);
-    let input = |name: &str| ChatModelInput {
-        name: name.into(),
-        context_window: None,
-        max_output: None,
-    };
-    let model = core
-        .providers()
-        .add_model(provider.id.clone(), input("  custom  "))
-        .await
-        .unwrap();
-    assert_eq!(model.name, "custom");
-    assert_eq!((model.context_window, model.max_output), (8192, 2048));
-    assert_error(
-        core.providers()
-            .update_model(provider.id.clone(), model.id.clone(), input("  "))
+        core.chats()
+            .retry_last(chat.id.clone(), wrong, "key".into())
             .await,
         status::INVALID_ARGUMENT,
     );
-    let provider = core
-        .providers()
-        .list_providers()
-        .await
-        .unwrap()
-        .into_iter()
-        .find(|p| p.id == provider.id)
-        .unwrap();
-    assert_eq!(
-        provider
-            .models
-            .iter()
-            .find(|m| m.id == model.id)
-            .unwrap()
-            .name,
-        "custom"
+    assert_error(
+        core.chats()
+            .retry_last(chat.id.clone(), chat_config(), String::new())
+            .await,
+        status::API_KEY_MISSING,
     );
+    core.jobs().suspend_streams();
+    assert_error(
+        core.chats()
+            .retry_last(chat.id.clone(), chat_config(), "fixture".into())
+            .await,
+        status::NETWORK_INTERRUPTED,
+    );
+    let after = core.chats().get_chat(chat.id.clone()).await.unwrap();
+    assert_eq!(after.turns.len(), 1);
+    assert_eq!(after.turns[0].id, before.turns[0].id);
+    assert_eq!(after.turns[0].answer, before.turns[0].answer);
+    core.jobs().enter_foreground().await.unwrap();
+    let retry = core
+        .chats()
+        .retry_last(chat.id, chat_config(), "fixture".into())
+        .await
+        .unwrap();
+    while retry.next().await.is_some() {}
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn invalid_model_budgets_are_rejected_at_the_boundary() {
-    let core = open("/tmp/mk-a2-model-budgets", "empty").await;
-    let provider = core.providers().list_providers().await.unwrap().remove(0);
-    let model = provider.models[0].id.clone();
-    for (context_window, max_output) in [
-        (Some(0), None),
-        (Some(-1), None),
-        (None, Some(0)),
-        (None, Some(i32::MIN)),
-    ] {
-        let input = || ChatModelInput {
-            name: "model".into(),
-            context_window,
-            max_output,
-        };
+async fn chat_parameters_are_checked_before_registration() {
+    let core = open("/tmp/mk-a2-model-input", "default").await;
+    let chats = core.chats();
+    let mut invalid = chat_config().model_ref;
+    invalid.provider_id = " ".into();
+    assert_error(
+        chats.create_chat("lib-1".into(), invalid).await,
+        status::INVALID_ARGUMENT,
+    );
+    let chat = chats
+        .create_chat("lib-1".into(), chat_config().model_ref)
+        .await
+        .unwrap();
+    for (context_window, max_output) in [(0, 1), (-1, 1), (1, -1), (1, 0)] {
         assert_error(
-            core.providers()
-                .add_model(provider.id.clone(), input())
-                .await,
+            chats.fits_rag(context_window, max_output),
             status::INVALID_ARGUMENT,
         );
+        let config = ChatConfig {
+            context_window,
+            max_output,
+            ..chat_config()
+        };
         assert_error(
-            core.providers()
-                .update_model(provider.id.clone(), model.clone(), input())
+            chats
+                .ask(chat.id.clone(), "q".into(), config, "key".into())
                 .await,
             status::INVALID_ARGUMENT,
         );
     }
+    let mut invalid = chat_config();
+    invalid.target.model_name = "  ".into();
+    assert_error(
+        chats
+            .ask(chat.id.clone(), "q".into(), invalid, "key".into())
+            .await,
+        status::INVALID_ARGUMENT,
+    );
+    assert!(!chats.fits_rag(6240, 2048).unwrap());
+    assert!(chats.fits_rag(6241, 9000).unwrap());
+    assert!(chats.fits_rag(4194, 1).unwrap());
+    let mut selected = chat_config();
+    selected.model_ref.provider_id = "new-provider".into();
+    chats
+        .switch_model(chat.id.clone(), selected.model_ref.clone())
+        .await
+        .unwrap();
+    assert_error(
+        chats
+            .ask(chat.id.clone(), "q".into(), chat_config(), "key".into())
+            .await,
+        status::INVALID_ARGUMENT,
+    );
+    assert!(chats
+        .get_chat(chat.id.clone())
+        .await
+        .unwrap()
+        .turns
+        .is_empty());
+    selected.context_window = 1;
+    let stream = chats
+        .ask(chat.id, "q".into(), selected, "key".into())
+        .await
+        .unwrap();
+    while let Some(event) = stream.next().await {
+        if let AnswerEvent::Finished { turn } = event {
+            assert_eq!(turn.status.status.code, status::CONTEXT_TOO_SMALL);
+            assert!(turn.answer.is_empty());
+            return;
+        }
+    }
+    panic!("missing terminal event");
 }
 
 struct BlockedFile {
@@ -959,41 +906,43 @@ async fn opening_rejects_invalid_fake_speeds() {
         let mut input = config(dir);
         input.fake.as_mut().unwrap().speed = speed;
         assert_error(
-            open_core(
-                input,
-                Arc::new(Secrets(Mutex::new(vec![]))),
-                Arc::new(Sched),
-                Arc::new(Resolver),
-            )
-            .await,
+            open_core(input, Arc::new(Sched), Arc::new(Resolver)).await,
             status::INVALID_ARGUMENT,
         );
     }
-    open_core(
-        config(dir),
-        Arc::new(Secrets(Mutex::new(vec![]))),
-        Arc::new(Sched),
-        Arc::new(Resolver),
-    )
-    .await
-    .unwrap();
+    open_core(config(dir), Arc::new(Sched), Arc::new(Resolver))
+        .await
+        .unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn retry_counts_only_the_turns_kept_in_history() {
     let core = open("/tmp/mk-a2-retry-history", "default").await;
     let library = core.libraries().list_libraries().await.unwrap().remove(0);
-    let chat = core.chats().create_chat(library.id, None).await.unwrap();
+    let chat = core
+        .chats()
+        .create_chat(library.id, chat_config().model_ref)
+        .await
+        .unwrap();
     for _ in 0..9 {
         let stream = core
             .chats()
-            .ask(chat.id.clone(), "history".into())
+            .ask(
+                chat.id.clone(),
+                "history".into(),
+                chat_config(),
+                "test-key".into(),
+            )
             .await
             .unwrap();
         stream.cancel();
         while stream.next().await.is_some() {}
     }
-    let stream = core.chats().retry_last(chat.id).await.unwrap();
+    let stream = core
+        .chats()
+        .retry_last(chat.id, chat_config(), "test-key".into())
+        .await
+        .unwrap();
     stream.cancel();
     while let Some(event) = stream.next().await {
         assert!(!matches!(event, AnswerEvent::HistoryTrimmed { .. }));

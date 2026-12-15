@@ -333,6 +333,11 @@ async fn contract_cases() -> HarnessResult<()> {
     let mut failures = Vec::new();
     let mut passed = 0;
     let mut known_failures = 0;
+    if cfg!(feature = "real") {
+        let total = cases.len();
+        cases.retain(|case| !case.fake_only);
+        println!("Rust real: {} fake_only excluded", total - cases.len());
+    }
     let total = cases.len();
     for case in cases {
         let id = case.id.clone();

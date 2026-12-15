@@ -2,4 +2,5 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
-cargo test --locked -p mk-api --test contract -- --nocapture
+source scripts/contract-env.sh
+run_contract cargo test --locked -p mk-api --no-default-features --features "$contract_features" --test contract -- --nocapture

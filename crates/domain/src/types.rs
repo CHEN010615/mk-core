@@ -1,4 +1,3 @@
-use crate::ModelRef;
 use mk_ports::{status, DocId, PortError};
 use serde::{Deserialize, Serialize};
 
@@ -75,13 +74,6 @@ impl From<AdapterError> for Status {
         };
         Self::new(code)
     }
-}
-
-pub trait SecretStore: Send + Sync {
-    fn get(&self, key: &str) -> std::result::Result<Option<String>, AdapterError>;
-    fn set(&self, key: &str, value: &str) -> std::result::Result<(), AdapterError>;
-    fn delete(&self, key: &str) -> std::result::Result<(), AdapterError>;
-    fn list_keys(&self) -> std::result::Result<Vec<String>, AdapterError>;
 }
 
 pub trait FileSource: Send {
@@ -191,7 +183,6 @@ pub enum DataChange {
     Libraries,
     EmbeddingModels,
     History,
-    Providers,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -493,6 +484,26 @@ pub struct HistoryPage {
 pub struct SearchRecord {
     pub summary: SearchSummary,
     pub hits: Vec<Option<Hit>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelRef {
+    pub provider_id: String,
+    pub model_id: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct TurnModel {
+    pub model_ref: ModelRef,
+    pub name: String,
+    pub context_window: i32,
+    pub max_output: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConnectionTestResult {
+    pub status: Status,
+    pub latency_ms: Option<i32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

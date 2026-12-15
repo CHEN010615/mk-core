@@ -138,7 +138,6 @@ impl View for DataChange {
             Self::Groups => "Groups",
             Self::Libraries => "Libraries",
             Self::History => "History",
-            Self::Providers => "Providers",
             Self::EmbeddingModels => "EmbeddingModels",
             Self::Jobs => "Jobs",
         };

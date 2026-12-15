@@ -1,5 +1,5 @@
 {
-  "default_chat_model": {
+  "history_model": {
     "provider_id": "provider-openai",
     "model_id": "gpt-4o"
   },

@@ -105,6 +105,7 @@ impl JobService {
     pub async fn enter_foreground(&self) -> CoreResult<()> {
         self.sh.with(|st| {
             st.background = false;
+            st.streams_suspended = false;
             for i in 0..st.jobs.len() {
                 if st.jobs[i].info.state.status.code == status::PAUSED_BACKGROUND {
                     st.set_job_state(i, JobState::new(status::QUEUED));
@@ -146,7 +147,9 @@ impl JobService {
 
     /// 系统给的后台时间即将用完时调用：立即停止所有生成，已生成的部分以 50401 保存。
     pub fn suspend_streams(&self) {
-        for a in self.sh.lock().active.values() {
+        let mut st = self.sh.lock();
+        st.streams_suspended = true;
+        for a in st.active.values() {
             a.ctl.interrupt.store(true, Ordering::SeqCst);
         }
     }

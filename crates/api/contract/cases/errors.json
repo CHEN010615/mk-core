@@ -35,13 +35,20 @@
     ]
   },
   {
-    "id": "error-secret-unavailable",
+    "id": "chat-config-boundaries",
     "scenario": "empty",
     "speed": 50,
     "fake_only": false,
-    "adapters": {"secret_error": 50302},
     "steps": [
-      {"call": "core.open", "expect": {"error": {"code": 50302, "retryable": true}}}
+      {"call": "core.open", "expect": null},
+      {"call": "chats.privacy_notice_acknowledged", "expect": false},
+      {"call": "chats.fits_rag", "args": [6240, 2048], "expect": false},
+      {"call": "chats.fits_rag", "args": [6241, 2048], "expect": true},
+      {"call": "chats.fits_rag", "args": [4194, 1], "expect": true},
+      {"call": "chats.fits_rag", "args": [0, 1], "expect": {"error": {"code": 40000, "retryable": false}}},
+      {"call": "chats.test_connection", "args": [{"$fixture": "chat.json#/config/target"}, "  "], "expect": {"status": {"code": 40101, "retryable": false}, "latency_ms": null}},
+      {"call": "chats.test_connection", "args": [{"base_url": "https://example.invalid?query", "api_format": "OpenAi", "model_name": "sample-model"}, "fixture"], "expect": {"error": {"code": 40000, "retryable": false}}},
+      {"call": "chats.privacy_notice_acknowledged", "expect": false}
     ]
   },
   {
@@ -300,31 +307,13 @@
         "expect": {"library": {"id": {"$nonempty": true}, "name": "Contract error library", "member_count": 1}},
         "save": {"library": "/library/id"}
       },
-      {
-        "call": "chats.create_chat",
-        "args": [{"$var": "library"}, null],
-        "expect": {"error": {"code": 40402, "retryable": false}}
-      },
-      {
-        "call": "chats.create_chat",
-        "args": [
-          {"$var": "library"},
-          {"provider_id": {"$fixture": "providers.json#/0/id"}, "model_id": {"$fixture": "providers.json#/0/models/0/id"}}
-        ],
-        "expect": {"id": {"$nonempty": true}},
-        "save": {"chat": "/id"}
-      },
-      {
-        "call": "chats.ask",
-        "args": [{"$var": "chat"}, "a5 user question sentinel"],
-        "expect": {"error": {"code": 40302, "retryable": false}}
-      },
-      {"call": "providers.acknowledge_privacy_notice", "expect": null},
-      {
-        "call": "chats.ask",
-        "args": [{"$var": "chat"}, "a5 user question sentinel"],
-        "expect": {"error": {"code": 40101, "retryable": false}}
-      },
+      {"call": "chats.create_chat", "args": [{"$var": "library"}, {"provider_id": "", "model_id": "id"}], "expect": {"error": {"code": 40000, "retryable": false}}},
+      {"call": "chats.create_chat", "args": [{"$var": "library"}, {"$fixture": "chat.json#/config/model_ref"}], "expect": {"id": {"$nonempty": true}}, "save": {"chat": "/id"}},
+      {"call": "chats.ask", "args": [{"$var": "chat"}, "a5 user question sentinel", {"$fixture": "chat.json#/config"}, "fixture"], "expect": {"error": {"code": 40302, "retryable": false}}},
+      {"call": "chats.get_chat", "args": [{"$var": "chat"}], "expect": {"turns": []}},
+      {"call": "chats.acknowledge_privacy_notice", "expect": null},
+      {"call": "chats.privacy_notice_acknowledged", "expect": true},
+      {"call": "chats.ask", "args": [{"$var": "chat"}, "a5 user question sentinel", {"$fixture": "chat.json#/config"}, ""], "expect": {"error": {"code": 40101, "retryable": false}}},
       {"call": "libraries.remove_members", "args": [{"$var": "library"}, [{"$var": "doc"}]], "expect": {"member_count": 0}},
       {
         "call": "search.search",
@@ -332,11 +321,7 @@
         "expect": {"error": {"code": 40001, "retryable": false}}
       },
       {"call": "libraries.delete_library", "args": [{"$var": "library"}], "expect": null},
-      {
-        "call": "chats.ask",
-        "args": [{"$var": "chat"}, "a5 user question sentinel"],
-        "expect": {"error": {"code": 40303, "retryable": false}}
-      }
+      {"call": "chats.ask", "args": [{"$var": "chat"}, "a5 user question sentinel", {"$fixture": "chat.json#/config"}, "fixture"], "expect": {"error": {"code": 40303, "retryable": false}}}
     ]
   },
   {
@@ -371,25 +356,11 @@
         "expect": {"library": {"id": {"$nonempty": true}, "name": "Contract error library", "member_count": 1}},
         "save": {"library": "/library/id"}
       },
-      {
-        "call": "chats.create_chat",
-        "args": [
-          {"$var": "library"},
-          {"provider_id": {"$fixture": "providers.json#/0/id"}, "model_id": {"$fixture": "providers.json#/0/models/0/id"}}
-        ],
-        "expect": {"id": {"$nonempty": true}},
-        "save": {"chat": "/id"}
-      },
-      {"call": "providers.acknowledge_privacy_notice", "expect": null},
-      {"call": "providers.set_api_key", "args": [{"$fixture": "providers.json#/0/id"}, "a5-contract-test-key-sentinel"], "expect": null},
-      {"call": "chats.ask", "args": [{"$var": "chat"}, "a5 user question sentinel"], "expect": {"$nonempty": true}, "save": {"answer": ""}},
-      {
-        "call": "chats.ask",
-        "args": [{"$var": "chat"}, "Follow-up question sentinel"],
-        "expect": {
-          "error": {"code": 40902, "retryable": true}
-        }
-      },
+      {"call": "chats.create_chat", "args": [{"$var": "library"}, {"$fixture": "chat.json#/config/model_ref"}], "expect": {"id": {"$nonempty": true}}, "save": {"chat": "/id"}},
+      {"call": "chats.acknowledge_privacy_notice", "expect": null},
+      {"call": "chats.privacy_notice_acknowledged", "expect": true},
+      {"call": "chats.ask", "args": [{"$var": "chat"}, "a5 user question sentinel", {"$fixture": "chat.json#/config"}, "fixture"], "expect": {"$nonempty": true}, "save": {"answer": ""}},
+      {"call": "chats.ask", "args": [{"$var": "chat"}, "Follow-up question sentinel", {"$fixture": "chat.json#/config"}, "fixture"], "expect": {"error": {"code": 40902, "retryable": true}}},
       {"call": "stream.cancel", "args": [{"$var": "answer"}], "expect": null},
       {
         "call": "stream.drain",
@@ -770,36 +741,11 @@
     "fake_only": true,
     "steps": [
       {"call": "core.open", "expect": null},
-      {
-        "call": "providers.test_connection",
-        "args": [{"api_format": "OpenAi", "base_url": "https://example.com/v1", "api_key": "fixture-value", "model_name": "normal-model"}],
-        "expect": {"status": {"code": 20000, "retryable": false}, "latency_ms": 120}
-      },
-      {
-        "call": "providers.test_connection",
-        "args": [
-          {
-            "api_format": "OpenAi",
-            "base_url": "https://example.invalid/v1",
-            "api_key": "a5-contract-test-key-sentinel",
-            "provider_id": null,
-            "model_name": "fake-api-key-invalid"
-          }
-        ],
-        "expect": {"status": {"code": 40100, "retryable": false}, "latency_ms": null}
-      },
+      {"call": "chats.test_connection", "args": [{"api_format": "OpenAi", "base_url": "http://127.0.0.1:18080/v1", "model_name": "normal-model"}, "fixture"], "expect": {"status": {"code": 20000, "retryable": false}, "latency_ms": 120}},
+      {"call": "chats.test_connection", "args": [{"api_format": "OpenAi", "base_url": "http://127.0.0.1:18080/v1", "model_name": "fake-api-key-invalid"}, "fixture"], "expect": {"status": {"code": 40100, "retryable": false}, "latency_ms": null}},
       {"call": "libraries.list_libraries", "expect": {"$nonempty": true}, "save": {"library": "/0/id"}},
-      {"call": "providers.set_api_key", "args": [{"$fixture": "providers.json#/0/id"}, "a5-contract-test-key-sentinel"], "expect": null},
-      {
-        "call": "chats.create_chat",
-        "args": [
-          {"$var": "library"},
-          {"provider_id": {"$fixture": "providers.json#/0/id"}, "model_id": {"$fixture": "providers.json#/0/models/0/id"}}
-        ],
-        "expect": {"id": {"$nonempty": true}},
-        "save": {"chat": "/id"}
-      },
-      {"call": "chats.ask", "args": [{"$var": "chat"}, "fake-api-key-invalid"], "expect": {"$nonempty": true}, "save": {"answer": ""}},
+      {"call": "chats.create_chat", "args": [{"$var": "library"}, {"$fixture": "chat.json#/config/model_ref"}], "expect": {"id": {"$nonempty": true}}, "save": {"chat": "/id"}},
+      {"call": "chats.ask", "args": [{"$var": "chat"}, "fake-api-key-invalid", {"$fixture": "chat.json#/config"}, "fixture"], "expect": {"$nonempty": true}, "save": {"answer": ""}},
       {
         "call": "stream.drain",
         "args": [{"$var": "answer"}],
@@ -831,31 +777,10 @@
     "fake_only": true,
     "steps": [
       {"call": "core.open", "expect": null},
-      {
-        "call": "providers.test_connection",
-        "args": [
-          {
-            "api_format": "OpenAi",
-            "base_url": "https://example.invalid/v1",
-            "api_key": "a5-contract-test-key-sentinel",
-            "provider_id": null,
-            "model_name": "fake-rate-limited"
-          }
-        ],
-        "expect": {"status": {"code": 42900, "retryable": true}, "latency_ms": null}
-      },
+      {"call": "chats.test_connection", "args": [{"api_format": "OpenAi", "base_url": "http://127.0.0.1:18080/v1", "model_name": "fake-rate-limited"}, "fixture"], "expect": {"status": {"code": 42900, "retryable": true}, "latency_ms": null}},
       {"call": "libraries.list_libraries", "expect": {"$nonempty": true}, "save": {"library": "/0/id"}},
-      {"call": "providers.set_api_key", "args": [{"$fixture": "providers.json#/0/id"}, "a5-contract-test-key-sentinel"], "expect": null},
-      {
-        "call": "chats.create_chat",
-        "args": [
-          {"$var": "library"},
-          {"provider_id": {"$fixture": "providers.json#/0/id"}, "model_id": {"$fixture": "providers.json#/0/models/0/id"}}
-        ],
-        "expect": {"id": {"$nonempty": true}},
-        "save": {"chat": "/id"}
-      },
-      {"call": "chats.ask", "args": [{"$var": "chat"}, "fake-rate-limited"], "expect": {"$nonempty": true}, "save": {"answer": ""}},
+      {"call": "chats.create_chat", "args": [{"$var": "library"}, {"$fixture": "chat.json#/config/model_ref"}], "expect": {"id": {"$nonempty": true}}, "save": {"chat": "/id"}},
+      {"call": "chats.ask", "args": [{"$var": "chat"}, "fake-rate-limited", {"$fixture": "chat.json#/config"}, "fixture"], "expect": {"$nonempty": true}, "save": {"answer": ""}},
       {
         "call": "stream.drain",
         "args": [{"$var": "answer"}],
@@ -888,31 +813,10 @@
     "fake_only": true,
     "steps": [
       {"call": "core.open", "expect": null},
-      {
-        "call": "providers.test_connection",
-        "args": [
-          {
-            "api_format": "OpenAi",
-            "base_url": "https://example.invalid/v1",
-            "api_key": "a5-contract-test-key-sentinel",
-            "provider_id": null,
-            "model_name": "fake-model-not-found"
-          }
-        ],
-        "expect": {"status": {"code": 40401, "retryable": false}, "latency_ms": null}
-      },
+      {"call": "chats.test_connection", "args": [{"api_format": "OpenAi", "base_url": "http://127.0.0.1:18080/v1", "model_name": "fake-model-not-found"}, "fixture"], "expect": {"status": {"code": 40401, "retryable": false}, "latency_ms": null}},
       {"call": "libraries.list_libraries", "expect": {"$nonempty": true}, "save": {"library": "/0/id"}},
-      {"call": "providers.set_api_key", "args": [{"$fixture": "providers.json#/0/id"}, "a5-contract-test-key-sentinel"], "expect": null},
-      {
-        "call": "chats.create_chat",
-        "args": [
-          {"$var": "library"},
-          {"provider_id": {"$fixture": "providers.json#/0/id"}, "model_id": {"$fixture": "providers.json#/0/models/0/id"}}
-        ],
-        "expect": {"id": {"$nonempty": true}},
-        "save": {"chat": "/id"}
-      },
-      {"call": "chats.ask", "args": [{"$var": "chat"}, "fake-model-not-found"], "expect": {"$nonempty": true}, "save": {"answer": ""}},
+      {"call": "chats.create_chat", "args": [{"$var": "library"}, {"$fixture": "chat.json#/config/model_ref"}], "expect": {"id": {"$nonempty": true}}, "save": {"chat": "/id"}},
+      {"call": "chats.ask", "args": [{"$var": "chat"}, "fake-model-not-found", {"$fixture": "chat.json#/config"}, "fixture"], "expect": {"$nonempty": true}, "save": {"answer": ""}},
       {
         "call": "stream.drain",
         "args": [{"$var": "answer"}],
@@ -944,31 +848,10 @@
     "fake_only": true,
     "steps": [
       {"call": "core.open", "expect": null},
-      {
-        "call": "providers.test_connection",
-        "args": [
-          {
-            "api_format": "OpenAi",
-            "base_url": "https://example.invalid/v1",
-            "api_key": "a5-contract-test-key-sentinel",
-            "provider_id": null,
-            "model_name": "fake-content-rejected"
-          }
-        ],
-        "expect": {"status": {"code": 45100, "retryable": false}, "latency_ms": null}
-      },
+      {"call": "chats.test_connection", "args": [{"api_format": "OpenAi", "base_url": "http://127.0.0.1:18080/v1", "model_name": "fake-content-rejected"}, "fixture"], "expect": {"status": {"code": 45100, "retryable": false}, "latency_ms": null}},
       {"call": "libraries.list_libraries", "expect": {"$nonempty": true}, "save": {"library": "/0/id"}},
-      {"call": "providers.set_api_key", "args": [{"$fixture": "providers.json#/0/id"}, "a5-contract-test-key-sentinel"], "expect": null},
-      {
-        "call": "chats.create_chat",
-        "args": [
-          {"$var": "library"},
-          {"provider_id": {"$fixture": "providers.json#/0/id"}, "model_id": {"$fixture": "providers.json#/0/models/0/id"}}
-        ],
-        "expect": {"id": {"$nonempty": true}},
-        "save": {"chat": "/id"}
-      },
-      {"call": "chats.ask", "args": [{"$var": "chat"}, "fake-content-rejected"], "expect": {"$nonempty": true}, "save": {"answer": ""}},
+      {"call": "chats.create_chat", "args": [{"$var": "library"}, {"$fixture": "chat.json#/config/model_ref"}], "expect": {"id": {"$nonempty": true}}, "save": {"chat": "/id"}},
+      {"call": "chats.ask", "args": [{"$var": "chat"}, "fake-content-rejected", {"$fixture": "chat.json#/config"}, "fixture"], "expect": {"$nonempty": true}, "save": {"answer": ""}},
       {
         "call": "stream.drain",
         "args": [{"$var": "answer"}],
@@ -1000,31 +883,10 @@
     "fake_only": true,
     "steps": [
       {"call": "core.open", "expect": null},
-      {
-        "call": "providers.test_connection",
-        "args": [
-          {
-            "api_format": "OpenAi",
-            "base_url": "https://example.invalid/v1",
-            "api_key": "a5-contract-test-key-sentinel",
-            "provider_id": null,
-            "model_name": "fake-provider-unavailable"
-          }
-        ],
-        "expect": {"status": {"code": 50300, "retryable": true}, "latency_ms": null}
-      },
+      {"call": "chats.test_connection", "args": [{"api_format": "OpenAi", "base_url": "http://127.0.0.1:18080/v1", "model_name": "fake-provider-unavailable"}, "fixture"], "expect": {"status": {"code": 50300, "retryable": true}, "latency_ms": null}},
       {"call": "libraries.list_libraries", "expect": {"$nonempty": true}, "save": {"library": "/0/id"}},
-      {"call": "providers.set_api_key", "args": [{"$fixture": "providers.json#/0/id"}, "a5-contract-test-key-sentinel"], "expect": null},
-      {
-        "call": "chats.create_chat",
-        "args": [
-          {"$var": "library"},
-          {"provider_id": {"$fixture": "providers.json#/0/id"}, "model_id": {"$fixture": "providers.json#/0/models/0/id"}}
-        ],
-        "expect": {"id": {"$nonempty": true}},
-        "save": {"chat": "/id"}
-      },
-      {"call": "chats.ask", "args": [{"$var": "chat"}, "fake-provider-unavailable"], "expect": {"$nonempty": true}, "save": {"answer": ""}},
+      {"call": "chats.create_chat", "args": [{"$var": "library"}, {"$fixture": "chat.json#/config/model_ref"}], "expect": {"id": {"$nonempty": true}}, "save": {"chat": "/id"}},
+      {"call": "chats.ask", "args": [{"$var": "chat"}, "fake-provider-unavailable", {"$fixture": "chat.json#/config"}, "fixture"], "expect": {"$nonempty": true}, "save": {"answer": ""}},
       {
         "call": "stream.drain",
         "args": [{"$var": "answer"}],
@@ -1056,31 +918,10 @@
     "fake_only": true,
     "steps": [
       {"call": "core.open", "expect": null},
-      {
-        "call": "providers.test_connection",
-        "args": [
-          {
-            "api_format": "OpenAi",
-            "base_url": "https://example.invalid/v1",
-            "api_key": "a5-contract-test-key-sentinel",
-            "provider_id": null,
-            "model_name": "fake-provider-error"
-          }
-        ],
-        "expect": {"status": {"code": 50200, "retryable": false}, "latency_ms": null}
-      },
+      {"call": "chats.test_connection", "args": [{"api_format": "OpenAi", "base_url": "http://127.0.0.1:18080/v1", "model_name": "fake-provider-error"}, "fixture"], "expect": {"status": {"code": 50200, "retryable": false}, "latency_ms": null}},
       {"call": "libraries.list_libraries", "expect": {"$nonempty": true}, "save": {"library": "/0/id"}},
-      {"call": "providers.set_api_key", "args": [{"$fixture": "providers.json#/0/id"}, "a5-contract-test-key-sentinel"], "expect": null},
-      {
-        "call": "chats.create_chat",
-        "args": [
-          {"$var": "library"},
-          {"provider_id": {"$fixture": "providers.json#/0/id"}, "model_id": {"$fixture": "providers.json#/0/models/0/id"}}
-        ],
-        "expect": {"id": {"$nonempty": true}},
-        "save": {"chat": "/id"}
-      },
-      {"call": "chats.ask", "args": [{"$var": "chat"}, "fake-provider-error"], "expect": {"$nonempty": true}, "save": {"answer": ""}},
+      {"call": "chats.create_chat", "args": [{"$var": "library"}, {"$fixture": "chat.json#/config/model_ref"}], "expect": {"id": {"$nonempty": true}}, "save": {"chat": "/id"}},
+      {"call": "chats.ask", "args": [{"$var": "chat"}, "fake-provider-error", {"$fixture": "chat.json#/config"}, "fixture"], "expect": {"$nonempty": true}, "save": {"answer": ""}},
       {
         "call": "stream.drain",
         "args": [{"$var": "answer"}],
@@ -1112,31 +953,10 @@
     "fake_only": true,
     "steps": [
       {"call": "core.open", "expect": null},
-      {
-        "call": "providers.test_connection",
-        "args": [
-          {
-            "api_format": "OpenAi",
-            "base_url": "https://example.invalid/v1",
-            "api_key": "a5-contract-test-key-sentinel",
-            "provider_id": null,
-            "model_name": "fake-network-unavailable"
-          }
-        ],
-        "expect": {"status": {"code": 50301, "retryable": true}, "latency_ms": null}
-      },
+      {"call": "chats.test_connection", "args": [{"api_format": "OpenAi", "base_url": "http://127.0.0.1:18080/v1", "model_name": "fake-network-unavailable"}, "fixture"], "expect": {"status": {"code": 50301, "retryable": true}, "latency_ms": null}},
       {"call": "libraries.list_libraries", "expect": {"$nonempty": true}, "save": {"library": "/0/id"}},
-      {"call": "providers.set_api_key", "args": [{"$fixture": "providers.json#/0/id"}, "a5-contract-test-key-sentinel"], "expect": null},
-      {
-        "call": "chats.create_chat",
-        "args": [
-          {"$var": "library"},
-          {"provider_id": {"$fixture": "providers.json#/0/id"}, "model_id": {"$fixture": "providers.json#/0/models/0/id"}}
-        ],
-        "expect": {"id": {"$nonempty": true}},
-        "save": {"chat": "/id"}
-      },
-      {"call": "chats.ask", "args": [{"$var": "chat"}, "fake-network-unavailable"], "expect": {"$nonempty": true}, "save": {"answer": ""}},
+      {"call": "chats.create_chat", "args": [{"$var": "library"}, {"$fixture": "chat.json#/config/model_ref"}], "expect": {"id": {"$nonempty": true}}, "save": {"chat": "/id"}},
+      {"call": "chats.ask", "args": [{"$var": "chat"}, "fake-network-unavailable", {"$fixture": "chat.json#/config"}, "fixture"], "expect": {"$nonempty": true}, "save": {"answer": ""}},
       {
         "call": "stream.drain",
         "args": [{"$var": "answer"}],
@@ -1168,31 +988,10 @@
     "fake_only": true,
     "steps": [
       {"call": "core.open", "expect": null},
-      {
-        "call": "providers.test_connection",
-        "args": [
-          {
-            "api_format": "OpenAi",
-            "base_url": "https://example.invalid/v1",
-            "api_key": "a5-contract-test-key-sentinel",
-            "provider_id": null,
-            "model_name": "fake-network-timeout"
-          }
-        ],
-        "expect": {"status": {"code": 50400, "retryable": true}, "latency_ms": null}
-      },
+      {"call": "chats.test_connection", "args": [{"api_format": "OpenAi", "base_url": "http://127.0.0.1:18080/v1", "model_name": "fake-network-timeout"}, "fixture"], "expect": {"status": {"code": 50400, "retryable": true}, "latency_ms": null}},
       {"call": "libraries.list_libraries", "expect": {"$nonempty": true}, "save": {"library": "/0/id"}},
-      {"call": "providers.set_api_key", "args": [{"$fixture": "providers.json#/0/id"}, "a5-contract-test-key-sentinel"], "expect": null},
-      {
-        "call": "chats.create_chat",
-        "args": [
-          {"$var": "library"},
-          {"provider_id": {"$fixture": "providers.json#/0/id"}, "model_id": {"$fixture": "providers.json#/0/models/0/id"}}
-        ],
-        "expect": {"id": {"$nonempty": true}},
-        "save": {"chat": "/id"}
-      },
-      {"call": "chats.ask", "args": [{"$var": "chat"}, "fake-network-timeout"], "expect": {"$nonempty": true}, "save": {"answer": ""}},
+      {"call": "chats.create_chat", "args": [{"$var": "library"}, {"$fixture": "chat.json#/config/model_ref"}], "expect": {"id": {"$nonempty": true}}, "save": {"chat": "/id"}},
+      {"call": "chats.ask", "args": [{"$var": "chat"}, "fake-network-timeout", {"$fixture": "chat.json#/config"}, "fixture"], "expect": {"$nonempty": true}, "save": {"answer": ""}},
       {
         "call": "stream.drain",
         "args": [{"$var": "answer"}],
@@ -1224,31 +1023,10 @@
     "fake_only": true,
     "steps": [
       {"call": "core.open", "expect": null},
-      {
-        "call": "providers.test_connection",
-        "args": [
-          {
-            "api_format": "OpenAi",
-            "base_url": "https://example.invalid/v1",
-            "api_key": "a5-contract-test-key-sentinel",
-            "provider_id": null,
-            "model_name": "fake-network-interrupted"
-          }
-        ],
-        "expect": {"status": {"code": 50401, "retryable": true}, "latency_ms": null}
-      },
+      {"call": "chats.test_connection", "args": [{"api_format": "OpenAi", "base_url": "http://127.0.0.1:18080/v1", "model_name": "fake-network-interrupted"}, "fixture"], "expect": {"status": {"code": 50401, "retryable": true}, "latency_ms": null}},
       {"call": "libraries.list_libraries", "expect": {"$nonempty": true}, "save": {"library": "/0/id"}},
-      {"call": "providers.set_api_key", "args": [{"$fixture": "providers.json#/0/id"}, "a5-contract-test-key-sentinel"], "expect": null},
-      {
-        "call": "chats.create_chat",
-        "args": [
-          {"$var": "library"},
-          {"provider_id": {"$fixture": "providers.json#/0/id"}, "model_id": {"$fixture": "providers.json#/0/models/0/id"}}
-        ],
-        "expect": {"id": {"$nonempty": true}},
-        "save": {"chat": "/id"}
-      },
-      {"call": "chats.ask", "args": [{"$var": "chat"}, "fake-network-interrupted"], "expect": {"$nonempty": true}, "save": {"answer": ""}},
+      {"call": "chats.create_chat", "args": [{"$var": "library"}, {"$fixture": "chat.json#/config/model_ref"}], "expect": {"id": {"$nonempty": true}}, "save": {"chat": "/id"}},
+      {"call": "chats.ask", "args": [{"$var": "chat"}, "fake-network-interrupted", {"$fixture": "chat.json#/config"}, "fixture"], "expect": {"$nonempty": true}, "save": {"answer": ""}},
       {
         "call": "stream.drain",
         "args": [{"$var": "answer"}],
@@ -1281,31 +1059,10 @@
     "fake_only": true,
     "steps": [
       {"call": "core.open", "expect": null},
-      {
-        "call": "providers.test_connection",
-        "args": [
-          {
-            "api_format": "OpenAi",
-            "base_url": "https://example.invalid/v1",
-            "api_key": "a5-contract-test-key-sentinel",
-            "provider_id": null,
-            "model_name": "fake-tls-error"
-          }
-        ],
-        "expect": {"status": {"code": 52600, "retryable": false}, "latency_ms": null}
-      },
+      {"call": "chats.test_connection", "args": [{"api_format": "OpenAi", "base_url": "http://127.0.0.1:18080/v1", "model_name": "fake-tls-error"}, "fixture"], "expect": {"status": {"code": 52600, "retryable": false}, "latency_ms": null}},
       {"call": "libraries.list_libraries", "expect": {"$nonempty": true}, "save": {"library": "/0/id"}},
-      {"call": "providers.set_api_key", "args": [{"$fixture": "providers.json#/0/id"}, "a5-contract-test-key-sentinel"], "expect": null},
-      {
-        "call": "chats.create_chat",
-        "args": [
-          {"$var": "library"},
-          {"provider_id": {"$fixture": "providers.json#/0/id"}, "model_id": {"$fixture": "providers.json#/0/models/0/id"}}
-        ],
-        "expect": {"id": {"$nonempty": true}},
-        "save": {"chat": "/id"}
-      },
-      {"call": "chats.ask", "args": [{"$var": "chat"}, "fake-tls-error"], "expect": {"$nonempty": true}, "save": {"answer": ""}},
+      {"call": "chats.create_chat", "args": [{"$var": "library"}, {"$fixture": "chat.json#/config/model_ref"}], "expect": {"id": {"$nonempty": true}}, "save": {"chat": "/id"}},
+      {"call": "chats.ask", "args": [{"$var": "chat"}, "fake-tls-error", {"$fixture": "chat.json#/config"}, "fixture"], "expect": {"$nonempty": true}, "save": {"answer": ""}},
       {
         "call": "stream.drain",
         "args": [{"$var": "answer"}],
@@ -1338,17 +1095,8 @@
     "steps": [
       {"call": "core.open", "expect": null},
       {"call": "libraries.list_libraries", "expect": {"$nonempty": true}, "save": {"library": "/0/id"}},
-      {"call": "providers.set_api_key", "args": [{"$fixture": "providers.json#/0/id"}, "a5-contract-test-key-sentinel"], "expect": null},
-      {
-        "call": "chats.create_chat",
-        "args": [
-          {"$var": "library"},
-          {"provider_id": {"$fixture": "providers.json#/0/id"}, "model_id": {"$fixture": "providers.json#/0/models/0/id"}}
-        ],
-        "expect": {"id": {"$nonempty": true}},
-        "save": {"chat": "/id"}
-      },
-      {"call": "chats.ask", "args": [{"$var": "chat"}, "fake-context-too-small"], "expect": {"$nonempty": true}, "save": {"answer": ""}},
+      {"call": "chats.create_chat", "args": [{"$var": "library"}, {"$fixture": "chat.json#/config/model_ref"}], "expect": {"id": {"$nonempty": true}}, "save": {"chat": "/id"}},
+      {"call": "chats.ask", "args": [{"$var": "chat"}, "fake-context-too-small", {"$fixture": "chat.json#/config"}, "fixture"], "expect": {"$nonempty": true}, "save": {"answer": ""}},
       {
         "call": "stream.drain",
         "args": [{"$var": "answer"}],

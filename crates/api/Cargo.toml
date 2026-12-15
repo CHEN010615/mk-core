@@ -10,15 +10,68 @@ crate-type = ["staticlib", "cdylib", "lib"]
 [features]
 default = ["fake"]
 # Fake 版 core：不含 pdfium 和 llama.cpp（api-v0.md §14）
-fake = []
+fake = ["contract"]
+contract = []
+# Test-only composition, never enabled by the production build.
+real-contract = ["real", "contract", "mk-ports/testing"]
+real = ["dep:mk-domain", "dep:mk-embed", "dep:mk-index", "dep:mk-llm", "dep:mk-pdf", "dep:rustix"]
+metal = ["real", "mk-embed/metal"]
 
 [dependencies]
+mk-domain = { path = "../domain", optional = true }
+mk-embed = { path = "../embed", optional = true }
+mk-index = { path = "../index", optional = true }
+mk-llm = { path = "../llm", optional = true }
+mk-pdf = { path = "../pdf", optional = true }
+rustix = { version = "1.1", features = ["fs"], optional = true }
 mk-ports = { path = "../ports" }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
+url = "2"
 uniffi = { version = "0.33", features = ["tokio"] }
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "sync", "time"] }
 sha2 = "0.10"
 
 [dev-dependencies]
+tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
+
+[[test]]
+name = "contract"
+required-features = ["contract"]
+
+[[test]]
+name = "errors"
+required-features = ["fake"]
+
+[[test]]
+name = "job_stream_cancel"
+required-features = ["fake"]
+
+[[test]]
+name = "large"
+required-features = ["fake"]
+
+[[test]]
+name = "pdf_fixtures"
+required-features = ["fake"]
+
+[[test]]
+name = "persist"
+required-features = ["fake"]
+
+[[test]]
+name = "persist_folder"
+required-features = ["fake"]
+
+[[test]]
+name = "persist_import"
+required-features = ["fake"]
+
+[[test]]
+name = "real"
+required-features = ["real"]
+
+[[test]]
+name = "smoke"
+required-features = ["fake"]

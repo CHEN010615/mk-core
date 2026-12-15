@@ -136,7 +136,6 @@ impl Driver {
                 let [] = input::<[Value; 0]>(args)?;
                 let opened = open_core(
                     self.config.clone(),
-                    self.adapters.secrets.clone(),
                     Arc::new(Scheduler),
                     self.adapters.clone(),
                 )
@@ -299,13 +298,17 @@ impl Driver {
                 let (lib, model) = input(args)?;
                 result(core.chats().create_chat(lib, model).await)
             }
+            "chats.switch_model" => {
+                let (id, model) = input(args)?;
+                result(core.chats().switch_model(id, model).await)
+            }
             "chats.get_chat" => {
                 let [id] = input(args)?;
                 result(core.chats().get_chat(id).await)
             }
             "chats.ask" => {
-                let (id, question) = input(args)?;
-                let answer = core.chats().ask(id, question).await;
+                let (id, question, config, key) = input(args)?;
+                let answer = core.chats().ask(id, question, config, key).await;
                 self.answer(answer)
             }
             "chats.stop" => {
@@ -321,8 +324,8 @@ impl Driver {
                 }
             }
             "chats.retry_last" => {
-                let [id] = input(args)?;
-                let answer = core.chats().retry_last(id).await;
+                let (id, config, key) = input(args)?;
+                let answer = core.chats().retry_last(id, config, key).await;
                 self.answer(answer)
             }
             "history.list_history" => {
@@ -349,21 +352,21 @@ impl Driver {
                 })
                 .await;
             }
-            "providers.test_connection" => {
-                let [test]: [Connection; 1] = input(args)?;
-                result(core.providers().test_connection(test.into()).await)
+            "chats.test_connection" => {
+                let (target, key) = input(args)?;
+                result(core.chats().test_connection(target, key).await)
             }
-            "providers.set_api_key" => {
-                let (id, key) = input(args)?;
-                result(core.providers().set_api_key(id, key).await)
+            "chats.fits_rag" => {
+                let [window, output] = input(args)?;
+                result(core.chats().fits_rag(window, output))
             }
-            "providers.set_default_model" => {
-                let [model] = input(args)?;
-                result(core.providers().set_default_model(model).await)
-            }
-            "providers.acknowledge_privacy_notice" => {
+            "chats.privacy_notice_acknowledged" => {
                 let [] = input::<[Value; 0]>(args)?;
-                result(core.providers().acknowledge_privacy_notice().await)
+                result(core.chats().privacy_notice_acknowledged().await)
+            }
+            "chats.acknowledge_privacy_notice" => {
+                let [] = input::<[Value; 0]>(args)?;
+                result(core.chats().acknowledge_privacy_notice().await)
             }
             "embedding_models.switch_model" => {
                 let [id] = input(args)?;
@@ -531,26 +534,4 @@ fn selection(items: Vec<Selection>) -> Vec<MemberSelection> {
             Selection::Group { id } => MemberSelection::Group { id },
         })
         .collect()
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Connection {
-    api_format: ApiFormat,
-    base_url: String,
-    api_key: Option<String>,
-    provider_id: Option<String>,
-    model_name: String,
-}
-
-impl From<Connection> for ConnectionTest {
-    fn from(test: Connection) -> Self {
-        Self {
-            api_format: test.api_format,
-            base_url: test.base_url,
-            api_key: test.api_key,
-            provider_id: test.provider_id,
-            model_name: test.model_name,
-        }
-    }
 }

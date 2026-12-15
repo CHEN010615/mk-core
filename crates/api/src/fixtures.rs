@@ -4,28 +4,16 @@ use std::sync::LazyLock;
 
 use serde::Deserialize;
 
-use crate::{ApiFormat, ChatModel, Location, ModelRef};
+use crate::{Location, ModelRef};
 
 pub(crate) const SAMPLE_PDF: &[u8] = include_bytes!("../fixtures/pdf/sample.pdf");
 
 pub(crate) struct Fixtures {
     pub(crate) document_names: Vec<String>,
-    pub(crate) providers: Vec<ProviderFixture>,
     pub(crate) embedding_models: Vec<EmbeddingModelFixture>,
     pub(crate) scenarios: Scenarios,
     passages: Vec<Passage>,
     answers: AnswerFixture,
-}
-
-#[derive(Deserialize)]
-pub(crate) struct ProviderFixture {
-    pub(crate) id: String,
-    pub(crate) vendor: String,
-    pub(crate) name: String,
-    pub(crate) api_format: ApiFormat,
-    pub(crate) base_url: String,
-    pub(crate) configured_in_seeded_scenarios: bool,
-    pub(crate) models: Vec<ChatModel>,
 }
 
 #[derive(Deserialize)]
@@ -40,7 +28,7 @@ pub(crate) struct EmbeddingModelFixture {
 
 #[derive(Deserialize)]
 pub(crate) struct Scenarios {
-    pub(crate) default_chat_model: ModelRef,
+    pub(crate) history_model: ModelRef,
     pub(crate) seeded_groups: Vec<String>,
     pub(crate) seeded_libraries: Vec<LibraryFixture>,
     pub(crate) default: ScenarioFixture,
@@ -88,8 +76,6 @@ pub(crate) fn get() -> &'static Fixtures {
     static FIXTURES: LazyLock<Fixtures> = LazyLock::new(|| Fixtures {
         document_names: serde_json::from_str(include_str!("../fixtures/document_names.json"))
             .expect("document names fixture"),
-        providers: serde_json::from_str(include_str!("../fixtures/providers.json"))
-            .expect("providers fixture"),
         embedding_models: serde_json::from_str(include_str!("../fixtures/embedding_models.json"))
             .expect("embedding models fixture"),
         scenarios: serde_json::from_str(include_str!("../fixtures/scenarios.json"))

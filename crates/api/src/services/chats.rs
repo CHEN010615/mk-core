@@ -1,3 +1,5 @@
+use crate::validation;
+
 #[derive(uniffi::Object)]
 pub struct ChatService {
     sh: Arc<Shared>,
@@ -105,7 +107,7 @@ async fn run_turn(
     mut turn: Turn,
     hits: Vec<Hit>,
     coverage: SearchCoverage,
-    dropped: i32,
+    history: Result<i32, Status>,
     ctl: Arc<ActiveCtl>,
 ) {
     let Some(sh) = shared.upgrade() else {
@@ -130,7 +132,7 @@ async fn run_turn(
         },
         None,
     );
-    if dropped > 0 {
+    if let Ok(dropped @ 1..) = history {
         emit(
             &sh,
             &chat_id,
@@ -140,7 +142,9 @@ async fn run_turn(
             None,
         );
     }
-    let failure = if sh.errors_scenario {
+    let failure = if let Err(status) = history {
+        Some(status)
+    } else if sh.errors_scenario {
         crate::fake_errors::answer(&question)
     } else {
         None
@@ -251,12 +255,19 @@ impl ChatService {
     fn begin_turn(
         &self,
         chat_id: &str,
-        question: String,
-        is_retry: bool,
+        question: Option<String>,
+        config: ChatConfig,
+        api_key: &str,
     ) -> CoreResult<Arc<AnswerStream>> {
+        validation::model_ref(&config.model_ref)?;
+        validation::budget(config.context_window, config.max_output)?;
+        validation::target(&config.target, api_key)?;
         let (tx, rx) = unbounded_channel();
         let ctl = Arc::new(ActiveCtl::default());
         let (turn, hits, coverage, dropped) = self.sh.with(|st| {
+            if st.streams_suspended {
+                return Err(fail(status::NETWORK_INTERRUPTED));
+            }
             let ci = st
                 .chats
                 .iter()
@@ -268,28 +279,22 @@ impl ChatService {
             if st.active.contains_key(chat_id) {
                 return Err(fail(status::CHAT_BUSY));
             }
-            // 停止和失败都使用 4xxxx/5xxxx，只有终态失败的轮次可以重试。
-            if is_retry
-                && !st.chats[ci]
+            let is_retry = question.is_none();
+            let question = match question {
+                Some(question) => question,
+                None => st.chats[ci]
                     .turns
                     .last()
-                    .is_some_and(|t| t.status.status.is_failure())
-            {
-                return Err(fail(status::NOT_ALLOWED));
-            }
+                    .filter(|t| t.status.status.is_failure())
+                    .ok_or_else(|| fail(status::NOT_ALLOWED))?
+                    .question
+                    .clone(),
+            };
             if !st.privacy_ack {
                 return Err(fail(status::PRIVACY_NOTICE_REQUIRED));
             }
-            let model = st.chats[ci].model.clone();
-            let p = st
-                .providers
-                .iter()
-                .find(|p| {
-                    p.id == model.provider_id && p.models.iter().any(|m| m.id == model.model_id)
-                })
-                .ok_or_else(|| fail(status::MODEL_NOT_CONFIGURED))?;
-            if !p.has_key {
-                return Err(fail(status::API_KEY_MISSING));
+            if config.model_ref != st.chats[ci].model {
+                return Err(fail(status::INVALID_ARGUMENT));
             }
             let li = st
                 .lib_idx(&lib_id)
@@ -302,14 +307,25 @@ impl ChatService {
             if is_retry {
                 st.chats[ci].turns.pop();
             }
-            let dropped = (st.chats[ci].turns.len() as i32 - 8).max(0);
+            // Fake retains the fixture's eight-turn limit. A real request uses the full M3 budget.
+            let input = question.chars().count()
+                + hits
+                    .iter()
+                    .map(|h| h.snippet.chars().count())
+                    .sum::<usize>();
+            let dropped =
+                if input > (config.context_window - config.max_output.min(2048)).max(0) as usize {
+                    Err(Status::new(status::CONTEXT_TOO_SMALL))
+                } else {
+                    Ok((st.chats[ci].turns.len() as i32 - 8).max(0))
+                };
             let turn = Turn {
                 id: turn_id.clone(),
                 question: question.clone(),
                 answer: String::new(),
                 citations: vec![],
                 citation_spans: vec![],
-                model: model.clone(),
+                model: config.model_ref,
                 status: TurnStatus {
                     status: Status::new(status::RUNNING),
                 },
@@ -351,20 +367,13 @@ impl ChatService {
     pub async fn create_chat(
         &self,
         library_id: String,
-        model: Option<ModelRef>,
+        model: ModelRef,
     ) -> CoreResult<ChatSummary> {
+        validation::model_ref(&model)?;
         self.sh.with(|st| {
             let li = st
                 .lib_idx(&library_id)
                 .ok_or_else(|| fail(status::NOT_FOUND))?;
-            let model = model
-                .or_else(|| st.default_model.clone())
-                .ok_or_else(|| fail(status::MODEL_NOT_CONFIGURED))?;
-            if !st.providers.iter().any(|p| {
-                p.id == model.provider_id && p.models.iter().any(|m| m.id == model.model_id)
-            }) {
-                return Err(fail(status::MODEL_NOT_CONFIGURED));
-            }
             let id = st.new_id("chat");
             let now = now_ms();
             let rec = ChatRec {
@@ -397,28 +406,72 @@ impl ChatService {
         })
     }
 
-    pub async fn ask(&self, id: String, question: String) -> CoreResult<Arc<AnswerStream>> {
+    pub async fn ask(
+        &self,
+        id: String,
+        question: String,
+        config: ChatConfig,
+        api_key: String,
+    ) -> CoreResult<Arc<AnswerStream>> {
         if question.trim().is_empty() {
             return Err(fail(status::INVALID_ARGUMENT));
         }
-        self.begin_turn(&id, question, false)
+        self.begin_turn(&id, Some(question), config, &api_key)
     }
 
-    /// 只能用于已停止或失败的最后一轮。
-    pub async fn retry_last(&self, id: String) -> CoreResult<Arc<AnswerStream>> {
-        let question = {
-            let st = self.sh.lock();
-            let c = st
-                .chats
-                .iter()
-                .find(|c| c.id == id)
-                .ok_or_else(|| fail(status::NOT_FOUND))?;
-            c.turns
-                .last()
-                .map(|t| t.question.clone())
-                .ok_or_else(|| fail(status::NOT_ALLOWED))?
-        };
-        self.begin_turn(&id, question, true)
+    pub async fn retry_last(
+        &self,
+        id: String,
+        config: ChatConfig,
+        api_key: String,
+    ) -> CoreResult<Arc<AnswerStream>> {
+        self.begin_turn(&id, None, config, &api_key)
+    }
+
+    pub fn fits_rag(&self, context_window: i32, max_output: i32) -> CoreResult<bool> {
+        validation::budget(context_window, max_output)?;
+        Ok(context_window >= 4193 + max_output.min(2048))
+    }
+
+    pub async fn test_connection(
+        &self,
+        target: ChatTarget,
+        api_key: String,
+    ) -> CoreResult<ConnectionTestResult> {
+        match validation::target(&target, &api_key) {
+            Err(CoreError::Failure { status }) if status.code == status::API_KEY_MISSING => {
+                return Ok(ConnectionTestResult {
+                    status,
+                    latency_ms: None,
+                })
+            }
+            result => result?,
+        }
+        drop(api_key);
+        tokio::time::sleep(Duration::from_millis(300).div_f32(self.sh.speed)).await;
+        if self.sh.errors_scenario {
+            if let Some(status) = crate::fake_errors::connection(target.model_name.trim()) {
+                return Ok(ConnectionTestResult {
+                    status,
+                    latency_ms: None,
+                });
+            }
+        }
+        Ok(ConnectionTestResult {
+            status: Status::new(status::OK),
+            latency_ms: Some(120),
+        })
+    }
+
+    pub async fn privacy_notice_acknowledged(&self) -> CoreResult<bool> {
+        Ok(self.sh.lock().privacy_ack)
+    }
+
+    pub async fn acknowledge_privacy_notice(&self) -> CoreResult<()> {
+        self.sh.with(|st| {
+            st.privacy_ack = true;
+            Ok(())
+        })
     }
 
     /// 重新接上正在生成的回答：先发 Started 和包含已生成全部文本的 Delta
@@ -453,6 +506,7 @@ impl ChatService {
     }
 
     pub async fn switch_model(&self, id: String, model: ModelRef) -> CoreResult<ChatSummary> {
+        validation::model_ref(&model)?;
         self.sh.with(|st| {
             let ci = st
                 .chats
@@ -461,11 +515,6 @@ impl ChatService {
                 .ok_or_else(|| fail(status::NOT_FOUND))?;
             if st.chats[ci].library_id.is_none() {
                 return Err(fail(status::CHAT_READ_ONLY));
-            }
-            if !st.providers.iter().any(|p| {
-                p.id == model.provider_id && p.models.iter().any(|m| m.id == model.model_id)
-            }) {
-                return Err(fail(status::MODEL_NOT_CONFIGURED));
             }
             st.chats[ci].model = model;
             st.dirty.insert(DataChange::History);

@@ -1,3 +1,5 @@
+#[path = "support/chat.rs"]
+mod chat;
 mod support;
 
 use mk_domain::{
@@ -232,7 +234,7 @@ impl Fixture {
         let core = Core::open(
             Config {
                 data_dir: dir.path().to_owned(),
-                chat: support::chat(),
+                chat_client: chat::client(),
                 max_threads: 2,
                 embedding: config,
             },
@@ -677,7 +679,7 @@ async fn open_shared_sha(
     Core::open(
         Config {
             data_dir: dir.to_owned(),
-            chat: support::chat(),
+            chat_client: chat::client(),
             max_threads: 2,
             embedding: settings,
         },

@@ -1,3 +1,5 @@
+#[path = "support/chat.rs"]
+mod chat;
 mod support;
 
 use mk_domain::{
@@ -134,7 +136,7 @@ async fn open(
     Core::open(
         Config {
             data_dir: dir.path().to_owned(),
-            chat: support::chat(),
+            chat_client: chat::client(),
             max_threads: 2,
             embedding: unused_embedding(),
         },
@@ -435,7 +437,7 @@ async fn a_failed_page_never_publishes_a_partial_document_or_dedup_id() {
     let core = Core::open(
         Config {
             data_dir: dir.path().to_owned(),
-            chat: support::chat(),
+            chat_client: chat::client(),
             max_threads: 2,
             embedding: unused_embedding(),
         },
@@ -822,7 +824,7 @@ async fn checkpoint_writes_cannot_clear_an_accepted_cancel_during_extraction() {
     let core = Core::open(
         Config {
             data_dir: dir.path().to_owned(),
-            chat: support::chat(),
+            chat_client: chat::client(),
             max_threads: 2,
             embedding: unused_embedding(),
         },
@@ -871,7 +873,7 @@ async fn a_retry_error_does_not_erase_a_partially_completed_deletion() {
     let resolver = Arc::new(Resolver::default());
     let config = || Config {
         data_dir: dir.path().to_owned(),
-        chat: support::chat(),
+        chat_client: chat::client(),
         max_threads: 2,
         embedding: unused_embedding(),
     };
@@ -943,7 +945,7 @@ async fn system_background_lanes_drain_independently_and_stop_at_a_checkpoint() 
     let core = Core::open(
         Config {
             data_dir: dir.path().to_owned(),
-            chat: support::chat(),
+            chat_client: chat::client(),
             max_threads: 2,
             embedding: unused_embedding(),
         },
@@ -1086,7 +1088,7 @@ async fn a_revoked_child_in_a_reopened_folder_is_interrupted_even_after_other_ch
     let pdf = Arc::new(FakePdfExtractor::new(FakePdf::Pages(vec![page("body")])));
     let config = || Config {
         data_dir: dir.path().to_owned(),
-        chat: support::chat(),
+        chat_client: chat::client(),
         max_threads: 2,
         embedding: unused_embedding(),
     };
@@ -1124,7 +1126,7 @@ async fn job_observation_does_not_wait_for_index_deletion() {
     let core = Core::open(
         Config {
             data_dir: dir.path().to_owned(),
-            chat: support::chat(),
+            chat_client: chat::client(),
             max_threads: 2,
             embedding: unused_embedding(),
         },
@@ -1302,7 +1304,7 @@ async fn an_open_metadata_directory_stays_exclusive_and_unknown_schema_is_reject
     let pdf = Arc::new(FakePdfExtractor::new(FakePdf::Pages(vec![page("body")])));
     let config = || Config {
         data_dir: dir.path().to_owned(),
-        chat: support::chat(),
+        chat_client: chat::client(),
         max_threads: 1,
         embedding: unused_embedding(),
     };
@@ -1411,7 +1413,7 @@ async fn legacy_import_checkpoint_is_rejected_without_changing_data() {
     let error = Core::open(
         Config {
             data_dir: dir.path().to_owned(),
-            chat: support::chat(),
+            chat_client: chat::client(),
             max_threads: 1,
             embedding: unused_embedding(),
         },
@@ -1558,7 +1560,7 @@ async fn invalid_import_checkpoints_are_rejected_without_recovery_writes() {
         let version: i32 = db
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 7);
+        assert_eq!(version, 8);
         for (id, payload) in &original {
             db.execute(
                 "INSERT INTO jobs VALUES (?1, ?2)",
@@ -1573,7 +1575,7 @@ async fn invalid_import_checkpoints_are_rejected_without_recovery_writes() {
         let result = Core::open(
             Config {
                 data_dir: dir.path().to_owned(),
-                chat: support::chat(),
+                chat_client: chat::client(),
                 max_threads: 1,
                 embedding: unused_embedding(),
             },

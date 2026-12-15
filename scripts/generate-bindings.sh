@@ -11,7 +11,10 @@ case "$(uname -s)" in
 esac
 
 target_dir=$(cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')
-cargo build --locked -p mk-api
+case "${MK_CORE_VARIANT:-fake}" in
+    fake|real) cargo build --locked -p mk-api --no-default-features --features "${MK_CORE_VARIANT:-fake}" ;;
+    *) printf 'Expected MK_CORE_VARIANT=fake or real.\n' >&2; exit 2 ;;
+esac
 library="$target_dir/debug/libmkcore.$extension"
 
 generated=$(mktemp -d "${TMPDIR:-/tmp}/mk-bindings.XXXXXXXX")

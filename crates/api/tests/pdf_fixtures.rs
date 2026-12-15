@@ -2,7 +2,10 @@ use mk_ports::status;
 use mkcore::*;
 use serde_json::Value;
 
+#[path = "support/chat.rs"]
+mod chat;
 mod support;
+use chat::chat_config;
 use support::open;
 
 const PDF: &[u8] = include_bytes!("../fixtures/pdf/sample.pdf");
@@ -77,8 +80,19 @@ async fn live_and_seeded_citations_use_sample_pdf_coordinates() {
     let seeded = chats.get_chat("chat-0".into()).await.unwrap();
     assert_pdf_hit(&core, seeded.turns[0].citations[0].source.as_ref().unwrap()).await;
 
-    let chat = chats.create_chat("lib-1".into(), None).await.unwrap();
-    let stream = chats.ask(chat.id.clone(), "混合检索".into()).await.unwrap();
+    let chat = chats
+        .create_chat("lib-1".into(), chat_config().model_ref)
+        .await
+        .unwrap();
+    let stream = chats
+        .ask(
+            chat.id.clone(),
+            "混合检索".into(),
+            chat_config(),
+            "test-key".into(),
+        )
+        .await
+        .unwrap();
     let turn = loop {
         if let AnswerEvent::Finished { turn } = stream.next().await.unwrap() {
             break turn;

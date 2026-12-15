@@ -124,7 +124,14 @@ fun main() = runBlocking {
     check(cases.isNotEmpty()) { "No contract cases in $directory" }
     val ids = cases.map { it.string("id") }
     check(ids.size == ids.toSet().size) { "Duplicate contract case ID" }
-    val counts = cases.map { runCase(it, scale) }.groupingBy { it }.eachCount()
+    val selected = if (System.getenv("MK_CORE_VARIANT") == "real") {
+        cases.filterNot { it.bool("fake_only") }.also {
+            println("Kotlin real: ${cases.size - it.size} fake_only excluded")
+        }
+    } else {
+        cases
+    }
+    val counts = selected.map { runCase(it, scale) }.groupingBy { it }.eachCount()
     println(
         "Kotlin contract: ${counts.getOrDefault(Outcome.PASSED, 0)} passed, " +
             "${counts.getOrDefault(Outcome.KNOWN_FAILURE, 0)} known failures, " +

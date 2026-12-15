@@ -6,7 +6,7 @@ use std::process::{Child, Command};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use adapters::{Sched, Secrets};
+use adapters::Sched;
 use mk_ports::status;
 use mkcore::*;
 
@@ -102,7 +102,6 @@ async fn open(dir: &Path, resolver: Arc<Resolver>) -> Arc<Core> {
                 persist: true,
             }),
         },
-        Arc::new(Secrets(Mutex::new(vec![]))),
         Arc::new(Sched),
         resolver,
     )

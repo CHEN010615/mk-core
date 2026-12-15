@@ -9,7 +9,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use mk_ports::status;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 
-use crate::adapters::{BackgroundScheduler, SecretStore, SourceResolver};
+use crate::adapters::{BackgroundScheduler, SourceResolver};
 use crate::error::{CoreError, CoreResult, Status};
 use crate::fixtures::{self, ScenarioFixture};
 use crate::persist;
@@ -130,19 +130,6 @@ pub struct JobRec {
     pub last_progress_event: Option<Instant>,
 }
 
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
-pub struct ProviderRec {
-    pub id: String,
-    pub kind: ProviderKind,
-    pub name: String,
-    pub api_format: ApiFormat,
-    pub base_url: String,
-    #[serde(skip)]
-    pub has_key: bool,
-    pub models: Vec<ChatModel>,
-    pub created_at: i64,
-}
-
 #[derive(Clone)]
 pub struct ModelRec {
     pub id: &'static str,
@@ -170,6 +157,7 @@ pub struct ActiveTurn {
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct State {
     pub counter: u64,
     #[serde(skip)]
@@ -180,8 +168,6 @@ pub struct State {
     pub chats: Vec<ChatRec>,
     pub searches: Vec<SearchRec>,
     pub jobs: Vec<JobRec>,
-    pub providers: Vec<ProviderRec>,
-    pub default_model: Option<ModelRef>,
     pub privacy_ack: bool,
     #[serde(with = "persist::model_downloads")]
     pub models: Vec<ModelRec>,
@@ -190,6 +176,8 @@ pub struct State {
     pub model_loaded: bool,
     #[serde(skip)]
     pub background: bool,
+    #[serde(skip)]
+    pub streams_suspended: bool,
     #[serde(skip)]
     pub worker_running: bool,
     #[serde(skip)]
@@ -222,25 +210,6 @@ pub(crate) fn catalog() -> Vec<ModelRec> {
         .collect()
 }
 
-fn builtin_providers(seeded: bool) -> Vec<ProviderRec> {
-    fixtures::get()
-        .providers
-        .iter()
-        .map(|provider| ProviderRec {
-            id: provider.id.clone(),
-            kind: ProviderKind::Builtin {
-                vendor: provider.vendor.clone(),
-            },
-            name: provider.name.clone(),
-            api_format: provider.api_format,
-            base_url: provider.base_url.clone(),
-            has_key: seeded && provider.configured_in_seeded_scenarios,
-            models: provider.models.clone(),
-            created_at: 0,
-        })
-        .collect()
-}
-
 impl State {
     pub fn new(scenario: &str, speed: f32) -> State {
         let fixtures = fixtures::get();
@@ -264,14 +233,13 @@ impl State {
             chats: vec![],
             searches: vec![],
             jobs: vec![],
-            providers: builtin_providers(scenario != "empty"),
-            default_model: None,
             privacy_ack: false,
             models,
             current_model,
             model_loaded: false,
             // open_core 之后恢复的任务保持后台暂停，直到 App 调用 enter_foreground（§2）。
             background: true,
+            streams_suspended: false,
             worker_running: false,
             model_finished: None,
             active: HashMap::new(),
@@ -321,8 +289,7 @@ impl State {
             .find(|model| model.id == self.current_model)
             .expect("default embedding model must exist in fixture catalog")
             .download = DownloadState::without_progress(status::OK);
-        let model = &seeds.default_chat_model;
-        self.default_model = Some(model.clone());
+        let model = &seeds.history_model;
         for (i, name) in seeds.seeded_groups.iter().enumerate() {
             self.groups.push(GroupRec {
                 id: format!("group-{}", i + 1),
@@ -539,18 +506,6 @@ impl State {
             library_name: s.library_name.clone(),
             hit_count: s.hits.iter().flatten().count() as i32,
             created_at: s.created_at,
-        }
-    }
-
-    pub fn provider(&self, p: &ProviderRec) -> Provider {
-        Provider {
-            id: p.id.clone(),
-            kind: p.kind.clone(),
-            name: p.name.clone(),
-            api_format: p.api_format,
-            base_url: p.base_url.clone(),
-            has_api_key: p.has_key,
-            models: p.models.clone(),
         }
     }
 
@@ -1249,7 +1204,6 @@ pub struct Shared {
     pub(crate) import_idle: tokio::sync::Notify,
     pub(crate) model_wake: Arc<tokio::sync::Notify>,
     pub data_dir: PathBuf,
-    pub secrets: Arc<dyn SecretStore>,
     pub scheduler: Arc<dyn BackgroundScheduler>,
     pub resolver: Arc<dyn SourceResolver>,
     pub speed: f32,
@@ -1261,7 +1215,6 @@ impl Shared {
     pub fn new(
         data_dir: PathBuf,
         fake: &FakeOptions,
-        secrets: Arc<dyn SecretStore>,
         scheduler: Arc<dyn BackgroundScheduler>,
         resolver: Arc<dyn SourceResolver>,
         locked_dir: String,
@@ -1289,7 +1242,6 @@ impl Shared {
             import_idle: tokio::sync::Notify::new(),
             model_wake: Arc::new(tokio::sync::Notify::new()),
             data_dir,
-            secrets,
             scheduler,
             resolver,
             speed: fake.speed,

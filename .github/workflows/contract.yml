@@ -12,12 +12,36 @@ env:
 
 jobs:
   contract:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [fake, real]
+    env:
+      MK_CORE_VARIANT: ${{ matrix.variant }}
     steps:
       - uses: actions/checkout@v5
       - name: 安装 rust-toolchain.toml 锁定的工具链
         run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+      - name: 准备真实版原生依赖
+        if: matrix.variant == 'real'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build clang-18 libclang-18-dev
+          target=x86_64-unknown-linux-gnu
+          manifest=crates/pdf/native/archives.json
+          url=$(jq -er --arg t "$target" '.[$t].url' "$manifest")
+          digest=$(jq -er --arg t "$target" '.[$t].sha256' "$manifest")
+          directory=$(crates/pdf/native/install.sh "$target" "$url" "$digest" "$RUNNER_TEMP/pdfium")
+          printf 'MK_PDFIUM_DIR=%s\nLIBCLANG_PATH=/usr/lib/llvm-18/lib\n' "$directory" >> "$GITHUB_ENV"
+      - name: 核对当前构建的 UniFFI 绑定
+        run: scripts/check-bindings.sh
+      - name: 验证真实版组合根
+        if: matrix.variant == 'real'
+        run: |
+          cargo test --locked -p mk-api --no-default-features --features real
+          cargo clippy --locked -p mk-api --no-default-features --features real --all-targets -- -D warnings
       - uses: actions/setup-java@v5
         with:
           distribution: temurin

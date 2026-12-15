@@ -38,7 +38,6 @@ pub(super) struct AdapterSettings {
     files: HashMap<String, FileSpec>,
     #[serde(default)]
     folders: HashMap<String, FolderSpec>,
-    secret_error: Option<u32>,
     pub data_dir_name: Option<String>,
 }
 
@@ -168,7 +167,6 @@ impl FolderSource for Folder {
 pub(super) struct Adapters {
     files: HashMap<String, Arc<FileFixture>>,
     folders: HashMap<String, Arc<Folder>>,
-    pub secrets: Arc<Secrets>,
 }
 
 impl Adapters {
@@ -222,14 +220,7 @@ impl Adapters {
                 }),
             );
         }
-        Ok(Self {
-            files,
-            folders,
-            secrets: Arc::new(Secrets {
-                failure: settings.secret_error,
-                entries: Mutex::default(),
-            }),
-        })
+        Ok(Self { files, folders })
     }
 
     pub fn file(&self, key: &str) -> HarnessResult<Arc<dyn FileSource>> {
@@ -289,34 +280,6 @@ impl SourceResolver for Adapters {
     }
 
     fn release(&self, _token: String) {}
-}
-
-pub(super) struct Secrets {
-    failure: Option<u32>,
-    entries: Mutex<HashMap<String, String>>,
-}
-
-impl SecretStore for Secrets {
-    fn get(&self, key: String) -> Result<Option<String>, AdapterError> {
-        Ok(self.entries.lock().unwrap().get(&key).cloned())
-    }
-
-    fn set(&self, key: String, value: String) -> Result<(), AdapterError> {
-        self.entries.lock().unwrap().insert(key, value);
-        Ok(())
-    }
-
-    fn delete(&self, key: String) -> Result<(), AdapterError> {
-        self.entries.lock().unwrap().remove(&key);
-        Ok(())
-    }
-
-    fn list_keys(&self) -> Result<Vec<String>, AdapterError> {
-        if let Some(code) = self.failure {
-            return Err(AdapterError::Failure { code });
-        }
-        Ok(self.entries.lock().unwrap().keys().cloned().collect())
-    }
 }
 
 pub(super) struct Scheduler;

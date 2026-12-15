@@ -1,3 +1,5 @@
+#[path = "support/chat.rs"]
+mod chat;
 #[path = "support/inputs.rs"]
 mod inputs;
 mod support;
@@ -54,7 +56,7 @@ impl Fixture {
         let core = Core::open(
             Config {
                 data_dir: self.dir.path().to_owned(),
-                chat: support::chat(),
+                chat_client: chat::client(),
                 max_threads: threads,
                 embedding: embedding(
                     factory,

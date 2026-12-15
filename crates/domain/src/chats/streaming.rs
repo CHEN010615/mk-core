@@ -5,7 +5,7 @@ use crate::{
     rag,
     streams::{Subscription, Watchers},
     types::*,
-    ChatModel, SearchService, Shared, State,
+    SearchService, Shared, State,
 };
 use mk_ports::{status, CancelToken, ChatEvent, DocId, Endpoint};
 use std::{
@@ -189,7 +189,7 @@ pub(super) async fn run(
     core: Arc<Shared>,
     id: String,
     library: String,
-    model: ChatModel,
+    model: TurnModel,
     endpoint: Endpoint,
     cancel: CancelToken,
 ) {
@@ -239,7 +239,7 @@ impl Session {
         &self,
         core: Arc<Shared>,
         library: String,
-        model: ChatModel,
+        model: TurnModel,
         endpoint: Endpoint,
     ) -> Result<()> {
         let id = self.id.clone();
@@ -278,6 +278,7 @@ impl Session {
             let _permit = permit;
             let request = {
                 let mut state = core.lock();
+                check_cancel(&worker.cancel)?;
                 let (hits, coverage) = results.resolve(&state.db)?;
                 let active = state.answers.get_mut(&worker.id).expect("uncancelled turn");
                 active.events.send(AnswerEvent::Retrieved {
@@ -295,7 +296,7 @@ impl Session {
                 request
             };
             check_cancel(&worker.cancel)?;
-            let client = core.chat.client.clone();
+            let client = core.chat_client.clone();
             drop(core);
             let mut stream = client.stream(&endpoint, request, &worker.cancel)?;
             loop {

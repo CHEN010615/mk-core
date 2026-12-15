@@ -8,7 +8,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub(crate) const DEFAULT_GROUP: &str = "default";
-const METADATA_SCHEMA_VERSION: i32 = 7;
+const METADATA_SCHEMA_VERSION: i32 = 8;
 
 pub(crate) fn now_ms() -> i64 {
     SystemTime::now()
@@ -90,6 +90,9 @@ pub(crate) fn open(path: &Path) -> Result<(File, Connection)> {
                 PRIMARY KEY(search, rank), CHECK ((doc IS NULL) = (snapshot IS NULL))
             );
             CREATE INDEX search_hits_by_doc ON search_hits(doc);
+            CREATE TABLE chat_privacy (
+                acknowledged INTEGER PRIMARY KEY CHECK(acknowledged = 1)
+            );
             CREATE TABLE chats (
                 id TEXT PRIMARY KEY, title TEXT NOT NULL,
                 library_id TEXT REFERENCES libraries(id) ON DELETE SET NULL, library_name TEXT NOT NULL,
@@ -130,7 +133,6 @@ pub(crate) fn open(path: &Path) -> Result<(File, Connection)> {
                 LEFT JOIN document_embeddings e ON e.doc = d.id AND e.profile = c.profile;
 
         ")?;
-        crate::providers::init(&tx)?;
         tx.pragma_update(None, "user_version", METADATA_SCHEMA_VERSION)?;
         tx.commit()?;
     }

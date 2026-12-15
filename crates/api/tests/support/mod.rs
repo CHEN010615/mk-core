@@ -1,11 +1,11 @@
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use mkcore::*;
 
 mod adapters;
 mod resolver;
 
-pub use adapters::{Sched, Secrets};
+pub use adapters::Sched;
 pub use resolver::Resolver;
 
 pub async fn open(dir: &str, scenario: &str) -> Arc<Core> {
@@ -25,7 +25,6 @@ pub async fn open(dir: &str, scenario: &str) -> Arc<Core> {
                 persist: false,
             }),
         },
-        Arc::new(Secrets(Mutex::new(vec![]))),
         Arc::new(Sched),
         Arc::new(Resolver),
     )

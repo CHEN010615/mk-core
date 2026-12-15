@@ -39,7 +39,6 @@ pub enum DataChange {
     Groups,
     Libraries,
     History,
-    Providers,
     EmbeddingModels,
     Jobs,
 }
@@ -61,6 +60,7 @@ pub struct EmbeddingState {
     pub total_chunks: Option<i32>,
 }
 
+#[cfg(feature = "fake")]
 impl EmbeddingState {
     pub(crate) fn without_progress(status: Status) -> Self {
         Self {
@@ -340,6 +340,7 @@ pub struct DownloadState {
     pub total_bytes: Option<i64>,
 }
 
+#[cfg(feature = "fake")]
 impl DownloadState {
     pub(crate) fn without_progress(code: u32) -> Self {
         Self {
@@ -393,6 +394,7 @@ pub struct JobState {
 }
 
 impl JobState {
+    #[cfg(feature = "fake")]
     pub(crate) fn new(code: u32) -> Self {
         Self {
             status: Status::new(code),
@@ -440,6 +442,7 @@ pub struct ImportOutcome {
     pub existing_name: Option<String>,
 }
 
+#[cfg(feature = "fake")]
 impl ImportOutcome {
     pub(crate) fn without_document(status: Status) -> Self {
         Self {
@@ -477,7 +480,7 @@ pub struct BackgroundRunOutcome {
     pub status: Status,
 }
 
-// ───── §11 厂商 ─────
+// ───── §11 当轮联网配置 ─────
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum, serde::Serialize, serde::Deserialize)]
 pub enum ApiFormat {
@@ -485,54 +488,22 @@ pub enum ApiFormat {
     Anthropic,
 }
 
-#[derive(Debug, Clone, uniffi::Record, serde::Serialize, serde::Deserialize)]
-pub struct ChatModel {
-    pub id: String,
-    pub name: String,
+#[derive(Clone, uniffi::Record, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChatTarget {
+    pub base_url: String,
+    pub api_format: ApiFormat,
+    pub model_name: String,
+}
+
+/// Key is a separate argument and never part of a printable configuration record.
+#[derive(Clone, uniffi::Record, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChatConfig {
+    pub model_ref: ModelRef,
+    pub target: ChatTarget,
     pub context_window: i32,
     pub max_output: i32,
-    pub is_builtin: bool,
-    pub fits_rag: bool,
-}
-
-#[derive(Debug, Clone, uniffi::Enum, serde::Serialize, serde::Deserialize)]
-pub enum ProviderKind {
-    Builtin { vendor: String },
-    Custom,
-}
-
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct Provider {
-    pub id: String,
-    pub kind: ProviderKind,
-    pub name: String,
-    pub api_format: ApiFormat,
-    pub base_url: String,
-    pub has_api_key: bool,
-    pub models: Vec<ChatModel>,
-}
-
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct CustomProviderInput {
-    pub name: String,
-    pub api_format: ApiFormat,
-    pub base_url: String,
-}
-
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct ChatModelInput {
-    pub name: String,
-    pub context_window: Option<i32>,
-    pub max_output: Option<i32>,
-}
-
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct ConnectionTest {
-    pub api_format: ApiFormat,
-    pub base_url: String,
-    pub api_key: Option<String>,
-    pub provider_id: Option<String>,
-    pub model_name: String,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]

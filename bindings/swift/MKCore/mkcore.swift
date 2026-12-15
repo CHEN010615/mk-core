@@ -1168,22 +1168,27 @@ public func FfiConverterTypeChangeStream_lift(_ handle: UInt64) throws -> Change
 
 public protocol ChatServiceProtocol: AnyObject, Sendable {
     
-    func ask(id: String, question: String) async throws  -> AnswerStream
+    func acknowledgePrivacyNotice() async throws 
     
-    func createChat(libraryId: String, model: ModelRef?) async throws  -> ChatSummary
+    func ask(id: String, question: String, config: ChatConfig, apiKey: String) async throws  -> AnswerStream
+    
+    func createChat(libraryId: String, model: ModelRef) async throws  -> ChatSummary
+    
+    func fitsRag(contextWindow: Int32, maxOutput: Int32) throws  -> Bool
     
     func getChat(id: String) async throws  -> ChatDetail
     
+    func privacyNoticeAcknowledged() async throws  -> Bool
+    
     func renameChat(id: String, title: String) async throws  -> ChatSummary
     
-    /**
-     * 只能用于已停止或失败的最后一轮。
-     */
-    func retryLast(id: String) async throws  -> AnswerStream
+    func retryLast(id: String, config: ChatConfig, apiKey: String) async throws  -> AnswerStream
     
     func stop(id: String) async throws 
     
     func switchModel(id: String, model: ModelRef) async throws  -> ChatSummary
+    
+    func testConnection(target: ChatTarget, apiKey: String) async throws  -> ConnectionTestResult
     
     /**
      * 重新接上正在生成的回答：先发 Started 和包含已生成全部文本的 Delta
@@ -1244,12 +1249,28 @@ open class ChatService: ChatServiceProtocol, @unchecked Sendable {
     
 
     
-open func ask(id: String, question: String)async throws  -> AnswerStream  {
+open func acknowledgePrivacyNotice()async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_mkcore_fn_method_chatservice_acknowledge_privacy_notice(
+                        self.uniffiCloneHandle()
+                )
+            },
+            pollFunc: ffi_mkcore_rust_future_poll_void,
+            completeFunc: ffi_mkcore_rust_future_complete_void,
+            freeFunc: ffi_mkcore_rust_future_free_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+open func ask(id: String, question: String, config: ChatConfig, apiKey: String)async throws  -> AnswerStream  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
                 uniffi_mkcore_fn_method_chatservice_ask(
-                        self.uniffiCloneHandle(),FfiConverterString.lower(id),FfiConverterString.lower(question)
+                        self.uniffiCloneHandle(),FfiConverterString.lower(id),FfiConverterString.lower(question),FfiConverterTypeChatConfig_lower(config),FfiConverterString.lower(apiKey)
                 )
             },
             pollFunc: ffi_mkcore_rust_future_poll_u64,
@@ -1260,12 +1281,12 @@ open func ask(id: String, question: String)async throws  -> AnswerStream  {
         )
 }
     
-open func createChat(libraryId: String, model: ModelRef?)async throws  -> ChatSummary  {
+open func createChat(libraryId: String, model: ModelRef)async throws  -> ChatSummary  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
                 uniffi_mkcore_fn_method_chatservice_create_chat(
-                        self.uniffiCloneHandle(),FfiConverterString.lower(libraryId),FfiConverterOptionTypeModelRef.lower(model)
+                        self.uniffiCloneHandle(),FfiConverterString.lower(libraryId),FfiConverterTypeModelRef_lower(model)
                 )
             },
             pollFunc: ffi_mkcore_rust_future_poll_rust_buffer,
@@ -1274,6 +1295,17 @@ open func createChat(libraryId: String, model: ModelRef?)async throws  -> ChatSu
             liftFunc: FfiConverterTypeChatSummary_lift,
             errorHandler: FfiConverterTypeCoreError_lift
         )
+}
+    
+open func fitsRag(contextWindow: Int32, maxOutput: Int32)throws  -> Bool  {
+    return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeCoreError_lift) {
+        uniffiCallStatus in
+    uniffi_mkcore_fn_method_chatservice_fits_rag(
+            self.uniffiCloneHandle(),
+        FfiConverterInt32.lower(contextWindow),
+        FfiConverterInt32.lower(maxOutput),uniffiCallStatus
+    )
+})
 }
     
 open func getChat(id: String)async throws  -> ChatDetail  {
@@ -1288,6 +1320,22 @@ open func getChat(id: String)async throws  -> ChatDetail  {
             completeFunc: ffi_mkcore_rust_future_complete_rust_buffer,
             freeFunc: ffi_mkcore_rust_future_free_rust_buffer,
             liftFunc: FfiConverterTypeChatDetail_lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+open func privacyNoticeAcknowledged()async throws  -> Bool  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_mkcore_fn_method_chatservice_privacy_notice_acknowledged(
+                        self.uniffiCloneHandle()
+                )
+            },
+            pollFunc: ffi_mkcore_rust_future_poll_i8,
+            completeFunc: ffi_mkcore_rust_future_complete_i8,
+            freeFunc: ffi_mkcore_rust_future_free_i8,
+            liftFunc: FfiConverterBool.lift,
             errorHandler: FfiConverterTypeCoreError_lift
         )
 }
@@ -1308,15 +1356,12 @@ open func renameChat(id: String, title: String)async throws  -> ChatSummary  {
         )
 }
     
-    /**
-     * 只能用于已停止或失败的最后一轮。
-     */
-open func retryLast(id: String)async throws  -> AnswerStream  {
+open func retryLast(id: String, config: ChatConfig, apiKey: String)async throws  -> AnswerStream  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
                 uniffi_mkcore_fn_method_chatservice_retry_last(
-                        self.uniffiCloneHandle(),FfiConverterString.lower(id)
+                        self.uniffiCloneHandle(),FfiConverterString.lower(id),FfiConverterTypeChatConfig_lower(config),FfiConverterString.lower(apiKey)
                 )
             },
             pollFunc: ffi_mkcore_rust_future_poll_u64,
@@ -1355,6 +1400,22 @@ open func switchModel(id: String, model: ModelRef)async throws  -> ChatSummary  
             completeFunc: ffi_mkcore_rust_future_complete_rust_buffer,
             freeFunc: ffi_mkcore_rust_future_free_rust_buffer,
             liftFunc: FfiConverterTypeChatSummary_lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+open func testConnection(target: ChatTarget, apiKey: String)async throws  -> ConnectionTestResult  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_mkcore_fn_method_chatservice_test_connection(
+                        self.uniffiCloneHandle(),FfiConverterTypeChatTarget_lower(target),FfiConverterString.lower(apiKey)
+                )
+            },
+            pollFunc: ffi_mkcore_rust_future_poll_rust_buffer,
+            completeFunc: ffi_mkcore_rust_future_complete_rust_buffer,
+            freeFunc: ffi_mkcore_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeConnectionTestResult_lift,
             errorHandler: FfiConverterTypeCoreError_lift
         )
 }
@@ -1443,8 +1504,6 @@ public protocol CoreProtocol: AnyObject, Sendable {
     func jobs()  -> JobService
     
     func libraries()  -> VectorLibraryService
-    
-    func providers()  -> ProviderService
     
     func search()  -> SearchService
     
@@ -1565,15 +1624,6 @@ open func libraries() -> VectorLibraryService  {
     return try!  FfiConverterTypeVectorLibraryService_lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_mkcore_fn_method_core_libraries(
-            self.uniffiCloneHandle(),uniffiCallStatus
-    )
-})
-}
-    
-open func providers() -> ProviderService  {
-    return try!  FfiConverterTypeProviderService_lift(try! rustCall() {
-        uniffiCallStatus in
-    uniffi_mkcore_fn_method_core_providers(
             self.uniffiCloneHandle(),uniffiCallStatus
     )
 })
@@ -3687,376 +3737,6 @@ public func FfiConverterTypeJobStream_lift(_ handle: UInt64) throws -> JobStream
 
 
 
-public protocol ProviderServiceProtocol: AnyObject, Sendable {
-    
-    func acknowledgePrivacyNotice() async throws 
-    
-    func addModel(id: String, input: ChatModelInput) async throws  -> ChatModel
-    
-    func clearApiKey(id: String) async throws 
-    
-    func createCustomProvider(input: CustomProviderInput) async throws  -> Provider
-    
-    func defaultModel() async throws  -> ModelRef?
-    
-    func deleteCustomProvider(id: String) async throws 
-    
-    /**
-     * 总是列出全部内置厂商（含未设置 Key 的），自定义的按创建时间排在后面
-     */
-    func listProviders() async throws  -> [Provider]
-    
-    func privacyNoticeAcknowledged() async throws  -> Bool
-    
-    func removeModel(id: String, modelId: String) async throws 
-    
-    func setApiKey(id: String, key: String) async throws 
-    
-    func setDefaultModel(model: ModelRef) async throws 
-    
-    /**
-     * 不需要先保存；连接本身的失败放在结果里，只有参数不合法时才抛出
-     */
-    func testConnection(test: ConnectionTest) async throws  -> ConnectionTestResult
-    
-    func updateCustomProvider(id: String, input: CustomProviderInput) async throws  -> Provider
-    
-    func updateModel(id: String, modelId: String, input: ChatModelInput) async throws  -> ChatModel
-    
-}
-open class ProviderService: ProviderServiceProtocol, @unchecked Sendable {
-    fileprivate let handle: UInt64
-
-    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
-#if swift(>=5.8)
-    @_documentation(visibility: private)
-#endif
-    public struct NoHandle {
-        public init() {}
-    }
-
-    // TODO: We'd like this to be `private` but for Swifty reasons,
-    // we can't implement `FfiConverter` without making this `required` and we can't
-    // make it `required` without making it `public`.
-#if swift(>=5.8)
-    @_documentation(visibility: private)
-#endif
-    required public init(unsafeFromHandle handle: UInt64) {
-        self.handle = handle
-    }
-
-    // This constructor can be used to instantiate a fake object.
-    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
-    //
-    // - Warning:
-    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
-#if swift(>=5.8)
-    @_documentation(visibility: private)
-#endif
-    public init(noHandle: NoHandle) {
-        self.handle = 0
-    }
-
-#if swift(>=5.8)
-    @_documentation(visibility: private)
-#endif
-    public func uniffiCloneHandle() -> UInt64 {
-        return try! rustCall { uniffi_mkcore_fn_clone_providerservice(self.handle, $0) }
-    }
-    // No primary constructor declared for this class.
-
-    deinit {
-        if handle == 0 {
-            // Mock objects have handle=0 don't try to free them
-            return
-        }
-
-        try! rustCall { uniffi_mkcore_fn_free_providerservice(handle, $0) }
-    }
-
-    
-
-    
-open func acknowledgePrivacyNotice()async throws   {
-    return
-        try  await uniffiRustCallAsync(
-            rustFutureFunc: {
-                uniffi_mkcore_fn_method_providerservice_acknowledge_privacy_notice(
-                        self.uniffiCloneHandle()
-                )
-            },
-            pollFunc: ffi_mkcore_rust_future_poll_void,
-            completeFunc: ffi_mkcore_rust_future_complete_void,
-            freeFunc: ffi_mkcore_rust_future_free_void,
-            liftFunc: { $0 },
-            errorHandler: FfiConverterTypeCoreError_lift
-        )
-}
-    
-open func addModel(id: String, input: ChatModelInput)async throws  -> ChatModel  {
-    return
-        try  await uniffiRustCallAsync(
-            rustFutureFunc: {
-                uniffi_mkcore_fn_method_providerservice_add_model(
-                        self.uniffiCloneHandle(),FfiConverterString.lower(id),FfiConverterTypeChatModelInput_lower(input)
-                )
-            },
-            pollFunc: ffi_mkcore_rust_future_poll_rust_buffer,
-            completeFunc: ffi_mkcore_rust_future_complete_rust_buffer,
-            freeFunc: ffi_mkcore_rust_future_free_rust_buffer,
-            liftFunc: FfiConverterTypeChatModel_lift,
-            errorHandler: FfiConverterTypeCoreError_lift
-        )
-}
-    
-open func clearApiKey(id: String)async throws   {
-    return
-        try  await uniffiRustCallAsync(
-            rustFutureFunc: {
-                uniffi_mkcore_fn_method_providerservice_clear_api_key(
-                        self.uniffiCloneHandle(),FfiConverterString.lower(id)
-                )
-            },
-            pollFunc: ffi_mkcore_rust_future_poll_void,
-            completeFunc: ffi_mkcore_rust_future_complete_void,
-            freeFunc: ffi_mkcore_rust_future_free_void,
-            liftFunc: { $0 },
-            errorHandler: FfiConverterTypeCoreError_lift
-        )
-}
-    
-open func createCustomProvider(input: CustomProviderInput)async throws  -> Provider  {
-    return
-        try  await uniffiRustCallAsync(
-            rustFutureFunc: {
-                uniffi_mkcore_fn_method_providerservice_create_custom_provider(
-                        self.uniffiCloneHandle(),FfiConverterTypeCustomProviderInput_lower(input)
-                )
-            },
-            pollFunc: ffi_mkcore_rust_future_poll_rust_buffer,
-            completeFunc: ffi_mkcore_rust_future_complete_rust_buffer,
-            freeFunc: ffi_mkcore_rust_future_free_rust_buffer,
-            liftFunc: FfiConverterTypeProvider_lift,
-            errorHandler: FfiConverterTypeCoreError_lift
-        )
-}
-    
-open func defaultModel()async throws  -> ModelRef?  {
-    return
-        try  await uniffiRustCallAsync(
-            rustFutureFunc: {
-                uniffi_mkcore_fn_method_providerservice_default_model(
-                        self.uniffiCloneHandle()
-                )
-            },
-            pollFunc: ffi_mkcore_rust_future_poll_rust_buffer,
-            completeFunc: ffi_mkcore_rust_future_complete_rust_buffer,
-            freeFunc: ffi_mkcore_rust_future_free_rust_buffer,
-            liftFunc: FfiConverterOptionTypeModelRef.lift,
-            errorHandler: FfiConverterTypeCoreError_lift
-        )
-}
-    
-open func deleteCustomProvider(id: String)async throws   {
-    return
-        try  await uniffiRustCallAsync(
-            rustFutureFunc: {
-                uniffi_mkcore_fn_method_providerservice_delete_custom_provider(
-                        self.uniffiCloneHandle(),FfiConverterString.lower(id)
-                )
-            },
-            pollFunc: ffi_mkcore_rust_future_poll_void,
-            completeFunc: ffi_mkcore_rust_future_complete_void,
-            freeFunc: ffi_mkcore_rust_future_free_void,
-            liftFunc: { $0 },
-            errorHandler: FfiConverterTypeCoreError_lift
-        )
-}
-    
-    /**
-     * 总是列出全部内置厂商（含未设置 Key 的），自定义的按创建时间排在后面
-     */
-open func listProviders()async throws  -> [Provider]  {
-    return
-        try  await uniffiRustCallAsync(
-            rustFutureFunc: {
-                uniffi_mkcore_fn_method_providerservice_list_providers(
-                        self.uniffiCloneHandle()
-                )
-            },
-            pollFunc: ffi_mkcore_rust_future_poll_rust_buffer,
-            completeFunc: ffi_mkcore_rust_future_complete_rust_buffer,
-            freeFunc: ffi_mkcore_rust_future_free_rust_buffer,
-            liftFunc: FfiConverterSequenceTypeProvider.lift,
-            errorHandler: FfiConverterTypeCoreError_lift
-        )
-}
-    
-open func privacyNoticeAcknowledged()async throws  -> Bool  {
-    return
-        try  await uniffiRustCallAsync(
-            rustFutureFunc: {
-                uniffi_mkcore_fn_method_providerservice_privacy_notice_acknowledged(
-                        self.uniffiCloneHandle()
-                )
-            },
-            pollFunc: ffi_mkcore_rust_future_poll_i8,
-            completeFunc: ffi_mkcore_rust_future_complete_i8,
-            freeFunc: ffi_mkcore_rust_future_free_i8,
-            liftFunc: FfiConverterBool.lift,
-            errorHandler: FfiConverterTypeCoreError_lift
-        )
-}
-    
-open func removeModel(id: String, modelId: String)async throws   {
-    return
-        try  await uniffiRustCallAsync(
-            rustFutureFunc: {
-                uniffi_mkcore_fn_method_providerservice_remove_model(
-                        self.uniffiCloneHandle(),FfiConverterString.lower(id),FfiConverterString.lower(modelId)
-                )
-            },
-            pollFunc: ffi_mkcore_rust_future_poll_void,
-            completeFunc: ffi_mkcore_rust_future_complete_void,
-            freeFunc: ffi_mkcore_rust_future_free_void,
-            liftFunc: { $0 },
-            errorHandler: FfiConverterTypeCoreError_lift
-        )
-}
-    
-open func setApiKey(id: String, key: String)async throws   {
-    return
-        try  await uniffiRustCallAsync(
-            rustFutureFunc: {
-                uniffi_mkcore_fn_method_providerservice_set_api_key(
-                        self.uniffiCloneHandle(),FfiConverterString.lower(id),FfiConverterString.lower(key)
-                )
-            },
-            pollFunc: ffi_mkcore_rust_future_poll_void,
-            completeFunc: ffi_mkcore_rust_future_complete_void,
-            freeFunc: ffi_mkcore_rust_future_free_void,
-            liftFunc: { $0 },
-            errorHandler: FfiConverterTypeCoreError_lift
-        )
-}
-    
-open func setDefaultModel(model: ModelRef)async throws   {
-    return
-        try  await uniffiRustCallAsync(
-            rustFutureFunc: {
-                uniffi_mkcore_fn_method_providerservice_set_default_model(
-                        self.uniffiCloneHandle(),FfiConverterTypeModelRef_lower(model)
-                )
-            },
-            pollFunc: ffi_mkcore_rust_future_poll_void,
-            completeFunc: ffi_mkcore_rust_future_complete_void,
-            freeFunc: ffi_mkcore_rust_future_free_void,
-            liftFunc: { $0 },
-            errorHandler: FfiConverterTypeCoreError_lift
-        )
-}
-    
-    /**
-     * 不需要先保存；连接本身的失败放在结果里，只有参数不合法时才抛出
-     */
-open func testConnection(test: ConnectionTest)async throws  -> ConnectionTestResult  {
-    return
-        try  await uniffiRustCallAsync(
-            rustFutureFunc: {
-                uniffi_mkcore_fn_method_providerservice_test_connection(
-                        self.uniffiCloneHandle(),FfiConverterTypeConnectionTest_lower(test)
-                )
-            },
-            pollFunc: ffi_mkcore_rust_future_poll_rust_buffer,
-            completeFunc: ffi_mkcore_rust_future_complete_rust_buffer,
-            freeFunc: ffi_mkcore_rust_future_free_rust_buffer,
-            liftFunc: FfiConverterTypeConnectionTestResult_lift,
-            errorHandler: FfiConverterTypeCoreError_lift
-        )
-}
-    
-open func updateCustomProvider(id: String, input: CustomProviderInput)async throws  -> Provider  {
-    return
-        try  await uniffiRustCallAsync(
-            rustFutureFunc: {
-                uniffi_mkcore_fn_method_providerservice_update_custom_provider(
-                        self.uniffiCloneHandle(),FfiConverterString.lower(id),FfiConverterTypeCustomProviderInput_lower(input)
-                )
-            },
-            pollFunc: ffi_mkcore_rust_future_poll_rust_buffer,
-            completeFunc: ffi_mkcore_rust_future_complete_rust_buffer,
-            freeFunc: ffi_mkcore_rust_future_free_rust_buffer,
-            liftFunc: FfiConverterTypeProvider_lift,
-            errorHandler: FfiConverterTypeCoreError_lift
-        )
-}
-    
-open func updateModel(id: String, modelId: String, input: ChatModelInput)async throws  -> ChatModel  {
-    return
-        try  await uniffiRustCallAsync(
-            rustFutureFunc: {
-                uniffi_mkcore_fn_method_providerservice_update_model(
-                        self.uniffiCloneHandle(),FfiConverterString.lower(id),FfiConverterString.lower(modelId),FfiConverterTypeChatModelInput_lower(input)
-                )
-            },
-            pollFunc: ffi_mkcore_rust_future_poll_rust_buffer,
-            completeFunc: ffi_mkcore_rust_future_complete_rust_buffer,
-            freeFunc: ffi_mkcore_rust_future_free_rust_buffer,
-            liftFunc: FfiConverterTypeChatModel_lift,
-            errorHandler: FfiConverterTypeCoreError_lift
-        )
-}
-    
-
-    
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public struct FfiConverterTypeProviderService: FfiConverter {
-    typealias FfiType = UInt64
-    typealias SwiftType = ProviderService
-
-    public static func lift(_ handle: UInt64) throws -> ProviderService {
-        return ProviderService(unsafeFromHandle: handle)
-    }
-
-    public static func lower(_ value: ProviderService) -> UInt64 {
-        return value.uniffiCloneHandle()
-    }
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ProviderService {
-        let handle: UInt64 = try readInt(&buf)
-        return try lift(handle)
-    }
-
-    public static func write(_ value: ProviderService, into buf: inout [UInt8]) {
-        writeInt(&buf, lower(value))
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeProviderService_lift(_ handle: UInt64) throws -> ProviderService {
-    return try FfiConverterTypeProviderService.lift(handle)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-@Sendable public func FfiConverterTypeProviderService_lower(_ value: ProviderService) -> UInt64 {
-    return FfiConverterTypeProviderService.lower(value)
-}
-
-
-
-
-
-
 public protocol SearchServiceProtocol: AnyObject, Sendable {
     
     func search(libraryId: String, query: String, limit: Int32) async throws  -> SearchResult
@@ -4174,329 +3854,6 @@ public func FfiConverterTypeSearchService_lift(_ handle: UInt64) throws -> Searc
 #endif
 @Sendable public func FfiConverterTypeSearchService_lower(_ value: SearchService) -> UInt64 {
     return FfiConverterTypeSearchService.lower(value)
-}
-
-
-
-
-
-
-public protocol SecretStore: AnyObject, Sendable {
-    
-    func get(key: String) throws  -> String?
-    
-    func set(key: String, value: String) throws 
-    
-    func delete(key: String) throws 
-    
-    /**
-     * 只列出 core 写入的键，用于清理孤立条目
-     */
-    func listKeys() throws  -> [String]
-    
-}
-open class SecretStoreImpl: SecretStore, @unchecked Sendable {
-    fileprivate let handle: UInt64
-
-    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
-#if swift(>=5.8)
-    @_documentation(visibility: private)
-#endif
-    public struct NoHandle {
-        public init() {}
-    }
-
-    // TODO: We'd like this to be `private` but for Swifty reasons,
-    // we can't implement `FfiConverter` without making this `required` and we can't
-    // make it `required` without making it `public`.
-#if swift(>=5.8)
-    @_documentation(visibility: private)
-#endif
-    required public init(unsafeFromHandle handle: UInt64) {
-        self.handle = handle
-    }
-
-    // This constructor can be used to instantiate a fake object.
-    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
-    //
-    // - Warning:
-    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
-#if swift(>=5.8)
-    @_documentation(visibility: private)
-#endif
-    public init(noHandle: NoHandle) {
-        self.handle = 0
-    }
-
-#if swift(>=5.8)
-    @_documentation(visibility: private)
-#endif
-    public func uniffiCloneHandle() -> UInt64 {
-        return try! rustCall { uniffi_mkcore_fn_clone_secretstore(self.handle, $0) }
-    }
-    // No primary constructor declared for this class.
-
-    deinit {
-        if handle == 0 {
-            // Mock objects have handle=0 don't try to free them
-            return
-        }
-
-        try! rustCall { uniffi_mkcore_fn_free_secretstore(handle, $0) }
-    }
-
-    
-
-    
-open func get(key: String)throws  -> String?  {
-    return try  FfiConverterOptionString.lift(try rustCallWithError(FfiConverterTypeAdapterError_lift) {
-        uniffiCallStatus in
-    uniffi_mkcore_fn_method_secretstore_get(
-            self.uniffiCloneHandle(),
-        FfiConverterString.lower(key),uniffiCallStatus
-    )
-})
-}
-    
-open func set(key: String, value: String)throws   {try rustCallWithError(FfiConverterTypeAdapterError_lift) {
-        uniffiCallStatus in
-    uniffi_mkcore_fn_method_secretstore_set(
-            self.uniffiCloneHandle(),
-        FfiConverterString.lower(key),
-        FfiConverterString.lower(value),uniffiCallStatus
-    )
-}
-}
-    
-open func delete(key: String)throws   {try rustCallWithError(FfiConverterTypeAdapterError_lift) {
-        uniffiCallStatus in
-    uniffi_mkcore_fn_method_secretstore_delete(
-            self.uniffiCloneHandle(),
-        FfiConverterString.lower(key),uniffiCallStatus
-    )
-}
-}
-    
-    /**
-     * 只列出 core 写入的键，用于清理孤立条目
-     */
-open func listKeys()throws  -> [String]  {
-    return try  FfiConverterSequenceString.lift(try rustCallWithError(FfiConverterTypeAdapterError_lift) {
-        uniffiCallStatus in
-    uniffi_mkcore_fn_method_secretstore_list_keys(
-            self.uniffiCloneHandle(),uniffiCallStatus
-    )
-})
-}
-    
-
-    
-}
-
-
-
-// Put the implementation in a struct so we don't pollute the top-level namespace
-fileprivate struct UniffiCallbackInterfaceSecretStore {
-
-    // Create the VTable using a series of closures.
-    // Swift automatically converts these into C callback functions.
-    //
-    // Store the vtable directly.
-    static let vtable: UniffiVTableCallbackInterfaceSecretStore = UniffiVTableCallbackInterfaceSecretStore(
-        uniffiFree: { (uniffiHandle: UInt64) -> () in
-            do {
-                try FfiConverterTypeSecretStore.handleMap.remove(handle: uniffiHandle)
-            } catch {
-                print("Uniffi callback interface SecretStore: handle missing in uniffiFree")
-            }
-        },
-        uniffiClone: { (uniffiHandle: UInt64) -> UInt64 in
-            do {
-                return try FfiConverterTypeSecretStore.handleMap.clone(handle: uniffiHandle)
-            } catch {
-                fatalError("Uniffi callback interface SecretStore: handle missing in uniffiClone")
-            }
-        },
-        get: { (
-            uniffiHandle: UInt64,
-            key: RustBuffer,
-            uniffiOutReturn: UnsafeMutablePointer<RustBuffer>,
-            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
-        ) in
-            nonisolated(unsafe) let key = key
-
-            let makeCall: @Sendable () throws -> String? = {
-                () throws -> String? in
-                guard let uniffiObj = try? FfiConverterTypeSecretStore.handleMap.get(handle: uniffiHandle) else {
-                    throw UniffiInternalError.unexpectedStaleHandle
-                }
-                return try uniffiObj.get(
-                     key: try FfiConverterString.lift(key)
-                )
-            }
-
-            
-            let writeReturn = { uniffiOutReturn.pointee = FfiConverterOptionString.lower($0) }
-            uniffiTraitInterfaceCallWithError(
-                callStatus: uniffiCallStatus,
-                makeCall: makeCall,
-                writeReturn: writeReturn,
-                lowerError: FfiConverterTypeAdapterError_lower
-            )
-        },
-        set: { (
-            uniffiHandle: UInt64,
-            key: RustBuffer,
-            value: RustBuffer,
-            uniffiOutReturn: UnsafeMutableRawPointer,
-            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
-        ) in
-            nonisolated(unsafe) let key = key
-            nonisolated(unsafe) let value = value
-
-            let makeCall: @Sendable () throws -> () = {
-                () throws -> () in
-                guard let uniffiObj = try? FfiConverterTypeSecretStore.handleMap.get(handle: uniffiHandle) else {
-                    throw UniffiInternalError.unexpectedStaleHandle
-                }
-                return try uniffiObj.set(
-                     key: try FfiConverterString.lift(key),
-                     value: try FfiConverterString.lift(value)
-                )
-            }
-
-            
-            let writeReturn = { () }
-            uniffiTraitInterfaceCallWithError(
-                callStatus: uniffiCallStatus,
-                makeCall: makeCall,
-                writeReturn: writeReturn,
-                lowerError: FfiConverterTypeAdapterError_lower
-            )
-        },
-        delete: { (
-            uniffiHandle: UInt64,
-            key: RustBuffer,
-            uniffiOutReturn: UnsafeMutableRawPointer,
-            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
-        ) in
-            nonisolated(unsafe) let key = key
-
-            let makeCall: @Sendable () throws -> () = {
-                () throws -> () in
-                guard let uniffiObj = try? FfiConverterTypeSecretStore.handleMap.get(handle: uniffiHandle) else {
-                    throw UniffiInternalError.unexpectedStaleHandle
-                }
-                return try uniffiObj.delete(
-                     key: try FfiConverterString.lift(key)
-                )
-            }
-
-            
-            let writeReturn = { () }
-            uniffiTraitInterfaceCallWithError(
-                callStatus: uniffiCallStatus,
-                makeCall: makeCall,
-                writeReturn: writeReturn,
-                lowerError: FfiConverterTypeAdapterError_lower
-            )
-        },
-        listKeys: { (
-            uniffiHandle: UInt64,
-            uniffiOutReturn: UnsafeMutablePointer<RustBuffer>,
-            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
-        ) in
-
-            let makeCall: @Sendable () throws -> [String] = {
-                () throws -> [String] in
-                guard let uniffiObj = try? FfiConverterTypeSecretStore.handleMap.get(handle: uniffiHandle) else {
-                    throw UniffiInternalError.unexpectedStaleHandle
-                }
-                return try uniffiObj.listKeys(
-                )
-            }
-
-            
-            let writeReturn = { uniffiOutReturn.pointee = FfiConverterSequenceString.lower($0) }
-            uniffiTraitInterfaceCallWithError(
-                callStatus: uniffiCallStatus,
-                makeCall: makeCall,
-                writeReturn: writeReturn,
-                lowerError: FfiConverterTypeAdapterError_lower
-            )
-        }
-    )
-
-    // Rust stores this pointer for future callback invocations, so it must live
-    // for the process lifetime (not just for the init function call).
-    //
-    // `nonisolated(unsafe)` is needed under Swift 6 strict concurrency.
-    // This is safe because the pointee is initialized once during static init
-    // and never mutated by either side of the FFI.  Its fields are C function pointers.
-    nonisolated(unsafe) static let vtablePtr: UnsafePointer<UniffiVTableCallbackInterfaceSecretStore> = {
-        let ptr = UnsafeMutablePointer<UniffiVTableCallbackInterfaceSecretStore>.allocate(capacity: 1)
-        ptr.initialize(to: vtable)
-        return UnsafePointer(ptr)
-    }()
-}
-
-private func uniffiCallbackInitSecretStore() {
-    uniffi_mkcore_fn_init_callback_vtable_secretstore(UniffiCallbackInterfaceSecretStore.vtablePtr)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public struct FfiConverterTypeSecretStore: FfiConverter {
-    fileprivate static let handleMap = UniffiHandleMap<SecretStore>()
-
-    typealias FfiType = UInt64
-    typealias SwiftType = SecretStore
-
-    public static func lift(_ handle: UInt64) throws -> SecretStore {
-        if ((handle & 1) == 0) {
-            // Rust-generated handle, construct a new class that uses the handle to implement the
-            // interface
-            return SecretStoreImpl(unsafeFromHandle: handle)
-        } else {
-            // Swift-generated handle, get the object from the handle map
-            return try handleMap.remove(handle: handle)
-        }
-    }
-
-    public static func lower(_ value: SecretStore) -> UInt64 {
-         if let rustImpl = value as? SecretStoreImpl {
-             // Rust-implemented object.  Clone the handle and return it
-            return rustImpl.uniffiCloneHandle()
-         } else {
-            // Swift object, generate a new vtable handle and return that.
-            return handleMap.insert(obj: value)
-         }
-    }
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SecretStore {
-        let handle: UInt64 = try readInt(&buf)
-        return try lift(handle)
-    }
-
-    public static func write(_ value: SecretStore, into buf: inout [UInt8]) {
-        writeInt(&buf, lower(value))
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeSecretStore_lift(_ handle: UInt64) throws -> SecretStore {
-    return try FfiConverterTypeSecretStore.lift(handle)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-@Sendable public func FfiConverterTypeSecretStore_lower(_ value: SecretStore) -> UInt64 {
-    return FfiConverterTypeSecretStore.lower(value)
 }
 
 
@@ -5152,6 +4509,71 @@ public func FfiConverterTypeCharRange_lift(_ buf: RustBuffer) throws -> CharRang
 }
 
 
+/**
+ * Key is a separate argument and never part of a printable configuration record.
+ */
+public struct ChatConfig: Equatable, Hashable {
+    public var modelRef: ModelRef
+    public var target: ChatTarget
+    public var contextWindow: Int32
+    public var maxOutput: Int32
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(modelRef: ModelRef, target: ChatTarget, contextWindow: Int32, maxOutput: Int32) {
+        self.modelRef = modelRef
+        self.target = target
+        self.contextWindow = contextWindow
+        self.maxOutput = maxOutput
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ChatConfig: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeChatConfig: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ChatConfig {
+        return
+            try ChatConfig(
+                modelRef: FfiConverterTypeModelRef.read(from: &buf), 
+                target: FfiConverterTypeChatTarget.read(from: &buf), 
+                contextWindow: FfiConverterInt32.read(from: &buf), 
+                maxOutput: FfiConverterInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ChatConfig, into buf: inout [UInt8]) {
+        FfiConverterTypeModelRef.write(value.modelRef, into: &buf)
+        FfiConverterTypeChatTarget.write(value.target, into: &buf)
+        FfiConverterInt32.write(value.contextWindow, into: &buf)
+        FfiConverterInt32.write(value.maxOutput, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeChatConfig_lift(_ buf: RustBuffer) throws -> ChatConfig {
+    return try FfiConverterTypeChatConfig.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeChatConfig_lower(_ value: ChatConfig) -> RustBuffer {
+    return FfiConverterTypeChatConfig.lower(value)
+}
+
+
 public struct ChatDetail: Equatable, Hashable {
     public var summary: ChatSummary
     public var turns: [Turn]
@@ -5203,134 +4625,6 @@ public func FfiConverterTypeChatDetail_lift(_ buf: RustBuffer) throws -> ChatDet
 #endif
 @Sendable public func FfiConverterTypeChatDetail_lower(_ value: ChatDetail) -> RustBuffer {
     return FfiConverterTypeChatDetail.lower(value)
-}
-
-
-public struct ChatModel: Equatable, Hashable {
-    public var id: String
-    public var name: String
-    public var contextWindow: Int32
-    public var maxOutput: Int32
-    public var isBuiltin: Bool
-    public var fitsRag: Bool
-
-    // Default memberwise initializers are never public by default, so we
-    // declare one manually.
-    public init(id: String, name: String, contextWindow: Int32, maxOutput: Int32, isBuiltin: Bool, fitsRag: Bool) {
-        self.id = id
-        self.name = name
-        self.contextWindow = contextWindow
-        self.maxOutput = maxOutput
-        self.isBuiltin = isBuiltin
-        self.fitsRag = fitsRag
-    }
-
-    
-
-    
-}
-
-#if compiler(>=6)
-extension ChatModel: Sendable {}
-#endif
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public struct FfiConverterTypeChatModel: FfiConverterRustBuffer {
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ChatModel {
-        return
-            try ChatModel(
-                id: FfiConverterString.read(from: &buf), 
-                name: FfiConverterString.read(from: &buf), 
-                contextWindow: FfiConverterInt32.read(from: &buf), 
-                maxOutput: FfiConverterInt32.read(from: &buf), 
-                isBuiltin: FfiConverterBool.read(from: &buf), 
-                fitsRag: FfiConverterBool.read(from: &buf)
-        )
-    }
-
-    public static func write(_ value: ChatModel, into buf: inout [UInt8]) {
-        FfiConverterString.write(value.id, into: &buf)
-        FfiConverterString.write(value.name, into: &buf)
-        FfiConverterInt32.write(value.contextWindow, into: &buf)
-        FfiConverterInt32.write(value.maxOutput, into: &buf)
-        FfiConverterBool.write(value.isBuiltin, into: &buf)
-        FfiConverterBool.write(value.fitsRag, into: &buf)
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeChatModel_lift(_ buf: RustBuffer) throws -> ChatModel {
-    return try FfiConverterTypeChatModel.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-@Sendable public func FfiConverterTypeChatModel_lower(_ value: ChatModel) -> RustBuffer {
-    return FfiConverterTypeChatModel.lower(value)
-}
-
-
-public struct ChatModelInput: Equatable, Hashable {
-    public var name: String
-    public var contextWindow: Int32?
-    public var maxOutput: Int32?
-
-    // Default memberwise initializers are never public by default, so we
-    // declare one manually.
-    public init(name: String, contextWindow: Int32?, maxOutput: Int32?) {
-        self.name = name
-        self.contextWindow = contextWindow
-        self.maxOutput = maxOutput
-    }
-
-    
-
-    
-}
-
-#if compiler(>=6)
-extension ChatModelInput: Sendable {}
-#endif
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public struct FfiConverterTypeChatModelInput: FfiConverterRustBuffer {
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ChatModelInput {
-        return
-            try ChatModelInput(
-                name: FfiConverterString.read(from: &buf), 
-                contextWindow: FfiConverterOptionInt32.read(from: &buf), 
-                maxOutput: FfiConverterOptionInt32.read(from: &buf)
-        )
-    }
-
-    public static func write(_ value: ChatModelInput, into buf: inout [UInt8]) {
-        FfiConverterString.write(value.name, into: &buf)
-        FfiConverterOptionInt32.write(value.contextWindow, into: &buf)
-        FfiConverterOptionInt32.write(value.maxOutput, into: &buf)
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeChatModelInput_lift(_ buf: RustBuffer) throws -> ChatModelInput {
-    return try FfiConverterTypeChatModelInput.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-@Sendable public func FfiConverterTypeChatModelInput_lower(_ value: ChatModelInput) -> RustBuffer {
-    return FfiConverterTypeChatModelInput.lower(value)
 }
 
 
@@ -5413,6 +4707,64 @@ public func FfiConverterTypeChatSummary_lift(_ buf: RustBuffer) throws -> ChatSu
 #endif
 @Sendable public func FfiConverterTypeChatSummary_lower(_ value: ChatSummary) -> RustBuffer {
     return FfiConverterTypeChatSummary.lower(value)
+}
+
+
+public struct ChatTarget: Equatable, Hashable {
+    public var baseUrl: String
+    public var apiFormat: ApiFormat
+    public var modelName: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(baseUrl: String, apiFormat: ApiFormat, modelName: String) {
+        self.baseUrl = baseUrl
+        self.apiFormat = apiFormat
+        self.modelName = modelName
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ChatTarget: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeChatTarget: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ChatTarget {
+        return
+            try ChatTarget(
+                baseUrl: FfiConverterString.read(from: &buf), 
+                apiFormat: FfiConverterTypeApiFormat.read(from: &buf), 
+                modelName: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ChatTarget, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.baseUrl, into: &buf)
+        FfiConverterTypeApiFormat.write(value.apiFormat, into: &buf)
+        FfiConverterString.write(value.modelName, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeChatTarget_lift(_ buf: RustBuffer) throws -> ChatTarget {
+    return try FfiConverterTypeChatTarget.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeChatTarget_lower(_ value: ChatTarget) -> RustBuffer {
+    return FfiConverterTypeChatTarget.lower(value)
 }
 
 
@@ -5521,72 +4873,6 @@ public func FfiConverterTypeCitationSpan_lift(_ buf: RustBuffer) throws -> Citat
 #endif
 @Sendable public func FfiConverterTypeCitationSpan_lower(_ value: CitationSpan) -> RustBuffer {
     return FfiConverterTypeCitationSpan.lower(value)
-}
-
-
-public struct ConnectionTest: Equatable, Hashable {
-    public var apiFormat: ApiFormat
-    public var baseUrl: String
-    public var apiKey: String?
-    public var providerId: String?
-    public var modelName: String
-
-    // Default memberwise initializers are never public by default, so we
-    // declare one manually.
-    public init(apiFormat: ApiFormat, baseUrl: String, apiKey: String?, providerId: String?, modelName: String) {
-        self.apiFormat = apiFormat
-        self.baseUrl = baseUrl
-        self.apiKey = apiKey
-        self.providerId = providerId
-        self.modelName = modelName
-    }
-
-    
-
-    
-}
-
-#if compiler(>=6)
-extension ConnectionTest: Sendable {}
-#endif
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public struct FfiConverterTypeConnectionTest: FfiConverterRustBuffer {
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ConnectionTest {
-        return
-            try ConnectionTest(
-                apiFormat: FfiConverterTypeApiFormat.read(from: &buf), 
-                baseUrl: FfiConverterString.read(from: &buf), 
-                apiKey: FfiConverterOptionString.read(from: &buf), 
-                providerId: FfiConverterOptionString.read(from: &buf), 
-                modelName: FfiConverterString.read(from: &buf)
-        )
-    }
-
-    public static func write(_ value: ConnectionTest, into buf: inout [UInt8]) {
-        FfiConverterTypeApiFormat.write(value.apiFormat, into: &buf)
-        FfiConverterString.write(value.baseUrl, into: &buf)
-        FfiConverterOptionString.write(value.apiKey, into: &buf)
-        FfiConverterOptionString.write(value.providerId, into: &buf)
-        FfiConverterString.write(value.modelName, into: &buf)
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeConnectionTest_lift(_ buf: RustBuffer) throws -> ConnectionTest {
-    return try FfiConverterTypeConnectionTest.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-@Sendable public func FfiConverterTypeConnectionTest_lower(_ value: ConnectionTest) -> RustBuffer {
-    return FfiConverterTypeConnectionTest.lower(value)
 }
 
 
@@ -5709,64 +4995,6 @@ public func FfiConverterTypeCoreConfig_lift(_ buf: RustBuffer) throws -> CoreCon
 #endif
 @Sendable public func FfiConverterTypeCoreConfig_lower(_ value: CoreConfig) -> RustBuffer {
     return FfiConverterTypeCoreConfig.lower(value)
-}
-
-
-public struct CustomProviderInput: Equatable, Hashable {
-    public var name: String
-    public var apiFormat: ApiFormat
-    public var baseUrl: String
-
-    // Default memberwise initializers are never public by default, so we
-    // declare one manually.
-    public init(name: String, apiFormat: ApiFormat, baseUrl: String) {
-        self.name = name
-        self.apiFormat = apiFormat
-        self.baseUrl = baseUrl
-    }
-
-    
-
-    
-}
-
-#if compiler(>=6)
-extension CustomProviderInput: Sendable {}
-#endif
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public struct FfiConverterTypeCustomProviderInput: FfiConverterRustBuffer {
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CustomProviderInput {
-        return
-            try CustomProviderInput(
-                name: FfiConverterString.read(from: &buf), 
-                apiFormat: FfiConverterTypeApiFormat.read(from: &buf), 
-                baseUrl: FfiConverterString.read(from: &buf)
-        )
-    }
-
-    public static func write(_ value: CustomProviderInput, into buf: inout [UInt8]) {
-        FfiConverterString.write(value.name, into: &buf)
-        FfiConverterTypeApiFormat.write(value.apiFormat, into: &buf)
-        FfiConverterString.write(value.baseUrl, into: &buf)
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeCustomProviderInput_lift(_ buf: RustBuffer) throws -> CustomProviderInput {
-    return try FfiConverterTypeCustomProviderInput.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-@Sendable public func FfiConverterTypeCustomProviderInput_lower(_ value: CustomProviderInput) -> RustBuffer {
-    return FfiConverterTypeCustomProviderInput.lower(value)
 }
 
 
@@ -7428,80 +6656,6 @@ public func FfiConverterTypePdfRect_lift(_ buf: RustBuffer) throws -> PdfRect {
 }
 
 
-public struct Provider: Equatable, Hashable {
-    public var id: String
-    public var kind: ProviderKind
-    public var name: String
-    public var apiFormat: ApiFormat
-    public var baseUrl: String
-    public var hasApiKey: Bool
-    public var models: [ChatModel]
-
-    // Default memberwise initializers are never public by default, so we
-    // declare one manually.
-    public init(id: String, kind: ProviderKind, name: String, apiFormat: ApiFormat, baseUrl: String, hasApiKey: Bool, models: [ChatModel]) {
-        self.id = id
-        self.kind = kind
-        self.name = name
-        self.apiFormat = apiFormat
-        self.baseUrl = baseUrl
-        self.hasApiKey = hasApiKey
-        self.models = models
-    }
-
-    
-
-    
-}
-
-#if compiler(>=6)
-extension Provider: Sendable {}
-#endif
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public struct FfiConverterTypeProvider: FfiConverterRustBuffer {
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Provider {
-        return
-            try Provider(
-                id: FfiConverterString.read(from: &buf), 
-                kind: FfiConverterTypeProviderKind.read(from: &buf), 
-                name: FfiConverterString.read(from: &buf), 
-                apiFormat: FfiConverterTypeApiFormat.read(from: &buf), 
-                baseUrl: FfiConverterString.read(from: &buf), 
-                hasApiKey: FfiConverterBool.read(from: &buf), 
-                models: FfiConverterSequenceTypeChatModel.read(from: &buf)
-        )
-    }
-
-    public static func write(_ value: Provider, into buf: inout [UInt8]) {
-        FfiConverterString.write(value.id, into: &buf)
-        FfiConverterTypeProviderKind.write(value.kind, into: &buf)
-        FfiConverterString.write(value.name, into: &buf)
-        FfiConverterTypeApiFormat.write(value.apiFormat, into: &buf)
-        FfiConverterString.write(value.baseUrl, into: &buf)
-        FfiConverterBool.write(value.hasApiKey, into: &buf)
-        FfiConverterSequenceTypeChatModel.write(value.models, into: &buf)
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeProvider_lift(_ buf: RustBuffer) throws -> Provider {
-    return try FfiConverterTypeProvider.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-@Sendable public func FfiConverterTypeProvider_lower(_ value: Provider) -> RustBuffer {
-    return FfiConverterTypeProvider.lower(value)
-}
-
-
 public struct SearchCoverage: Equatable, Hashable {
     public var totalDocs: Int32
     public var semanticDocs: Int32
@@ -8384,7 +7538,6 @@ public enum DataChange: Equatable, Hashable {
     case groups
     case libraries
     case history
-    case providers
     case embeddingModels
     case jobs
 
@@ -8416,11 +7569,9 @@ public struct FfiConverterTypeDataChange: FfiConverterRustBuffer {
         
         case 4: return .history
         
-        case 5: return .providers
+        case 5: return .embeddingModels
         
-        case 6: return .embeddingModels
-        
-        case 7: return .jobs
+        case 6: return .jobs
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -8446,16 +7597,12 @@ public struct FfiConverterTypeDataChange: FfiConverterRustBuffer {
             writeInt(&buf, Int32(4))
         
         
-        case .providers:
+        case .embeddingModels:
             writeInt(&buf, Int32(5))
         
         
-        case .embeddingModels:
-            writeInt(&buf, Int32(6))
-        
-        
         case .jobs:
-            writeInt(&buf, Int32(7))
+            writeInt(&buf, Int32(6))
         
         }
     }
@@ -9104,75 +8251,6 @@ public func FfiConverterTypeProgressUnit_lift(_ buf: RustBuffer) throws -> Progr
 }
 
 
-
-
-public enum ProviderKind: Equatable, Hashable {
-    
-    case builtin(vendor: String
-    )
-    case custom
-
-
-
-
-
-}
-
-#if compiler(>=6)
-extension ProviderKind: Sendable {}
-#endif
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public struct FfiConverterTypeProviderKind: FfiConverterRustBuffer {
-    typealias SwiftType = ProviderKind
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ProviderKind {
-        let variant: Int32 = try readInt(&buf)
-        switch variant {
-        
-        case 1: return .builtin(vendor: try FfiConverterString.read(from: &buf)
-        )
-        
-        case 2: return .custom
-        
-        default: throw UniffiInternalError.unexpectedEnumCase
-        }
-    }
-
-    public static func write(_ value: ProviderKind, into buf: inout [UInt8]) {
-        switch value {
-        
-        
-        case let .builtin(vendor):
-            writeInt(&buf, Int32(1))
-            FfiConverterString.write(vendor, into: &buf)
-            
-        
-        case .custom:
-            writeInt(&buf, Int32(2))
-        
-        }
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeProviderKind_lift(_ buf: RustBuffer) throws -> ProviderKind {
-    return try FfiConverterTypeProviderKind.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-@Sendable public func FfiConverterTypeProviderKind_lower(_ value: ProviderKind) -> RustBuffer {
-    return FfiConverterTypeProviderKind.lower(value)
-}
-
-
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
@@ -9320,30 +8398,6 @@ fileprivate struct FfiConverterOptionTypeHit: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterOptionTypeModelRef: FfiConverterRustBuffer {
-    typealias SwiftType = ModelRef?
-
-    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
-        guard let value = value else {
-            writeInt(&buf, Int8(0))
-            return
-        }
-        writeInt(&buf, Int8(1))
-        FfiConverterTypeModelRef.write(value, into: &buf)
-    }
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
-        switch try readInt(&buf) as Int8 {
-        case 0: return nil
-        case 1: return try FfiConverterTypeModelRef.read(from: &buf)
-        default: throw UniffiInternalError.unexpectedOptionalTag
-        }
-    }
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
 fileprivate struct FfiConverterOptionTypeAnswerEvent: FfiConverterRustBuffer {
     typealias SwiftType = AnswerEvent?
 
@@ -9483,31 +8537,6 @@ fileprivate struct FfiConverterSequenceTypeCharRange: FfiConverterRustBuffer {
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeCharRange.read(from: &buf))
-        }
-        return seq
-    }
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-fileprivate struct FfiConverterSequenceTypeChatModel: FfiConverterRustBuffer {
-    typealias SwiftType = [ChatModel]
-
-    public static func write(_ value: [ChatModel], into buf: inout [UInt8]) {
-        let len = Int32(value.count)
-        writeInt(&buf, len)
-        for item in value {
-            FfiConverterTypeChatModel.write(item, into: &buf)
-        }
-    }
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [ChatModel] {
-        let len: Int32 = try readInt(&buf)
-        var seq = [ChatModel]()
-        seq.reserveCapacity(Int(len))
-        for _ in 0 ..< len {
-            seq.append(try FfiConverterTypeChatModel.read(from: &buf))
         }
         return seq
     }
@@ -9816,31 +8845,6 @@ fileprivate struct FfiConverterSequenceTypePdfRect: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterSequenceTypeProvider: FfiConverterRustBuffer {
-    typealias SwiftType = [Provider]
-
-    public static func write(_ value: [Provider], into buf: inout [UInt8]) {
-        let len = Int32(value.count)
-        writeInt(&buf, len)
-        for item in value {
-            FfiConverterTypeProvider.write(item, into: &buf)
-        }
-    }
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [Provider] {
-        let len: Int32 = try readInt(&buf)
-        var seq = [Provider]()
-        seq.reserveCapacity(Int(len))
-        for _ in 0 ..< len {
-            seq.append(try FfiConverterTypeProvider.read(from: &buf))
-        }
-        return seq
-    }
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
 fileprivate struct FfiConverterSequenceTypeTurn: FfiConverterRustBuffer {
     typealias SwiftType = [Turn]
 
@@ -9999,11 +9003,11 @@ public func coreVersion() -> String  {
  * 打开 core。同一个 data_dir 不能被两个 Core 同时打开，第二个返回 42300。
  * 恢复的任务处于 10300 状态，直到 App 调用 jobs().enter_foreground()。
  */
-public func openCore(config: CoreConfig, secretStore: SecretStore, backgroundScheduler: BackgroundScheduler, sourceResolver: SourceResolver)async throws  -> Core  {
+public func openCore(config: CoreConfig, backgroundScheduler: BackgroundScheduler, sourceResolver: SourceResolver)async throws  -> Core  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
-                uniffi_mkcore_fn_func_open_core(FfiConverterTypeCoreConfig_lower(config),FfiConverterTypeSecretStore_lower(secretStore),FfiConverterTypeBackgroundScheduler_lower(backgroundScheduler),FfiConverterTypeSourceResolver_lower(sourceResolver)
+                uniffi_mkcore_fn_func_open_core(FfiConverterTypeCoreConfig_lower(config),FfiConverterTypeBackgroundScheduler_lower(backgroundScheduler),FfiConverterTypeSourceResolver_lower(sourceResolver)
                 )
             },
             pollFunc: ffi_mkcore_rust_future_poll_u64,
@@ -10032,7 +9036,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_mkcore_checksum_func_core_version() != 51292) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mkcore_checksum_func_open_core() != 51276) {
+    if (uniffi_mkcore_checksum_func_open_core() != 6976) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mkcore_checksum_method_backgroundscheduler_request_run() != 1507) {
@@ -10071,18 +9075,6 @@ private let initializationResult: InitializationResult = {
     if (uniffi_mkcore_checksum_method_foldersource_finish() != 2468) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mkcore_checksum_method_secretstore_get() != 30011) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_mkcore_checksum_method_secretstore_set() != 36124) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_mkcore_checksum_method_secretstore_delete() != 56010) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_mkcore_checksum_method_secretstore_list_keys() != 13622) {
-        return InitializationResult.apiChecksumMismatch
-    }
     if (uniffi_mkcore_checksum_method_sourceresolver_resolve_file() != 65461) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -10104,25 +9096,37 @@ private let initializationResult: InitializationResult = {
     if (uniffi_mkcore_checksum_method_changestream_next() != 30562) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mkcore_checksum_method_chatservice_ask() != 14487) {
+    if (uniffi_mkcore_checksum_method_chatservice_acknowledge_privacy_notice() != 14080) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mkcore_checksum_method_chatservice_create_chat() != 897) {
+    if (uniffi_mkcore_checksum_method_chatservice_ask() != 38858) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_mkcore_checksum_method_chatservice_create_chat() != 926) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_mkcore_checksum_method_chatservice_fits_rag() != 48739) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mkcore_checksum_method_chatservice_get_chat() != 23524) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_mkcore_checksum_method_chatservice_privacy_notice_acknowledged() != 13346) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_mkcore_checksum_method_chatservice_rename_chat() != 62486) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mkcore_checksum_method_chatservice_retry_last() != 59219) {
+    if (uniffi_mkcore_checksum_method_chatservice_retry_last() != 44848) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mkcore_checksum_method_chatservice_stop() != 58117) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mkcore_checksum_method_chatservice_switch_model() != 59802) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_mkcore_checksum_method_chatservice_test_connection() != 61790) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mkcore_checksum_method_chatservice_watch_active_turn() != 57845) {
@@ -10147,9 +9151,6 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mkcore_checksum_method_core_libraries() != 47078) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_mkcore_checksum_method_core_providers() != 26030) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mkcore_checksum_method_core_search() != 40241) {
@@ -10263,48 +9264,6 @@ private let initializationResult: InitializationResult = {
     if (uniffi_mkcore_checksum_method_jobstream_next() != 42127) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mkcore_checksum_method_providerservice_acknowledge_privacy_notice() != 59575) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_mkcore_checksum_method_providerservice_add_model() != 41204) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_mkcore_checksum_method_providerservice_clear_api_key() != 62833) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_mkcore_checksum_method_providerservice_create_custom_provider() != 38736) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_mkcore_checksum_method_providerservice_default_model() != 61158) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_mkcore_checksum_method_providerservice_delete_custom_provider() != 12719) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_mkcore_checksum_method_providerservice_list_providers() != 13817) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_mkcore_checksum_method_providerservice_privacy_notice_acknowledged() != 47229) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_mkcore_checksum_method_providerservice_remove_model() != 34803) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_mkcore_checksum_method_providerservice_set_api_key() != 49026) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_mkcore_checksum_method_providerservice_set_default_model() != 22013) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_mkcore_checksum_method_providerservice_test_connection() != 12664) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_mkcore_checksum_method_providerservice_update_custom_provider() != 41876) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_mkcore_checksum_method_providerservice_update_model() != 55442) {
-        return InitializationResult.apiChecksumMismatch
-    }
     if (uniffi_mkcore_checksum_method_searchservice_search() != 20848) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -10336,7 +9295,6 @@ private let initializationResult: InitializationResult = {
     uniffiCallbackInitBackgroundScheduler()
     uniffiCallbackInitFileSource()
     uniffiCallbackInitFolderSource()
-    uniffiCallbackInitSecretStore()
     uniffiCallbackInitSourceResolver()
     return InitializationResult.ok
 }()

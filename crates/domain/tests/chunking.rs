@@ -124,3 +124,34 @@ fn skipping_whitespace_only_chunk_preserves_following_chunk() {
         format!("{}{}", " ".repeat(48), "中".repeat(80))
     );
 }
+
+#[test]
+fn rotated_glyphs_form_lines_in_pdf_coordinates() {
+    let mut text = page_text("甲乙\n丙丁".to_owned());
+    for (i, x, y) in [(0, 20., 5.), (1, 20., 15.), (3, 40., 15.), (4, 40., 5.)] {
+        text.chars[i].loose_box = Rect {
+            x,
+            y,
+            width: 10.,
+            height: 10.,
+        };
+    }
+    let chunks = split_page(&DocId("page".into()), [1; 32], 0, 0, &text);
+    assert_eq!(
+        chunks[0].line_rects,
+        [
+            Rect {
+                x: 20.,
+                y: 5.,
+                width: 10.,
+                height: 20.
+            },
+            Rect {
+                x: 40.,
+                y: 5.,
+                width: 10.,
+                height: 20.
+            }
+        ]
+    );
+}

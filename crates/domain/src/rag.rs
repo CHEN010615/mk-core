@@ -1,4 +1,4 @@
-use crate::{ChatModel, Result, Status};
+use crate::{Result, Status, TurnModel};
 use mk_ports::{status, ChatMessage, ChatRequest, ChatRole};
 use unicode_script::{Script, UnicodeScript};
 
@@ -25,7 +25,7 @@ fn reserve(max_output: i32) -> i32 {
     max_output.min(2048)
 }
 
-pub(crate) fn fits_rag(context_window: i32, max_output: i32) -> bool {
+pub fn fits_rag(context_window: i32, max_output: i32) -> bool {
     // Larger of the two templates with four 480-Han excerpts (m3-design §3).
     context_window >= 4193 + reserve(max_output)
 }
@@ -51,7 +51,7 @@ pub(crate) fn system<'a>(question: &str, snippets: impl IntoIterator<Item = &'a 
 }
 
 pub(crate) fn request(
-    model: &ChatModel,
+    model: &TurnModel,
     prompt: String,
     question: String,
     history: Vec<(String, String)>,
@@ -134,13 +134,14 @@ mod tests {
         );
         assert_eq!(tokens(&prompt), 398);
         for (window, dropped) in [(8192, 0), (2539, 0), (2538, 1), (2468, 1), (2467, 1)] {
-            let model = ChatModel {
+            let model = TurnModel {
                 name: "test".into(),
-                id: "id".into(),
+                model_ref: crate::ModelRef {
+                    provider_id: "app".into(),
+                    model_id: "id".into(),
+                },
                 context_window: window,
                 max_output: 3000,
-                is_builtin: false,
-                fits_rag: fits_rag(window, 3000),
             };
             let result = request(
                 &model,

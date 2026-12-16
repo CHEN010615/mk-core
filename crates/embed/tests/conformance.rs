@@ -81,6 +81,21 @@ fn last_token_keeps_document_order_across_native_submissions() {
 }
 
 #[test]
+fn short_query_is_independent_of_previous_long_sequences() {
+    let (descriptor, path) = model(true);
+    let mut descriptor = descriptor.clone();
+    descriptor.profile.max_tokens = 768;
+    let embedder = factory().load(&descriptor, path).unwrap();
+    let cancel = CancelToken::new();
+    let reference = embedder.embed_query("short", &cancel).unwrap();
+    let long = " a".repeat(600);
+    embedder
+        .embed_documents(&[&long, "other"], &cancel)
+        .unwrap();
+    assert_eq!(embedder.embed_query("short", &cancel).unwrap(), reference);
+}
+
+#[test]
 fn concurrent_queries_equal_serial_queries() {
     let (descriptor, path) = model(false);
     let embedder = factory().load(descriptor, path).unwrap();

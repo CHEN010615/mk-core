@@ -167,6 +167,102 @@ async fn search_during_build_covers_all_lexically_and_only_ready_semantically() 
 }
 
 #[tokio::test]
+async fn exact_identifier_beats_an_unrelated_semantic_tie_only_for_codes() {
+    let fixture = Fixture::new(TestIndex {
+        searched: Some(Box::new(|route, _, _, _, _, hits| {
+            if matches!(route, HitKind::Vector) {
+                hits.retain(|h| h.chunk.page == 0);
+            }
+            Ok(())
+        })),
+        ..Default::default()
+    });
+    let core = fixture
+        .open(
+            vec![page("other"), page("Ticket RefX572")],
+            Arc::new(FakeEmbedderFactory),
+            2,
+        )
+        .await;
+    let docs = import(&core, &[("A.pdf", b"%PDF-A")], "default").await;
+    let lib = ready(&core, &docs).await;
+    let code = core.search().search(&lib, " refx572 ", 2).await.unwrap();
+    assert_eq!(code.hits[0].matched_by, MatchKind::Lexical);
+    assert_eq!(code.hits[0].highlights, vec![7..14]);
+    assert_eq!(code.hits[1].matched_by, MatchKind::Semantic);
+    assert_eq!(code.hits[0].score, code.hits[1].score);
+    for query in ["Ticket", "Ticket RefX572"] {
+        let result = core.search().search(&lib, query, 1).await.unwrap();
+        assert_eq!(result.hits[0].snippet, "other");
+    }
+}
+
+#[tokio::test]
+async fn weak_english_matches_do_not_bury_a_semantic_answer_or_change_top_ten() {
+    let fixture = Fixture::new(TestIndex {
+        searched: Some(Box::new(|route, _, _, _, _, hits| {
+            if matches!(route, HitKind::Vector) {
+                hits.sort_by_key(|h| h.chunk.page);
+            }
+            Ok(())
+        })),
+        ..Default::default()
+    });
+    let pages = std::iter::once(page("停车场在北门"))
+        .chain(std::iter::once(page("where to buy tickets")))
+        .chain((0..9).map(|_| page("tickets")))
+        .collect();
+    let core = fixture.open(pages, Arc::new(FakeEmbedderFactory), 2).await;
+    let docs = import(&core, &[("A.pdf", b"%PDF-A")], "default").await;
+    let lib = ready(&core, &docs).await;
+    let search = core.search();
+    let result = search.search(&lib, "Where can I park?", 2).await.unwrap();
+    assert_eq!(result.hits[0].snippet, "停车场在北门");
+    assert_eq!(result.hits[0].matched_by, MatchKind::Semantic);
+    assert_eq!(result.hits[1].matched_by, MatchKind::Both);
+    assert!(result.hits[0].score > result.hits[1].score);
+    for query in ["where to park today", "where is 12", "where can I park 2"] {
+        let first = search.search(&lib, query, 1).await.unwrap();
+        assert_eq!(first.hits[0].matched_by, MatchKind::Both);
+    }
+    let result = search
+        .search(&lib, "Can I return tickets?", 11)
+        .await
+        .unwrap();
+    assert_eq!(result.hits[10].snippet, "停车场在北门");
+}
+
+#[tokio::test]
+async fn semantic_first_already_matched_lexically_does_not_get_a_third_vote() {
+    let fixture = Fixture::new(TestIndex {
+        searched: Some(Box::new(|route, _, _, _, _, hits| {
+            hits.sort_by_key(|h| h.chunk.page);
+            if matches!(route, HitKind::Vector) {
+                hits.rotate_right(1);
+            }
+            Ok(())
+        })),
+        ..Default::default()
+    });
+    let core = fixture
+        .open(
+            vec![page("park"), page("can"), page("where")],
+            Arc::new(FakeEmbedderFactory),
+            2,
+        )
+        .await;
+    let docs = import(&core, &[("A.pdf", b"%PDF-A")], "default").await;
+    let lib = ready(&core, &docs).await;
+    let result = core
+        .search()
+        .search(&lib, "Where can I park?", 1)
+        .await
+        .unwrap();
+    assert_eq!(result.hits[0].snippet, "park");
+    assert_eq!(result.hits[0].matched_by, MatchKind::Both);
+}
+
+#[tokio::test]
 async fn search_fuses_ranks_by_chunk_and_never_downloads() {
     let sizes = Arc::new(Mutex::new(Vec::new()));
     let log = sizes.clone();

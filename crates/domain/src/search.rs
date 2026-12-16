@@ -106,7 +106,7 @@ impl SearchService {
         let (lexical, semantic) =
             tokio::try_join!(request.clone().lexical(), request.clone().semantic(lease))?;
         let used_semantic = semantic.is_some();
-        let ranked = fuse(lexical, semantic);
+        let ranked = fuse(&request.query, lexical, semantic);
         Ok(Retrieval {
             request,
             library_name,
@@ -250,12 +250,34 @@ struct Candidate {
     score: f64,
 }
 
-fn fuse(lexical: Vec<IndexHit>, semantic: Option<Vec<IndexHit>>) -> Vec<Candidate> {
+fn weak_english_match(query: &str, lexical: &[IndexHit]) -> bool {
+    if !query.is_ascii() || query.bytes().any(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    let words = query
+        .split(|c: char| !c.is_ascii_alphabetic())
+        .filter(|word| !word.is_empty())
+        .count();
+    words >= 4 && lexical.iter().all(|hit| hit.matches.len() * 2 < words)
+}
+
+fn fuse(query: &str, lexical: Vec<IndexHit>, semantic: Option<Vec<IndexHit>>) -> Vec<Candidate> {
+    const K: usize = 60;
+    let query = query.trim();
+    let identifier = lexical.len() == 1
+        && query.bytes().all(|b| b.is_ascii_alphanumeric())
+        && query.bytes().any(|b| b.is_ascii_digit())
+        && query.bytes().any(|b| b.is_ascii_alphabetic());
+    let semantic_first = semantic
+        .as_ref()
+        .and_then(|hits| hits.first())
+        .filter(|_| !lexical.is_empty() && weak_english_match(query, &lexical))
+        .map(|hit| hit.chunk.id.clone());
     let mut by_chunk = BTreeMap::new();
     // Lexical hits enter first so a duplicate keeps the original highlight ranges.
     for route in std::iter::once(lexical).chain(semantic) {
         for (i, hit) in route.into_iter().enumerate() {
-            let score = 1.0 / (60 + i + 1) as f64;
+            let score = 1.0 / (K + i + 1) as f64;
             let kind = match hit.kind {
                 HitKind::Lexical => MatchKind::Lexical,
                 HitKind::Vector => MatchKind::Semantic,
@@ -270,8 +292,25 @@ fn fuse(lexical: Vec<IndexHit>, semantic: Option<Vec<IndexHit>>) -> Vec<Candidat
         }
     }
     let mut ranked: Vec<_> = by_chunk.into_values().collect();
-    // Stable sort preserves ChunkId order for tied ranks.
-    ranked.sort_by(|a, b| b.score.total_cmp(&a.score));
+    // A single whole-word code wins a tie. Otherwise keep the stable ChunkId order.
+    let exact = |c: &Candidate| identifier && c.kind == MatchKind::Lexical;
+    ranked.sort_by(|a, b| {
+        b.score
+            .total_cmp(&a.score)
+            .then_with(|| exact(b).cmp(&exact(a)))
+    });
+    // A Both hit already received two votes. Rescue only semantic-only winners
+    // within the original top ten, before applying the caller's limit.
+    if let Some(id) = semantic_first {
+        if let Some(i @ 1..) = ranked
+            .iter()
+            .take(10)
+            .position(|c| c.kind == MatchKind::Semantic && c.hit.chunk.id == id)
+        {
+            ranked[i].score += 1.0 / (K + 1) as f64;
+            ranked[..=i].rotate_right(1);
+        }
+    }
     ranked
 }
 

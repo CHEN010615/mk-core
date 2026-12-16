@@ -238,7 +238,9 @@ impl Session {
     ) -> Result<()> {
         let batch = self.batch.0.as_ptr();
         unsafe {
-            ffi::llama_memory_clear(ffi::llama_get_memory(self.context.0.as_ptr()), true);
+            // Reset every sequence and position. Clearing the backing KV buffers too
+            // would rewrite the entire context window even for a short query.
+            ffi::llama_memory_clear(ffi::llama_get_memory(self.context.0.as_ptr()), false);
             ffi::llama_batch_ext_clear(batch);
         }
         let mut pending = 0;
